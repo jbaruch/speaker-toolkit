@@ -60,7 +60,7 @@ from pathlib import Path
 #     &table=ubuntu&s=resolute,resolute-updates,resolute-security&a=amd64&text=on
 PACKAGES = (
     "ffmpeg=7:8.0.1-3ubuntu2",
-    "libreoffice-impress=4:26.2.6.3-0ubuntu0.26.04.2",
+    "libreoffice-impress=4:26.2.7.3-0ubuntu0.26.04.1",
     "tesseract-ocr=5.5.0-1build1",
 )
 
