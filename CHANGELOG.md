@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.0 — 2026-12-04
+
+- docs(release): Highlight recent toolkit changes (#590)
+
 ## 0.22.10 — 2026-11-22
 
 - chore(ci): Replace Dependabot with Renovate (#575)
