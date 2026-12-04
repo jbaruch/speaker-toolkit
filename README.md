@@ -4,153 +4,14 @@
 
 A twelve-skill presentation system for conference speakers: analyze your existing talks to extract your rhetoric patterns, create new presentations that match your documented style, produce the deck illustrations + thumbnail visual layer, publish talk pages to a Jekyll shownotes site, verify a recorded screencast against its storyboard, edit a Camtasia screencast into a finished video, and cut a delivered talk into vertical shorts.
 
-## What's New (0.21.0)
+## What's New
 
-**Focused presentation skills** — author a talk with presentation-creator, build or
-export it with presentation-builder, coordinate delivery with presentation-publisher,
-and write submissions with cfp-writer. Independent requests open only their action's
-references and selected profile fields. The catalog's historical identity is preserved.
+- **Cut vertical shorts from a recorded talk.** The new shorts producer finds candidates in the vault analysis and renders 9:16 clips with synced slides, a face-tracked speaker crop, word-by-word captions, and a shownotes QR code. [0.22.0](CHANGELOG.md#0220--2026-11-12)
+- **Install with ACR.** The toolkit now publishes ACR packages alongside Tessl, and the skills resolve their scripts and references in ACR installs. ACR is the recommended path for new installs. [0.22.1](CHANGELOG.md#0221--2026-11-12)
+- **Keep the vault summary focused on current advice.** New talks update the prose only when they change the guidance. Detailed evidence stays in the vault, and machine-readable pattern history moves to a separate JSON file. [0.22.3](CHANGELOG.md#0223--2026-11-12) · [0.22.4](CHANGELOG.md#0224--2026-11-12)
+- **Scope PowerPoint macro approval to DeckOps.** Setup no longer asks you to enable all macros. [0.22.6](CHANGELOG.md#0226--2026-11-20)
 
-## What's New (0.19.0)
-
-**Evidence-exact reparsing** — fresh ingress work now uses schema-v5 claims,
-returns, talk records, and scoring. Every processed talk records an exhaustive
-outcome for each of the 83 observable catalog entries, bound to the exact live
-catalog and to owner-validated transcript, slide, video, or metadata evidence.
-Older generations remain readable history but cannot enter the current scoring
-cohort by implication.
-
-**Defensible absence and ready-to-use classification** — all observable entries
-declare explicit evidence gates, and the catalog keeps absence decisions source-bound.
-Profile schema v5 preserves
-each pattern's exact denominator and automatically applies the bundled
-`speaker-toolkit-default@1` thresholds. A vault may provide a strict optional override.
-If that file is present but invalid, profile generation stops instead of silently
-falling back. Mastery/novelty, antipattern recurrence, underuse, combinations, trends,
-and modes report availability independently. Section 15 readers still accept
-occurrence-only v2 blocks, while every replacement writes a policy-bound v3 block.
-
-**Safer installed operation** — toolkit commands resolve from the installed
-plugin root and use the vault's configured Python interpreter. A stdlib-only
-runtime probe reports each source lane independently, while atomic, source-bound
-transcript quality and timing receipts keep optional enrichment failures from
-replacing trusted text.
-
-## What's New (0.18.27)
-
-**Real PowerPoint deck engine** — decks are now created and edited through the
-real PowerPoint app (VBA driven via AppleScript), replacing python-pptx and the
-MCP PPT server, which had been silently emitting broken `.pptx` files. A single
-`DeckOps` module covers whole-deck creation, placeholder slides, background
-images, and QR insertion; speaker notes go through PowerPoint's AppleScript
-object model instead of a macro, so they keep every Unicode character. The
-deterministic pieces (op validation, notes validation, slide targeting, color
-matching) are unit-tested while the PowerPoint automation layer is validated by
-opening the deck. macOS + Microsoft PowerPoint.
-
-**QR codes that survive deck reuse** — the QR step detects an existing QR on any
-slide and replaces it in place, so a deck trimmed from another talk no longer ends
-up with a duplicate or a stale code. The short link's back-half is always the talk
-slug (bit.ly custom back-half and rebrand.ly slashtag), uses the vault's custom
-domain when one is configured, and the custom-domain decision is captured and
-saved on the first short link. Slugs are composed date-less, so the QR and the
-published shownotes page always match.
-
-**narrative.md for early review** — `narrative.md` is now a TL;DR plus a
-one-line-per-slide walk, generated from a partial outline in Phases 1–2 so the
-argument can be reviewed before any slide exists.
-
-## What's New (0.18.7)
-
-**Progressive-reveal build expansion** — the toolkit now assembles generated
-build frames into the deck: a new `ExpandBuilds` PowerPoint pass replaces each
-progressive-reveal parent slide with its frames as full-bleed slides, so a
-build sequence becomes the sequential slides you advance through. Each frame now
-carries the notes spoken over it, split at the slide's `BUILD NN` cues. Pairs with poster-theatrical for pure full-bleed, builds-and-all decks.
-
-**Deck tooling works on installed plugins** — `tessl install` strips `.bas`/`.applescript`
-files, which had left the PowerPoint deck layer dead on any installed copy. The
-drivers now ship as committed `.txt` mirrors and are restored automatically on
-first use (`sync-deck-drivers.py`), so `RunDeckOps.bas` and the AppleScript
-drivers are there when you need them — no manual recovery. And `deckops-doctor.py` now
-answers whether the one-time PowerPoint setup is done, where the macro container
-is, and — the one nothing could see before — whether the module imported into
-`DeckOps.pptm` is the build that shipped, or an old one still quietly running.
-
-**No more per-illustration permission clicks** — the background and build passes
-now stage illustrations into PowerPoint's own sandbox container before applying
-them, so the "grant access / select file" prompt that used to fire on every
-slide (once per Google Drive image) collapses to zero — no Full Disk Access grant
-needed.
-
-**Poster-theatrical composition** — a style-wizard option where every slide is
-full-bleed and the title + footer are rendered *into* the image (stylized,
-blended), with only the QR code added afterward. No overlaid titles, no safe
-zones — an "all art, no chrome" look. Chosen in the wizard and baked into the
-STYLE ANCHOR header.
-
-**Idea-sourcing wizard + render-before-bake gate** — illustration style strategy
-is now an explicit multi-select wizard: pick where the visual ideas come from
-(your usual, mode/series match, new, wild, what's trending, or bring your own),
-with a Quick-default fast path that still renders and shows. The strategy steps
-are individually gated, and a new `--check-style-explore` verdict plus a guard in
-`generate-illustrations.py` refuse to generate from any model that wasn't rendered
-in the exploration grid the speaker reviewed — you can no longer bake a model into
-the STYLE ANCHOR by reasoning alone.
-
-**Explicit engine & theme sourcing** — deck tooling (PowerPoint/pptx vs presenterm
-terminal-markdown) is now a first-class Phase 2 decision sourced through the same
-wizard, recorded on the outline (`talk.engine`) instead of inferred at build time.
-A live-coding talk that should run in a terminal tool no longer silently becomes a
-slide deck.
-
-**Structured style selection + model registry** — Phase 2 style strategy now
-runs as an ordered process: elicit what the speaker optimizes for (cost, speed,
-quality, build-editability), narrow the model roster to a priority-driven
-shortlist with `model_registry.py --shortlist`, propose styles, then render a
-`style × model × format` grid into a structured `style-explore/` directory with
-an `index.md` contact sheet (`generate-illustrations.py --style-explore`) for a
-visual pick. The model roster moved into a single source of truth,
-`model_registry.py` — a structured registry with vendor aliases (so "nano-banana"
-resolves to the canonical Gemini id instead of being dropped on refresh),
-per-model attributes, and a deterministic `--check-freshness` precheck that
-SKILL.md Step 2 now runs first and reports, closing the "freshness check never
-ran" gap. The roster is a seed cache, not an allowlist: rendering accepts any id
-from a supported vendor family, and a web-discovered model can be injected into
-the shortlist for one talk via `--add` without a code edit.
-
-## What's New (0.18.0)
-
-**Cross-vendor image generation + model-freshness check** — `generate-illustrations.py`
-now dispatches by model-name prefix to three vendor families: Google's
-`gemini-*` / `nano-banana-*` (`generateContent`), Google's `imagen-*` (`:predict`),
-and OpenAI's `gpt-image-*` (`/images/generations` and multipart `/images/edits`).
-`COMPARE_MODELS` refreshed to current flagships including `gpt-image-2`,
-`imagen-4.0-ultra-generate-001`, `gemini-3.1-flash-image-preview`, and
-`nano-banana-pro-preview`. New SKILL.md Step 2 web-searches the model
-landscape before any image generation runs and proposes re-running
-`--compare` if a newer flagship has shipped since the outline's `**Model:**`
-was last set — closes the months-long gap between picking a model in
-Phase 2 and actually generating images in Phase 5.
-
-**Talk timer for timemytalk.app** — New `generate-talk-timings.py` parses the
-outline's pacing summary into `MM:SS Chapter` format for the timemytalk.app
-delivery timer. Supports `--qa` flag, sub-minute resolution, and automatic
-subdivision of long acts. Phase 6 publishing docs updated.
-
-**Keynote compatibility rules** — Slide generation rules now document three
-python-pptx gotchas that cause Keynote to reject generated `.pptx` files: use
-rectangles not connectors for decorative lines, avoid create-then-remove shape
-patterns, keep shape IDs contiguous.
-
-**Shownotes publishing destination** — Agents can now resolve published shownotes
-from `publishing_process.shownotes_site` in the speaker profile instead of
-searching the web. Resources-gathering rules document the read path.
-
-**Test suite and CI** — comprehensive pytest coverage runs on every push and PR
-via GitHub Actions with ffmpeg, LibreOffice, and Tesseract-backed source lanes.
-
-See [CHANGELOG.md](CHANGELOG.md) for full history.
+See the [changelog](CHANGELOG.md) for release details.
 
 ## How It Works
 
@@ -202,20 +63,24 @@ The vault skills never run simultaneously with the creator skills. You build the
 
 ## Installation
 
-```bash
-tessl install jbaruch/speaker-toolkit
-```
+### ACR (recommended)
 
-Or through ACR (the Agentic Context Registry):
+Install the [Agentic Context Registry CLI](https://github.com/jbaruch/agentic-context-registry), then run:
 
 ```bash
 acr install github:jbaruch/speaker-toolkit@latest
 acr realize
 ```
 
-Both channels carry the same version. Every PR sets it explicitly in
-`.tessl-plugin/plugin.json` and `agent-plugin.yaml`, and the publish workflow
-releases it to Tessl first, then to ACR as the immutable `v<version>` tag.
+### Tessl (legacy)
+
+Existing Tessl users can still install the toolkit from the [Tessl registry](https://tessl.io/registry/jbaruch/speaker-toolkit).
+
+```bash
+tessl install jbaruch/speaker-toolkit
+```
+
+The release workflow still publishes to both channels. It publishes to Tessl first, then ships the same version to ACR as an immutable GitHub release.
 
 ## Getting Started
 
@@ -615,7 +480,8 @@ requests use the selected deck engine's export requirements; see
 
 ```
 speaker-toolkit/
-+-- .tessl-plugin/plugin.json
++-- .tessl-plugin/plugin.json               # Legacy Tessl manifest
++-- agent-plugin.yaml                       # ACR manifest
 +-- README.md
 +-- CHANGELOG.md
 +-- pyproject.toml                            # Dependencies + pytest config
@@ -624,7 +490,7 @@ speaker-toolkit/
 |   +-- test_*.py                             # Runtime, contract, docs, and packaging regressions
 +-- .github/workflows/
 |   +-- tests.yml                             # pytest on push/PR (ffmpeg + LibreOffice)
-|   +-- publish.yml                    # Tessl skill review + publish
+|   +-- publish.yml                    # Tessl and ACR publishing
 +-- skills/
     +-- vault-ingress/
     |   +-- SKILL.md                          # Main vault workflow (9 steps)
