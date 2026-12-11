@@ -210,7 +210,30 @@ Report these same-generation non-pattern changes:
 
 ## Achievement Badges
 
-Generate fun, self-deprecating badges from pacing, visual, publishing, talk-count, or
-confirmed-intent data. Use the speaker's voice rather than corporate gamification.
-Never derive a badge from catalog pattern usage, mastery, strength, antipattern, score,
-or absence. Set `source_lane: "non_pattern"` on every badge.
+Write each badge as a game-System achievement announcement in the style of *Dungeon
+Crawler Carl*: snarky, over-the-top, and affectionate toward the speaker.
+
+- Ground every achievement in something that happened, from pacing, visual,
+  publishing, talk-count, or confirmed-intent data. Never invent the event.
+- `name`: a creative achievement title, punchier than a plain label.
+- `description`: two parts, in this order:
+  1. What the speaker did, told as the System announcing it.
+  2. `Reward:` followed by what the speaker gained from it. The reward is pure flavor,
+     often a backhanded gain such as a passive skill, legendary equipment, or an
+     enraged department.
+- `evidence`: the plain, factual data point behind the achievement.
+- Never derive a badge from catalog pattern usage, mastery, strength, antipattern,
+  score, or absence. Set `source_lane: "non_pattern"` on every badge.
+
+Example, for a speaker who promised t-shirts at the booth to anyone who attended the
+talk, no demo required:
+
+```json
+{
+  "id": "swag-passphrase",
+  "source_lane": "non_pattern",
+  "name": "Konami Code: Swag Edition",
+  "description": "You gave the crowd a passphrase: \"I was in Baruch's talk.\" Say it at the booth, get a t-shirt. No demo, no badge scan, no \"do you have five minutes?\" Reward: The Marketing Department has added you to its Kill on Sight list. You gained a trail of happy people wearing your shirt, and the pipeline report gained a zero.",
+  "evidence": "Confirmed intent: booth t-shirt offered to talk attendees without a demo."
+}
+```
