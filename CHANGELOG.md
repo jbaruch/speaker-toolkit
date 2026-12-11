@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.0 — 2026-12-11
+
+- feat(shorts-producer): Yield to video-policy's talk-shorts when installed (#592)
+
 ## 0.23.1 — 2026-12-11
 
 - fix(ingress): Interview the speaker right after persist (#591)
