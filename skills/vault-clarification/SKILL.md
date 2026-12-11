@@ -32,7 +32,7 @@ another skill's `<name>/` as sibling `acr__jbaruch__speaker-toolkit__<name>/`.
 Run after vault-ingress has processed talks. Purpose: resolve ambiguities, validate
 findings, capture intent, and fill in speaker infrastructure config.
 
-vault-ingress Step 9 invokes this skill for an accepted session, and that call
+vault-ingress Step 5 invokes this skill for an accepted session, and that call
 carries `run_id`: the run in `{vault_root}/ingress-obligations.json` whose
 session is pending. A call without `run_id` is standalone; Step 2 still checks
 the ledger for a session left pending by a host that could not make the call.
@@ -334,7 +334,7 @@ wrote a confirmed intent, a config field (Step 6), or the rhetoric summary, or
 created, retired, or changed an improvement goal; `unchanged` otherwise. List
 the recorded topics the session covered.
 
-- Invoked from vault-ingress Step 9: return `run_id`, `claim_token`,
+- Invoked from vault-ingress Step 5: return `run_id`, `claim_token`,
   `profile_inputs`, and the covered topics to the caller, which records the session per
   [Clarification Handoff](../vault-ingress/references/clarification-handoff.md#record-the-answer).
   Do not record it here; the caller owns the profile refresh the record may
@@ -348,8 +348,10 @@ the recorded topics the session covered.
     --profile-inputs changed|unchanged [--profile-refreshed]
   ```
 
-  Exit 2 with `profile_refresh_required` means `changed` inputs and an existing
-  `{vault_root}/speaker-profile.json`: invoke `Skill(skill: "vault-profile")`
+  Exit 2 with `profile_refresh_required` means `changed` inputs, an existing
+  `{vault_root}/speaker-profile.json`, and a run whose downstream steps were
+  already recorded, so no later ingress step regenerates the profile: invoke
+  `Skill(skill: "vault-profile")`
   with the resolved `{vault_root}` and exact `{python_path}` as handoff
   context, then repeat the command with `--profile-refreshed`.
   `report_reopened: true` in the output means the run's end report is owed
@@ -357,7 +359,8 @@ the recorded topics the session covered.
   is reported as returned, and the session stays claimed for the operator to
   record or release.
 
-Finish here.
+Finish here. A vault-ingress caller records the session and continues its own
+run.
 
 ## Important Notes
 

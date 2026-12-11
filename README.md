@@ -29,7 +29,7 @@ The toolkit is built on twelve skills connected by a shared **rhetoric vault** �
 ```
 
 **Vault skills (analysis):**
-- **vault-ingress** parses recorded talks from transcripts, native decks, PDFs, or video and extracts rhetoric patterns across 14 dimensions — opening hooks, humor style, audience interaction, slide design, pacing, transitions, verbal signatures, and more. Before scoring, deterministic catalog and source-identity gates verify the evidence; video-derived slide claims require a provenance-bound, manually verified slide-region artifact. Recoverable queue leases and validated returns keep interrupted or stale batches from corrupting the vault.
+- **vault-ingress** parses recorded talks from transcripts, native decks, PDFs, or video and extracts rhetoric patterns across 14 dimensions — opening hooks, humor style, audience interaction, slide design, pacing, transitions, verbal signatures, and more. Before scoring, deterministic catalog and source-identity gates verify the evidence; video-derived slide claims require a provenance-bound, manually verified slide-region artifact. Recoverable queue leases and validated returns keep interrupted or stale batches from corrupting the vault. Right after the batch persists, it interviews the speaker about what the recording could not show, before the summary, profile, and goal updates that use the answers.
 - **vault-clarification** runs interactive sessions to validate findings and capture deliberate intent.
 - **vault-profile** generates a schema-v5 speaker profile with source-exact opportunity rows, a self-contained policy stamp, and independently gated classifications after enough talks are analyzed.
 
@@ -507,7 +507,7 @@ speaker-toolkit/
     |       +-- queue-selection.md             # Deterministic selection, claim, and lease contract
     |       +-- batch-persistence.md           # Batch validation, atomic persistence, and rendering order
     |       +-- pptx-followup.md               # Native-deck extraction and catalog follow-up
-    |       +-- clarification-handoff.md       # Post-processing clarification handoff
+    |       +-- clarification-handoff.md       # Speaker interview right after persistence
     |       +-- source-identity-preflight.md   # Source ownership, artifact authority, and repair routing
     |       +-- rhetoric-dimensions.md        # 14 analysis dimensions + pattern cross-refs
     |       +-- schemas-db.md                 # DB, subagent, and extraction output schemas

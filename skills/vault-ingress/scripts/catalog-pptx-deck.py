@@ -3,7 +3,7 @@
 
 `vault-ingress` persists each reviewed extraction with a `record_pptx` mutation, and a
 matched record must carry an assessment made before the binding was decided. This is
-the owner path for both cases Step 6 meets: a deck that isn't in `pptx_catalog` yet,
+the owner path for both cases Step 7 meets: a deck that isn't in `pptx_catalog` yet,
 and a cataloged row whose visual evidence `classify-pptx-evidence.py` reports
 `needs_extraction`. It takes an extraction result, assesses the deck against every
 talk, and emits the `record_pptx` plan with the catalog record, the visual-evidence

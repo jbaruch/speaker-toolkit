@@ -338,7 +338,7 @@ input.
 
 `rhetoric-style-summary.md` is the guidance the next talk build reads, not a
 per-talk log. Per-talk evidence lives in `analyses/` and the tracking database.
-Rebuild Section 15 in Step 5 only
+Rebuild Section 15 in Step 6 only
 after the entire batch has persisted successfully; never update it after an
 individual member merge.
 
@@ -372,7 +372,7 @@ A new summary uses these heading names.
 
 ### Guidance Updates
 
-- Step 5 applies a `summary_updates` change only when the talk changes current
+- Step 6 applies a `summary_updates` change only when the talk changes current
   guidance: a new technique, a habit fixed, or a new recurring problem with its fix.
 - Another instance of a known habit is evidence, not guidance. It leaves the
   summary unchanged.

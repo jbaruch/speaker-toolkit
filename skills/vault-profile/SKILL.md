@@ -43,7 +43,7 @@ repeat the same owner-read command with `"{python_path}"` and the resolved
 `{vault_root}/tracking-database.json`; require its database and SHA-256 to match
 the bootstrap report. The unconfigured `host_python` above is authorized for
 that one owner-reader invocation only, never for another toolkit script.
-If vault-ingress Step 7 invoked this skill, accept its resolved `{vault_root}`
+If vault-ingress Step 8 invoked this skill, accept its resolved `{vault_root}`
 and `{python_path}` as handoff context, then re-read the database and require the stored value to match.
 Before running any other toolkit script, read `config.python_path` from that tracking
 database and set `python_path` to that exact value. It is the interpreter
@@ -77,7 +77,7 @@ configuration. Never fall back to whichever `python3` happens to be on `PATH`.
 
 - **10+ talks parsed** AND `config.clarification_sessions_completed >= 1`.
 - Also runs on explicit request (overrides prerequisites).
-- Auto-triggered by vault-ingress Step 7 (Regenerate Speaker Profile) if profile already exists.
+- Auto-triggered by vault-ingress Step 8 (Regenerate Speaker Profile) if profile already exists.
 
 Before the load, validation, and Section 15 freshness reads below, require
 each configured-interpreter lane whose condition holds, independently:
@@ -251,4 +251,4 @@ Generate badges under the non-pattern provenance rules in the construction refer
 Append the array, rerun Step 5 validation, and re-save only when the final profile is
 valid.
 
-Finish here.
+Return the Step 6 diff to any calling skill, which continues; otherwise finish here.

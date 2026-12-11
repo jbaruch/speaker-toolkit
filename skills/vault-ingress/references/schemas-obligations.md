@@ -10,14 +10,14 @@ explicit disposition and the end report has been delivered.
 
 - Owner: vault-ingress. `skills/vault-ingress/scripts/run-obligations.py` is
   the only writer and owns every shape change and migration.
-- Readers: vault-ingress Step 1 (`pending`) and Steps 9 and 11 (`status`);
+- Readers: vault-ingress Step 1 (`pending`) and Steps 5 and 11 (`status`);
   vault-clarification Step 2 (`session-agenda`) to resolve the seed agenda of
   a pending session. vault-profile never reads it.
 - vault-clarification claims the session it runs (`claim-session`, Step 2)
   through the owner script, and counts it with `count-session` (Step 9), which
   writes the tracking database's counter while holding this ledger's lock. A standalone session then
   records it through `record-session`, the same owner
-  command vault-ingress Step 9 uses with the claim token the session returned;
+  command vault-ingress Step 5 uses with the claim token the session returned;
   the script stays the only writer.
 - Every write goes through the tracking-database io helpers: sibling lock file,
   exact-generation check, staged candidate, atomic replace. Never edit the
@@ -50,7 +50,7 @@ explicit disposition and the end report has been delivered.
 | `opened_at` | timestamp | first `open` |
 | `updated_at` | timestamp | last command that changed the record |
 | `talks` | array | every talk `open` recorded for the run, sorted by filename |
-| `downstream` | object | `{state: owed \| completed, completed_at}` — the rendering, summary, profile, and goal steps (Step 4's rendering through Step 8) for the run's talks |
+| `downstream` | object | `{state: owed \| completed, completed_at}` — the rendering, summary, PPTX, profile, and goal steps (Step 4's rendering, then Steps 6–9) for the run's talks |
 | `clarification` | object | the offer, its disposition, and the session |
 | `end_report` | object | the delivered report |
 | `completed_at` | timestamp or null | set by `record-report`; the run is complete |
@@ -90,11 +90,17 @@ Bucket boundaries and the rule that an undated or future-dated talk is
 ### Downstream steps
 
 `open` owes them whenever a new talk joins the run; `record-downstream`, run
-after Step 8, marks them `completed` with its `--now` and is replay-safe.
-`record-offer` and `record-report` refuse (`invalid_transition`) while they are
-owed, so a run resumed after a crash between the merge and Step 8 goes back
-through rendering, summary, profile, and goals before anything is offered or
-reported.
+at the end of Step 9, marks them `completed` with its `--now` and is
+replay-safe. They follow the interview: `record-downstream` refuses
+(`invalid_transition`) until the clarification is resolved (`declined`,
+`deferred`, `not_applicable`, or `accepted` with a completed session), so the
+offer is made right after the merge, while the speaker is present, and the
+profile and goal steps consume its answers. `record-report` refuses while they
+are owed, so a run resumed after a crash between the interview and Step 9 goes
+back through rendering, summary, PPTX, profile, and goals before anything is
+reported. A run record written before this order may carry `completed`
+downstream steps with an offer still `owed`; it stays valid and resumes at the
+offer.
 
 ### Clarification
 
@@ -153,7 +159,7 @@ run stays pending until the speaker answers.
 The stored recency is a snapshot, labeled by `recency_as_of`; a refresh never
 changes a talk's recorded claim link. `open` recomputes it from the newest
 `--now` while the state is `owed` or `not_applicable`; a new fact joining
-while the offer is `offered` withdraws the offer back to `owed` so Step 9
+while the offer is `offered` withdraws the offer back to `owed` so Step 5
 makes it again for the fuller scope, and a new fact cannot join once the
 offer was answered — it goes under a fresh run id. `record-offer` recomputes
 it once more, against the current
@@ -187,9 +193,10 @@ report to `owed`, stamps `reopened_at`, clears `completed_at`, and answers
 `report_reopened: true`; Step 11 runs again so the report carries the
 refreshed profile.
 
-`record-report` refuses (`invalid_transition`) until the downstream steps are
-recorded and the clarification is resolved: `declined`, `deferred`,
-`not_applicable`, or `accepted` with a completed session. An empty or
+`record-report` refuses (`invalid_transition`) until the clarification is
+resolved (`declined`, `deferred`, `not_applicable`, or `accepted` with a
+completed session) and the downstream steps are recorded, naming the first of
+the two still owed. An empty or
 whitespace-only file is refused
 (`report_empty`). The copy is content-addressed and installed with a directory
 fsync before the ledger commit binds it. A copy the commit then fails to bind
@@ -212,15 +219,15 @@ special file is `report_unreadable`.
 |---|---|---|
 | `adopt --now` | — | creates the ledger with `adopted_at` and `adopted_facts`; replay-safe |
 | `open --run-id --now (--talk ... \| --talks-from) [--from-run]` | the ledger is adopted; every talk (from `--talk` or one per line in the `--talks-from` file) is a filename in the current tracking database with a closed `return_persisted` claim (under `--from-run` when given); a completed run accepts only an exact replay of its recorded facts; a run whose offer was answered accepts no new fact | creates or extends the run record; recomputes recency and `offer_mode` while unoffered; a new fact joining while the offer stands withdraws the offer; owes the downstream steps when a new fact joins |
-| `record-downstream --run-id --now` | the run exists | downstream `completed`; replay-safe |
-| `record-offer --run-id --now [--topic ...] [--topics-from]` | downstream `completed`; state `owed` | refreshes recency, then `offered` with `topics` and `offered: true`; or, with no analyzed talk left, `not_applicable` and `offered: false` |
+| `record-downstream --run-id --now` | the run exists; clarification resolved (`invalid_transition` otherwise) | downstream `completed`; replay-safe |
+| `record-offer --run-id --now [--topic ...] [--topics-from]` | state `owed` | refreshes recency, then `offered` with `topics` and `offered: true`; or, with no analyzed talk left, `not_applicable` and `offered: false` |
 | `record-disposition --run-id --now --disposition ... [--return-condition \| --return-condition-from]` | state `offered` or `deferred`; `deferred` needs a non-blank return condition | the disposition; `accepted` opens a pending session |
 | `claim-session --run-id --now [--claim-token]` | state `accepted`, session `pending`; a `running` session refuses (`session_claimed`) unless `--claim-token` names its claim, which is a replay | session `running` with a new `claim_token`, returned as `claim_token` |
 | `release-session --run-id --now --claim-token (--reason \| --reason-from)` | session `running` under the named claim; another claim refuses (`session_claimed`), so a retry never frees a claim taken since; `pending` is a replay | session `pending` without a claim; returns the released claim |
 | `count-session --run-id --claim-token` | session `running` under that claim (`session_claimed` otherwise; `invalid_transition` when unclaimed); `legacy_count: unknown` refuses (`session_count_unknown`); a run already counted is a replay | under the ledger's lock, `config.clarification_sessions_completed` advances (not for a session reconciled `counted`) and the run joins `config.clarification_counted_runs` in one tracking-database write; the ledger is unchanged |
 | `reconcile-count --run-id --now --claim-token --counted yes\|no` | session `running` under that claim with `legacy_count: unknown`; the same answer is a replay, a different recorded one conflicts, and a session without `legacy_count` refuses (`invalid_transition`) | `legacy_count` `counted` or `uncounted` |
-| `record-session --run-id --now --claim-token --profile-inputs changed\|unchanged [--profile-refreshed]` | session `running` under that claim (`session_claimed` otherwise), and its run in `config.clarification_counted_runs` (`session_not_counted` otherwise); `changed` with `{vault_root}/speaker-profile.json` present needs `--profile-refreshed` (`profile_refresh_required` otherwise) | session `completed` with both flags recorded |
-| `record-report --run-id --now --report-file` | downstream `completed`; clarification resolved; non-empty file | copies the report, binds its digest, sets `completed_at` |
+| `record-session --run-id --now --claim-token --profile-inputs changed\|unchanged [--profile-refreshed]` | session `running` under that claim (`session_claimed` otherwise), and its run in `config.clarification_counted_runs` (`session_not_counted` otherwise); once the downstream steps are `completed`, `changed` with `{vault_root}/speaker-profile.json` present needs `--profile-refreshed` (`profile_refresh_required` otherwise); while they are owed, Step 8 still regenerates the profile from the answers and no refresh is needed | session `completed` with both flags recorded |
+| `record-report --run-id --now --report-file` | clarification resolved; downstream `completed`; non-empty file | copies the report, binds its digest, sets `completed_at` |
 | `dismiss --run-id --now (--reason \| --reason-from)` | the ledger is adopted; the run has no record and is listed as `unrecorded_run` | records the exact facts listed now as deliberately not opened; a run listed again after an earlier dismissal renews that entry, adding the new facts (`renewed: true`); with nothing new listed, the same reason is a replay and another reason is refused |
 
 Free text — talk filenames, candidate topics, the speaker's reason or return
@@ -321,15 +328,15 @@ order; the selection rule is the script's (`run-obligations.py`, the
 holds it, or `invalid_transition` when that run has no pending session,
 naming what stands.
 
-`next_action` is one of:
+`next_action` is the first obligation still owed, in this order:
 
 | `next_action` | Resume at |
 |---|---|
 | `open_obligations` | Step 1: `open` the run with the listed talks |
-| `complete_downstream_steps` | Step 4's rendering when the batch returns are still on disk, then Steps 5–8, then `record-downstream` |
-| `offer_clarification` | Step 9: compute topics and make the offer |
-| `await_disposition` | Step 9: put the recorded offer to the speaker again and wait |
-| `complete_clarification_session` | Step 9: run the accepted session, then record it |
+| `offer_clarification` | Step 5: compute topics and make the offer |
+| `await_disposition` | Step 5: put the recorded offer to the speaker again and wait |
+| `complete_clarification_session` | Step 5: run the accepted session, then record it |
+| `complete_downstream_steps` | Step 4's rendering when the batch returns are still on disk, then Steps 6–9, then `record-downstream` |
 | `deliver_end_report` | Step 11: deliver and record the report |
 | `none` | nothing pending (never listed by `pending`) |
 
@@ -356,9 +363,9 @@ Run-record schema 2 predates session claims. Every command reads a schema-2
 record as schema 3, a session it carries gaining a null `claim_token` and
 `claimed_at` (`_upgrade_session_claim`): a pending
 session stays claimable, and one completed before claims stays completed.
-Schema 2's Step 9 advanced the counter before recording the session, so a
-pending one may already be counted: it gains `legacy_count: unknown`, and its
-count waits for `reconcile-count`.
+Schema 2's clarification handoff advanced the counter before recording the
+session, so a pending one may already be counted: it gains `legacy_count:
+unknown`, and its count waits for `reconcile-count`.
 
 The ledger is a gate store, and it claims the `rules/stateful-artifacts.md`
 Migration Policy exception for gate stores: an open record refuses actions

@@ -604,17 +604,19 @@ free text and never goes through a shell string.
 
 Every listed run is opened or dismissed; none is left for a later run to
 hide.
-`pending` lists runs owing downstream steps, an answer, or a report: before
+`pending` lists runs owing an answer, downstream steps, or a report: before
 selecting any new work, resume each at the earliest step its `next_action`
-names, using that run's recorded `run_id` — `complete_downstream_steps` at
-Step 4's rendering (when that batch's returns are still on disk; otherwise
-note the missing analyses for the end report) and then Steps 5–8, ending with
-`record-downstream`; `offer_clarification`, `await_disposition`, and
-`complete_clarification_session` at Step 9 through
-[clarification-handoff.md](clarification-handoff.md); `deliver_end_report` at
-Step 11 through [end-report.md](end-report.md). `deferred_offers` lists offers
+names, using that run's recorded `run_id` — `offer_clarification`,
+`await_disposition`, and `complete_clarification_session` at Step 5 through
+[clarification-handoff.md](clarification-handoff.md);
+`complete_downstream_steps` at Step 4's rendering (when that batch's returns
+are still on disk; otherwise note the missing analyses for the end report) and
+then Steps 6–9, ending with `record-downstream`; `deliver_end_report` at
+Step 11 through [end-report.md](end-report.md). `next_action` names the
+interview before the downstream steps, so a resumed run asks the speaker
+first. `deferred_offers` lists offers
 the speaker deferred with their return conditions; one whose condition is now
-met is raised again at Step 9, and the rest stay listed for their conditions
+met is raised again at Step 5, and the rest stay listed for their conditions
 without blocking anything. A pending run with nothing left to process still
 owes the speaker its answer or its report; a completed processing claim never
 stands in for either. Proceed to Step 2 once `pending` and `open_required` are
