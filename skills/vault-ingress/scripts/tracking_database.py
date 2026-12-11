@@ -83,9 +83,10 @@ CLARIFICATION_COUNTED_RUNS_FIELD = "clarification_counted_runs"
 # The run obligations ledger beside the database, owned by run-obligations.py.
 # The count mutation reads it to bind a count to the session it counts.
 OBLIGATIONS_LEDGER_FILENAME = "ingress-obligations.json"
-# A session upgraded from run-record schema 2, whose Step 9 advanced the counter
-# before recording the session, may or may not be counted already: "unknown"
-# until reconciled to "counted" or "uncounted". Absent on schema-3 sessions.
+# A session upgraded from run-record schema 2, whose clarification handoff
+# advanced the counter before recording the session, may or may not be counted
+# already: "unknown" until reconciled to "counted" or "uncounted". Absent on
+# schema-3 sessions.
 LEGACY_COUNT_FIELD = "legacy_count"
 LEGACY_COUNT_UNKNOWN = "unknown"
 LEGACY_COUNT_COUNTED = "counted"

@@ -181,7 +181,7 @@ def test_handoff_invokes_the_skill_with_run_id_in_both_branches() -> None:
     steps = _steps(_read(SKILL))
 
     resumption = _bullet(
-        handoff, "- `complete_clarification_session` —", "- `deliver_end_report`"
+        handoff, "- `complete_clarification_session` —", "- `complete_downstream_steps`"
     )
     acceptance = _bullet(handoff, "- **accepted** —", "- **declined** —")
     for branch in (resumption, acceptance):

@@ -1,6 +1,6 @@
 # PPTX Follow-up and Visual Finalization
 
-This is the complete normative Step 6 contract for `vault-ingress`. It covers
+This is the complete normative Step 7 contract for `vault-ingress`. It covers
 post-batch PPTX selection, bounded extraction, current-schema admission,
 rendered-page evidence, matching, and cross-talk visual updates.
 
