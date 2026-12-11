@@ -25,12 +25,12 @@ description: Authority of record for the shorts producer's Apple Vision boundary
 
 ## Precondition 2 — Manual Validation Procedure
 
-Run on macOS against a real processed talk with a visible speaker and a shownotes link.
+Run on macOS against a real processed talk with a visible speaker and a shownotes link, in a session without video-policy's `talk-shorts` skill, answering that Camtasia is unavailable at Step 3 so the ffmpeg steps run.
 
-1. Run the skill through Step 5 for one clip. Observe: `faces.json` has a face on the speaker in most frames, and `contact.jpg` shows red boxes on the speaker's face.
-2. Complete Steps 6 and 7. Observe: the rendered speaker panel keeps the speaker's face in frame for the whole clip.
-3. Run Step 8. Observe: `qr_payloads` holds the plan's `qr_url` and `ok` is true.
-4. Set the clip's `qr_url` to a different https link without re-rendering and rerun Step 8. Observe: it fails, naming the QR mismatch.
+1. Run the skill through Step 8 for one clip. Observe: `faces.json` has a face on the speaker in most frames, and `contact.jpg` shows red boxes on the speaker's face.
+2. Complete Steps 9 and 10. Observe: the rendered speaker panel keeps the speaker's face in frame for the whole clip.
+3. Run Step 11. Observe: `qr_payloads` holds the plan's `qr_url` and `ok` is true.
+4. Set the clip's `qr_url` to a different https link without re-rendering and rerun Step 11. Observe: it fails, naming the QR mismatch.
 
 A pass requires all four observations.
 
