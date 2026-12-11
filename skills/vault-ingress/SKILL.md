@@ -5,8 +5,7 @@ description: >
   pacing, transitions, audience interaction, slide design, and verbal signatures.
   Downloads YouTube transcripts and analyzes slides (from PPTX, Google Drive PDFs, or
   video extraction), examining HOW the speaker presents. Processes talks in parallel
-  batches, interviews the speaker about what the recordings could not show, then
-  updates the rhetoric summary and profile.
+  batches, interviews the speaker, then updates the rhetoric summary and profile.
   Triggers: "parse my talks", "run the rhetoric analyzer", "analyze my presentation style",
   "how many talks have been processed", "update the rhetoric knowledge base",
   "check rhetoric vault status", "process remaining talks for style patterns".
@@ -42,10 +41,10 @@ All paths are relative to this **vault root**.
 | 2 | Normalize the queue and claim one exact versioned batch |
 | 3 | Run up to five per-talk workers in parallel |
 | 4 | Validate, persist, render, and aggregate feedback transactionally |
-| 5 | Interview the speaker about what the analysis could not see, before any further work |
+| 5 | Interview the speaker before any further work |
 | 6 | Apply speaker-approved narrative updates and write policy-bound Section 15 v3 |
 | 7 | Finish pending PPTX visual evidence |
-| 8 | Regenerate an existing speaker profile, then return here |
+| 8 | Regenerate an existing speaker profile |
 | 9 | Verify active improvement goals and record the downstream steps |
 | 10 | Offer opt-in contribution of new visually evidenced styles |
 | 11 | Deliver the end report and close the run's obligations |
@@ -62,7 +61,7 @@ All paths are relative to this **vault root**.
 | [references/batch-persistence.md](references/batch-persistence.md) | Step 4 validation, persistence, rendering, and feedback sequence |
 | [references/queue-selection.md](references/queue-selection.md) | Step 2 normalization, claims, freshness, replay, and recovery contract |
 | [references/pptx-followup.md](references/pptx-followup.md) | Step 7 bounded PPTX follow-up and visual-evidence contract |
-| [references/clarification-handoff.md](references/clarification-handoff.md) | Step 5 interview: topic selection, offer, disposition, and session contract |
+| [references/clarification-handoff.md](references/clarification-handoff.md) | Step 5 interview: topics, offer, answer, and session contract |
 | [references/end-report.md](references/end-report.md) | Step 11 speaker-facing end report contract |
 | [references/schemas-obligations.md](references/schemas-obligations.md) | Run obligations ledger — clarification and report state that outlives a claim |
 | [references/rhetoric-dimensions.md](references/rhetoric-dimensions.md) | 14 analysis dimensions |
@@ -155,7 +154,7 @@ to Step 3.
 ## Step 3 — Process Talks via Parallel Subagents (Batches of 5)
 
 Launch up to five claimed talks in parallel, then complete Steps 4 and 6 before
-the next batch. Step 5 runs once, between Steps 4 and 6 of the final batch.
+the next batch. Step 5 runs once, after the final batch's Step 4.
 Each worker must execute
 [Per-Talk Subagent Instructions](references/subagent-instructions.md), A → B →
 B2 → C, against its claim and current summary.
@@ -181,26 +180,18 @@ Then execute [Batch Persistence](references/batch-persistence.md) in order:
 
 Any failure stops the sequence. A successful merge closes the lease and emits
 the complete post-batch baseline. Then record the batch's obligations (the
-reference's obligations bullet). After the run's final batch, proceed
-immediately to Step 5; after an earlier batch, proceed to Step 6.
+reference's obligations bullet). Proceed immediately to Step 5 after the final
+batch, else to Step 6.
 
 ## Step 5 — Interview the Speaker
 
-Ask the speaker now, before any further work. The recording cannot show what
-the speaker meant, improvised, or cut, and their memory of the delivery fades
-by the hour. The summary, profile, and goal steps that follow consume the
-answers, so the interview never waits for them.
-
-Follow [Clarification Handoff](references/clarification-handoff.md) exactly.
-The ledger's `next_action` and `offer_mode` decide what to offer. Record the
-offer, ask one question, wait for the speaker's reply, and record the answer
-they gave; never answer on their behalf. An accepted session runs now through
-`Skill(skill: "vault-clarification")` and is recorded when it returns. An
-unanswered offer stays pending for the next run; it is never a decline, and
-`record-downstream` refuses until the speaker answers.
-
-A run that persisted no talks and resumed no obligations has no obligations
-record and nothing to ask; it skips this step.
+Ask the speaker now, before any further work: the recording cannot show what
+they meant, improvised, or cut, their memory fades by the hour, and Steps 6–9
+consume the answers. Follow
+[Clarification Handoff](references/clarification-handoff.md) exactly: record
+the offer, ask one question, wait for the reply, and record only the answer
+the speaker gave. An accepted session runs now. An unanswered offer stays
+pending, never a decline. A run with no obligations record skips this step.
 
 Proceed immediately to Step 6.
 
@@ -224,8 +215,8 @@ deterministic classifications) to the `rhetoric-pattern-history.json` sidecar.
 A stale candidate, invalid optional policy override, or nonzero exit makes no write;
 absence of an override automatically selects bundled `speaker-toolkit-default@1`.
 This step re-analyzes persisted outcomes without reparsing talks or changing raw
-tracking/opportunity rows. Report the batch outcome, then continue the loop with the
-next batch at Step 3, or, after the final batch, proceed to Step 7.
+tracking/opportunity rows. Report the batch outcome, then continue the loop or proceed
+to Step 7.
 
 ## Step 7 — Extract Remaining PPTX Visual Data
 
@@ -259,17 +250,16 @@ with the updated tracking database plus the resolved `{vault_root}` and exact
 database-configured `{python_path}` as handoff context. The profile skill re-reads
 the database and rejects a missing or mismatched interpreter; never let the handoff
 fall back to `python3` on `PATH`. It writes speaker-profile schema v5 by classifying the existing raw
-outcomes, including anything the Step 5 interview changed; this does not reparse
-talks. Speaker-profile schema versions are independent of the return, claim, and
-talk schema versions. Report the diff of changes (added fields, changed values)
-so the speaker can verify. The profile skill's "Finish here" ends that skill,
-not this run: when it returns, continue here.
+outcomes, Step 5 answers included; this does not reparse talks. Speaker-profile
+schema versions are independent of the return, claim, and talk schema versions.
+Report the diff of changes (added fields, changed values) so the speaker can
+verify. When the profile skill returns, continue this run.
 
 If the profile doesn't exist, skip this step silently.
 
 Proceed immediately to Step 9.
 
-## Step 9 — Verify Improvement Goals and Record the Downstream Steps
+## Step 9 — Verify Improvement Goals
 
 With no active goal, skip the goal assessment and go straight to the
 downstream record below. Otherwise follow
@@ -284,11 +274,10 @@ using every active goal and the current full-cohort baseline:
 Require one valid assessment per goal before one expectation-bound transaction,
 then re-read and report comparable, rebaseline, and unverifiable outcomes.
 Then, with or without active goals, record that the run's downstream steps
-are done. Exit 2 with `invalid_transition` means the Step 5 interview is still
-owed: go back to Step 5, re-run Step 8 when its answers changed profile inputs
-and the goal check above when they changed a goal, then record again. A run
-that persisted no talks and resumed no obligations has no record to update:
-skip this command. Such a run finishes here; Steps 10 and 11 do not run for it.
+are done; exit 2 (`invalid_transition`) means Step 5 is still owed: do it,
+redo Steps 8–9 for what it changed, and record again. A run that persisted no
+talks and resumed no obligations has no record to update: skip this command,
+and finish here.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/run-obligations.py" \
