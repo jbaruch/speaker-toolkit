@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1 — 2026-12-11
+
+- fix(ingress): Interview the speaker right after persist (#591)
+
 ## 0.23.0 — 2026-12-04
 
 - docs(release): Highlight recent toolkit changes (#590)
