@@ -63,6 +63,8 @@ illustration-workflow-knowledge.md
 .github/skills/tessl__*
 .vscode/mcp.json
 .vscode/skills/tessl__*
+/AGENTS.md
+/CLAUDE.md
 # === end Tessl-generated artifacts ===
 
 # The publish workflow's acr job checks the pinned ACR publisher out here;
