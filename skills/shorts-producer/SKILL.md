@@ -33,8 +33,8 @@ another skill's `<name>/` as sibling `acr__jbaruch__speaker-toolkit__<name>/`.
 
 This skill runs on macOS. The ffmpeg steps need ffmpeg, pdftoppm, swift
 (Apple Vision) and the vault venv's mlx-whisper. Every script prints
-diagnostics on stderr, exits 2 on a usage error, and on a refusal prints `{"ok": false, "error"}` and exits
-1; the error says what to change.
+diagnostics on stderr, exits 2 on a usage error, and on a refusal prints
+`{"ok": false, "error"}` and exits 1; the error says what to change.
 
 ## Step 1 — Resolve the interpreter
 
@@ -57,8 +57,8 @@ Find the talk the user named in `database.talks[]`. It must have `status`
 `Skill(skill: "vault-ingress")` first. Note `filename`, `title`, `conference`,
 `video_url`, `shownotes_url`, `slides_local_path`, `pattern_observations`,
 `humor_postmortem` and `verbatim_examples`, the matching `qr_codes[]` entry
-(`talk_slug`, `short_url`), and the speaker profile's `speaker.handle` and
-`speaker.name`, `speaker.handle`, `speaker.website` and `speaker.bio_short`
+(`talk_slug`, `short_url`), and the speaker profile's `speaker.name`,
+`speaker.handle`, `speaker.website` and `speaker.bio_short`
 from `<vault_root>/speaker-profile.json`. Proceed immediately to Step 3.
 
 ## Step 3 — Choose the renderer
@@ -90,6 +90,7 @@ Use the user's local recording as is when it already is one. Convert any other
 local recording:
 
 ```bash
+mkdir -p "<work_dir>"
 ffmpeg -i "<local recording>" -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k "<work_dir>/source.mp4"
 ```
 
