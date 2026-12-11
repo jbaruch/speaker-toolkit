@@ -79,15 +79,27 @@ If they do not, proceed immediately to Step 5.
 
 ## Step 4 — Hand off to talk-shorts
 
-Pick the talk's shorts folder: a new, empty `shorts/` folder inside the talk's
-own working folder (the folder that holds its deck build); ask the user where
-that is when the record does not make it clear. Use the user's local recording
-of the talk when it is an H.264/AAC MP4. Otherwise download one into
-`~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/`:
+Pick the shorts folder: a new, empty `shorts/` folder inside the talk's own
+working folder (the folder that holds its deck build) when that folder is
+local. When it sits in a cloud-synced folder, or the record does not make it
+clear, ask the user for a local folder instead.
+
+Get the recording as an H.264/AAC MP4 in
+`<work_dir>` = `~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/`.
+Use the user's local recording as is when it already is one. Convert any other
+local recording:
+
+```bash
+ffmpeg -i "<local recording>" -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k "<work_dir>/source.mp4"
+```
+
+Without a local recording, download `video_url`:
 
 ```bash
 {python_path} -m yt_dlp -f "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]" --merge-output-format mp4 -o "<work_dir>/source.%(ext)s" <video_url>
 ```
+
+With neither, ask the user for the recording and finish here.
 
 Invoke `Skill(skill: "talk-shorts")` with the recording, `conference` as the
 event name, `speaker.name`, the speaker's title (ask the user, offering one
