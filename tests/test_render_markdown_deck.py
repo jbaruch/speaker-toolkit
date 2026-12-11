@@ -382,6 +382,53 @@ def test_a_renderer_that_never_finishes_is_killed(tmp_path, fake_path):
     assert "--timeout-seconds" in str(excinfo.value)
 
 
+def test_a_renderer_that_reports_an_error_then_hangs_names_the_error(
+    tmp_path,
+    fake_path,
+):
+    """reveal-md prints its puppeteer failure, then never exits."""
+    _install(
+        fake_path,
+        "marp",
+        'echo "Error while generating PDF: TimeoutError: Navigation timeout"\n'
+        "sleep 30\n",
+    )
+
+    with pytest.raises(render_markdown_deck.RenderError) as excinfo:
+        render_markdown_deck.execute(
+            _deck(tmp_path, MARP_DECK),
+            output=tmp_path / "talk.pdf",
+            flavor=None,
+            timeout_seconds=1,
+        )
+
+    assert "did not finish within 1s" in str(excinfo.value)
+    assert "TimeoutError: Navigation timeout" in str(excinfo.value)
+
+
+def test_a_pty_renderer_that_reports_an_error_then_hangs_names_the_error(
+    tmp_path,
+    fake_path,
+):
+    _install(
+        fake_path,
+        "presenterm",
+        'echo "render: export failed: font cache locked"\nsleep 30\n',
+    )
+    _install(fake_path, "weasyprint", "exit 0\n")
+
+    with pytest.raises(render_markdown_deck.RenderError) as excinfo:
+        render_markdown_deck.execute(
+            _deck(tmp_path),
+            output=tmp_path / "talk.pdf",
+            flavor=None,
+            timeout_seconds=1,
+        )
+
+    assert "did not finish within 1s" in str(excinfo.value)
+    assert "font cache locked" in str(excinfo.value)
+
+
 def test_the_cli_refuses_both_probe_and_output(tmp_path):
     deck = _deck(tmp_path, MARP_DECK)
 
