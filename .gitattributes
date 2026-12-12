@@ -1,16 +1,5 @@
 .github/workflows/*.lock.yml linguist-generated=true merge=ours
 
-# .txt mirrors: byte-identical copies of files whose real extension an older
-# install channel dropped. The real file is the source of truth; collapse the
-# diff in review. Path-glob, not directory-scoped, so a mirror in any skill is
-# marked.
-skills/**/*.bas.txt linguist-generated=true merge=ours
-skills/**/*.applescript.txt linguist-generated=true merge=ours
-skills/**/*.yaml.txt linguist-generated=true merge=ours
-skills/**/*.html.txt linguist-generated=true merge=ours
-skills/**/*.js.txt linguist-generated=true merge=ours
-skills/**/*.swift.txt linguist-generated=true merge=ours
-
 # Renderer dependency lock. Committed under the generated-artifact exception in
 # coding-policy: file-hygiene — pinning four top-level versions leaves the
 # several thousand beneath them free to move, and `npm ci` needs the lock to
