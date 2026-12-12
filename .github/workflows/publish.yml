@@ -1,7 +1,9 @@
 name: Review & Publish Plugin
 
-# Thin caller for the canonical fleet publish pipeline
-# (jbaruch/coding-policy#206). Display name preserved for run-name watchers.
+# Publishes the explicit agent-plugin.yaml version as an immutable ACR release,
+# then fills its GitHub release notes with the PRs merged since the previous
+# release. A failed run reruns alone (`gh run rerun <run-id> --failed`); never
+# move an existing v<version> tag.
 
 on:
   push:
@@ -10,42 +12,23 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: write
-  pull-requests: write
 
 jobs:
-  publish:
-    # Pinned to a SHA carrying smart-publish's REGISTRY-aware auto-bump
-    # (coding-policy#298). The previous pin computed the next version from the
-    # manifest alone, which collides whenever a credit-outage run skips the
-    # manifest commit-back and main falls behind the registry — the #324 chore.
-    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@c7d8f6395d89cf206de1570c4d882ff3e2c22dca
-    secrets:
-      TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}
-    with:
-      stamp-changelog: true
-      # Repo-side pre-publish gates, composed because this input takes one path.
-      pre-publish-script: scripts/pre-publish-checks.sh
-      skill-review-credit-outage: skip
-      # Explicit versions: every PR bumps .tessl-plugin/plugin.json and
-      # agent-plugin.yaml together, and both channels publish that version.
-      publish-mode: as-is
-
-  # Publishes the same explicit version to ACR, only after Tessl confirmed it.
-  # Copied from jbaruch/coding-policy's own publish workflow. A failed ACR job
-  # reruns alone (`gh run rerun <run-id> --failed`); never republish Tessl to
-  # retry it, and never move an existing v<version> tag.
   acr:
-    needs: publish
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # The entrypoint gate reads agent-plugin.yaml.
+      - run: pip install "PyYAML==6.0.3"
+      - name: Run pre-publish gates
+        run: bash scripts/pre-publish-checks.sh
       - uses: actions/checkout@v7
         with:
           repository: jbaruch/agentic-context-registry
@@ -68,3 +51,17 @@ jobs:
         with:
           bin-directory: ${{ runner.temp }}
           source-commit: ${{ github.sha }}
+      - name: Write release notes from merged PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import yaml; print(yaml.safe_load(open("agent-plugin.yaml"))["version"])')"
+          tag="v${version}"
+          previous="$(git tag --list 'v*' --sort=-v:refname --merged "${tag}^" | head -n 1)"
+          args=(-f "tag_name=${tag}")
+          if [ -n "$previous" ]; then
+            args+=(-f "previous_tag_name=${previous}")
+          fi
+          notes="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" "${args[@]}" --jq .body)"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes "$notes"
