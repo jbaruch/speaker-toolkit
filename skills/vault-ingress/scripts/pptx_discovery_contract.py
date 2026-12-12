@@ -34,6 +34,7 @@ DEFAULT_PPTX_DIRECTORY_EXCLUSIONS = (
     ".ruff_cache",
     ".tox",
     ".nox",
+    # Legacy: vaults that once held a Tessl install may still contain this dir.
     ".tessl",
 )
 

@@ -72,7 +72,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.exc import PackageNotFoundError
 from pptx.util import Inches
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 VAULT_INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("presentation-creator", "vault-ingress"))

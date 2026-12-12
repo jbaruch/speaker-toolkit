@@ -57,7 +57,7 @@ import subprocess
 import sys
 
 DEFAULT_DATABASE = "~/.claude/rhetoric-knowledge-vault/tracking-database.json"
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("shownotes-publisher", "vault-ingress"))

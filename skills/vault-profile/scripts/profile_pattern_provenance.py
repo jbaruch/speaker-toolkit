@@ -18,7 +18,7 @@ from fractions import Fraction
 from typing import TypeGuard
 
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = pathlib.Path(__file__).resolve().parents[1]
 _INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("vault-profile", "vault-ingress")) / "scripts"
