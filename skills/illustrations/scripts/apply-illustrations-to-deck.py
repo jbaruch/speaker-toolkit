@@ -86,7 +86,7 @@ from footer_stamp import (
 
 # outline.yaml is the single source of truth; its schema + loader live with the
 # presentation-creator scripts. A sibling skill shares this skill directory's
-# naming under Tessl and ACR alike.
+# naming.
 _SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(
     0,

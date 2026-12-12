@@ -42,7 +42,7 @@ same thing as one sentence:
 | `powerpoint_not_running` | Set up; PowerPoint just isn't open | Step 6 |
 | `macro_stale` | The macro answered with an old stamp — setup is done, it needs a re-import | Step 3 (Updating) |
 | `macro_stale_inferred` | The open container may hold a module with no version macro or still need file approval | Step 3. Check Step 1 if no file-approval prompt appears. |
-| `driver_drift` | Shipped drivers don't match their mirrors | Read `drivers.problems`; it names the fix |
+| `driver_drift` | Driver missing, or the `RunDeckOps.bas` stamp is stale | Read `drivers.problems`; it names the fix |
 | `probe_failed` | The probe could not run, so the state is UNKNOWN | Read `live.detail` — usually denied Automation consent (Step 4) |
 | `probe_missing` | The probe driver or `osascript` is absent | Reinstall the plugin |
 | `unsupported_platform` | Not macOS | No deck build is possible here |
@@ -56,12 +56,6 @@ versus everything-else, and no reading on whether the macro is current. A
 container open from a path other than the canonical one still counts as set up —
 `container.canonical_mismatch` reports the difference, and `next_step` names the
 file the user actually has open rather than sending them to create a second one.
-
-Heads-up for installed plugins: `tessl install` ships only `.md/.py/.json/.sh/.txt`
-and STRIPS `.bas`/`.applescript`, so `RunDeckOps.bas` and the `.applescript`
-drivers aren't on disk after install. The doctor and the `.sh` wrappers restore
-them automatically from their committed `.txt` mirrors; a dev checkout already
-has them. Nothing here requires a manual restore.
 
 ## Step 1 — Check PowerPoint macro notifications
 
@@ -104,16 +98,15 @@ deck must never carry the macro.
 ## Step 3 — Import the macro
 
 **First, put the `.bas` somewhere the user can actually reach it.** On an
-installed plugin the module lives under a hidden `.tessl/` directory, which
-PowerPoint's Import panel does not show — so export a copy next to the container:
+installed plugin the module lives under a hidden install directory such as
+`.claude/skills/`, which PowerPoint's Import panel does not show — so export a copy next to the container:
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/sync-deck-drivers.py" \
   export --to "{vault_root}/.deckops"
 ```
 
-It prints the exported path as JSON (`{"exported": "..."}`). Materializes the
-`.bas` from its mirror first if the install stripped it, and refreshes a stale
+It prints the exported path as JSON (`{"exported": "..."}`). It refreshes a stale
 earlier export. Give the user that exact absolute path.
 
 Then ask the user to open the VBA editor (**Tools → Macro → Visual Basic Editor**,

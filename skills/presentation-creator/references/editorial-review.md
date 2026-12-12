@@ -73,5 +73,5 @@ Leave the draft text untouched.
 
 If the scoped review is unavailable, fails, or requests a full blog workflow,
 continue the toolkit’s editorial pass and report the reason the scan was skipped.
-For a missing or older install, point to `tessl install jbaruch/blog-writer`.
+For a missing or older install, point to `acr install github:jbaruch/blog-writer` (then `acr realize`).
 Keep the anti-pattern catalog and sweep in their owning skill.

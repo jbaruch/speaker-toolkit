@@ -191,16 +191,12 @@ def deck_dir(plan: dict[str, Any]) -> Path:
 def vision_script(plan: dict[str, Any]) -> Path:
     """The Apple Vision helper, copied to a runnable name in the work folder.
 
-    An installed plugin has only the ``vision.swift.txt`` mirror, because
-    ``tessl install`` drops ``.swift`` files, and ``swift`` runs only a
-    ``.swift`` path. A clone has both; the real file wins.
+    ``swift`` runs only a ``.swift`` path, so the helper is copied to that
+    name in the work folder.
     """
     target = plan["work_dir"] / "vision.swift"
     here = Path(__file__).resolve().parent
-    source = here / "vision.swift"
-    if not source.exists():
-        source = here / "vision.swift.txt"
-    text = source.read_text(encoding="utf-8")
+    text = (here / "vision.swift").read_text(encoding="utf-8")
     if not target.exists() or target.read_text(encoding="utf-8") != text:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")

@@ -52,7 +52,7 @@ import sys
 from datetime import datetime, timezone
 
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = pathlib.Path(__file__).resolve().parents[1]
 INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("vault-profile", "vault-ingress")) / "scripts"

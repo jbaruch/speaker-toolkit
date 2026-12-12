@@ -38,7 +38,7 @@ from pydantic import (
     model_validator,
 )
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 _PROFILE_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("presentation-creator", "vault-profile"))

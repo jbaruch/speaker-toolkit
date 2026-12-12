@@ -713,7 +713,7 @@ def normalize_processing_stamp(value: object) -> str:
 
 def default_catalog_dir() -> Path:
     """Return the bundled Presentation Patterns catalog directory."""
-    # A sibling skill shares this skill directory's naming under Tessl and ACR.
+    # A sibling skill shares this skill directory's naming.
     skill = Path(__file__).resolve().parents[1]
     return (
         skill.with_name(skill.name.replace("vault-ingress", "presentation-creator"))

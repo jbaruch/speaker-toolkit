@@ -15,10 +15,10 @@ description: Named lookup rule for the {speaker_toolkit_root} path form toolkit 
 
 - Input: the absolute path of the loaded `SKILL.md`.
 - Output: `speaker_toolkit_root`, the plugin root two directories above that file's directory, used as an absolute path.
-- In a clone and a Tessl mount, skill `<name>` lives at `{speaker_toolkit_root}/skills/<name>/`.
+- In a clone, skill `<name>` lives at `{speaker_toolkit_root}/skills/<name>/`.
 - In an ACR install, the loaded skill's directory is named `acr__jbaruch__speaker-toolkit__<skill>`.
 - There, `{speaker_toolkit_root}/skills/<name>/`, and any relative link that climbs into another skill's `<name>/` directory, means the sibling directory `acr__jbaruch__speaker-toolkit__<name>/` beside the loaded skill's directory.
-- The same lookup serves a clone, a Tessl mount and an ACR install: it reads only the skill's own location.
+- The same lookup serves a clone and an ACR install: it reads only the skill's own location.
 - Never derive it from the consumer working directory, `PATH`, an environment variable, or a git remote.
 - Every shipped `SKILL.md` carries this lookup.
 

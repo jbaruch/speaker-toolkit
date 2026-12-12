@@ -233,11 +233,15 @@ def test_replaced_recording_rejects_stale_samples(reviewer, recording, bundle):
     assert not (recording.parent / "review.html").exists()
 
 
-def test_installed_template_falls_back_to_txt_mirror(reviewer, tmp_path, monkeypatch):
+def test_templates_are_read_from_the_real_files(reviewer, tmp_path, monkeypatch):
     monkeypatch.setattr(reviewer, "__file__", str(tmp_path / "build-crop-reviewer.py"))
     for name in ("crop-reviewer.js", "crop-reviewer-shell.html"):
-        (tmp_path / (name + ".txt")).write_text("installed mirror", encoding="utf-8")
-        assert reviewer._read_template(name) == "installed mirror"
+        (tmp_path / name).write_text("real template", encoding="utf-8")
+        (tmp_path / (name + ".txt")).write_text("stale copy", encoding="utf-8")
+        assert reviewer._read_template(name) == "real template"
+        (tmp_path / name).unlink()
+        with pytest.raises(FileNotFoundError):
+            reviewer._read_template(name)
 
 
 def run_javascript(script):

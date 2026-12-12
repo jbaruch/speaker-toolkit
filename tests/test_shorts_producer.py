@@ -521,7 +521,7 @@ def test_the_vision_helper_is_copied_to_a_runnable_name_once(tmp_path):
     plan = {"work_dir": tmp_path / "work"}
     script = plan_mod.vision_script(plan)
     assert script.name == "vision.swift"
-    assert script.read_text() == (SCRIPTS / "vision.swift.txt").read_text()
+    assert script.read_text() == (SCRIPTS / "vision.swift").read_text()
     before = script.stat().st_mtime_ns
     assert (
         plan_mod.vision_script(plan) == script and script.stat().st_mtime_ns == before
