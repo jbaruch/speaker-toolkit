@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.0 — 2026-12-12
+
+- feat(vault-profile): Write badges as DCC achievements; keep render logs (#593)
+
 ## 0.24.0 — 2026-12-11
 
 - feat(shorts-producer): Yield to video-policy's talk-shorts when installed (#592)
