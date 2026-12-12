@@ -131,7 +131,7 @@ Step 6 for any still that fails. Proceed immediately to Step 8.
 Stdout: `{"project", "screen_shots", "speaker_shots"}`, plus `"unchanged": true`
 on a no-op rerun. Exit 1 is an invalid template or plan; exit 2 means `--out`
 already holds a different edit and is never overwritten. Read
-[rules/camtasia-validation-authority.md](../../rules/camtasia-validation-authority.md)
+[camtasia-validation-authority](references/camtasia-validation-authority.md)
 and ask the user to open the bundle and confirm its observations 1 to 4.
 Finish here;
 resume at Step 9 when the user approves the cut, or at Step 5 with their
@@ -190,7 +190,7 @@ Pick three to five engaged moments and extract exact screen frames:
 
 Stdout: `{"frames": [paths]}`; exit 1 means a time lies outside the recording
 or ffmpeg failed. Ask the user which background to use, per the
-`thumbnail-generation-rules` rule. Finish here; resume at Step 14 when the user
+[thumbnail-generation-rules](../illustrations/references/thumbnail-generation-rules.md) rule. Finish here; resume at Step 14 when the user
 picks.
 
 ## Step 14 — Resolve the speaker photo
@@ -208,7 +208,7 @@ alternative. Finish here; resume at Step 15 with their choice.
 
 ## Step 15 — Confirm the thumbnail title
 
-Propose a hook title within the `thumbnail-generation-rules` word limit and
+Propose a hook title within the [thumbnail-generation-rules](../illustrations/references/thumbnail-generation-rules.md) word limit and
 ask the user to confirm it. Finish here; resume at Step 16 when confirmed.
 
 ## Step 16 — Compose the thumbnail

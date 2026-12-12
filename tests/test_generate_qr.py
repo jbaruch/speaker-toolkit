@@ -1231,7 +1231,7 @@ def test_format_qr_spec_new_placement_and_replace(generate_qr):
 
 def test_create_bitly_link_raises_when_custom_back_half_fails(generate_qr, monkeypatch):
     """If the custom back-half can't be set, fail rather than return a random hash —
-    the back-half must always be the slug (rules/qr-generation-rules.md §2)."""
+    the back-half must always be the slug (skills/presentation-publisher/references/qr-generation-rules.md §2)."""
     import urllib.error
 
     def fake_http(url, data=None, headers=None, method="GET"):

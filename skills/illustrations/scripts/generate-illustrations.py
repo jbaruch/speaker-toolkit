@@ -145,7 +145,7 @@ SECRETS_READ_TIMEOUT = 10
 
 IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"]
 
-# --- Title safe-zone policy (see rules/title-overlay-rules.md) ---
+# --- Title safe-zone policy (see skills/illustrations/references/title-overlay-rules.md) ---
 
 VALID_SAFE_ZONES = {
     "upper_third",
@@ -172,7 +172,7 @@ SAFE_ZONE_DIRECTIVE_TEMPLATE = (
     "the frame. This negative space will carry an overlaid title."
 )
 
-# Poster-theatrical composition (see rules/title-overlay-rules.md): the title
+# Poster-theatrical composition (see skills/illustrations/references/title-overlay-rules.md): the title
 # and footer are rendered INTO the image as part of the scene, stylized in the
 # deck's own visual vocabulary — not overlaid afterward. The opposite of a safe
 # zone: text is integrated, no negative space is reserved.
@@ -412,7 +412,7 @@ def resolve_prompt(prompt, slide_format, anchors):
 def apply_safe_zone_directive(prompt, safe_zone):
     """Append the SAFE ZONE directive to a prompt when safe_zone is set.
 
-    See rules/title-overlay-rules.md for the policy. Idempotent: if the
+    See skills/illustrations/references/title-overlay-rules.md for the policy. Idempotent: if the
     prompt already contains a TITLE SAFE ZONE block, it is replaced.
 
     Safe zone presence is the signal — apply-illustrations-to-deck.py
@@ -461,7 +461,7 @@ def apply_poster_embed_directive(
     Used when the deck's composition is poster-theatrical: the title (and, when
     present, the footer) are rendered into the image as a stylized part of the
     scene rather than overlaid afterward. The inverse of a safe zone — no
-    negative space is reserved. See rules/title-overlay-rules.md.
+    negative space is reserved. See skills/illustrations/references/title-overlay-rules.md.
 
     `text_treatment` is the style anchor's per-deck rendering directive (how
     baked text looks); passing the same value on every slide keeps titles and
@@ -509,7 +509,7 @@ def apply_poster_embed_directive(
 # Style anchors are injected into EVERY slide's prompt, so anything in them
 # renders on every slide. The anchor must stay STYLE-ONLY (medium, palette,
 # rendering, lettering, recurring-character conventions — see Style-Anchor
-# Discipline in rules/illustration-rules.md). This directive is the
+# Discipline in skills/illustrations/references/illustration-rules.md). This directive is the
 # generation-time backstop: it tells the model to render only what THIS slide's
 # scene describes, so deck-wide "page furniture" (parts inventories, step
 # strips, numbered stations, exploded diagrams, stray callouts) — which reads
@@ -546,7 +546,7 @@ def apply_compose_only_directive(prompt):
 # A slide's `reference_images` are photos of a real person the scene depicts.
 # Framed as graphic composition, never as face-preservation demands: assertive
 # preservation wording on a real-person photo trips vendor safety filters
-# (rules/thumbnail-generation-rules.md §6). The photo guides likeness only; the
+# (skills/illustrations/references/thumbnail-generation-rules.md §6). The photo guides likeness only; the
 # scene and the style anchor decide what is drawn and how.
 LIKENESS_REFERENCE_DIRECTIVE = (
     " LIKENESS REFERENCE -- COMPOSITION NOTE: The attached reference photo(s) "
@@ -1695,7 +1695,7 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
         if poster:
             # Poster-theatrical: every slide is full-bleed and the title +
             # footer are rendered INTO the image (stylized, blended); no safe
-            # zone is reserved. See rules/title-overlay-rules.md.
+            # zone is reserved. See skills/illustrations/references/title-overlay-rules.md.
             eff_format = "FULL"
             prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
             prompt = apply_poster_embed_directive(
@@ -2312,7 +2312,7 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
         # Process steps in reverse order (excluding the final full step)
         edit_steps = [s for s in reversed(steps) if not s["is_full"]]
 
-        # Edit Prompt Safety component #3 (rules/illustration-rules.md): every
+        # Edit Prompt Safety component #3 (skills/illustrations/references/illustration-rules.md): every
         # erase step must carry an explicit "Keep ..." preservation list. Without
         # it the model silently keeps the element that was meant to be erased, so
         # the chain emits visually identical intermediate stages. Validate before
@@ -2338,7 +2338,7 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
             )
             print(
                 '  ("Erase X. Keep the Y. Keep the Z.") — see '
-                "rules/illustration-rules.md component #3. Skipping slide.",
+                "skills/illustrations/references/illustration-rules.md component #3. Skipping slide.",
                 file=sys.stderr,
             )
             continue

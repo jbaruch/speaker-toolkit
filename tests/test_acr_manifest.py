@@ -34,3 +34,12 @@ def test_every_rule_on_disk_is_declared():
         rule.relative_to(ROOT).as_posix() for rule in (ROOT / "rules").glob("*.md")
     )
     assert declared == on_disk
+
+
+def test_readme_links_each_startup_rule_and_its_contract():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for rule in _artifacts()["rules"]:
+        path = rule["path"]
+        row = next(line for line in readme.splitlines() if f"]({path})" in line)
+        contract = next((ROOT / "skills").glob(f"*/references/{rule['id']}.md"))
+        assert f"]({contract.relative_to(ROOT).as_posix()})" in row

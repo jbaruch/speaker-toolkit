@@ -1,8 +1,7 @@
 # Thumbnail Generation — Detail
 
-Reference for Step 13 (thumbnail) in `SKILL.md`. The
-`thumbnail-generation-rules` steering rule is auto-loaded — apply it, don't
-restate it.
+Reference for Step 13 (thumbnail) in `SKILL.md`. First read
+[thumbnail-generation-rules](thumbnail-generation-rules.md) in full.
 
 ## Requested Scope
 
@@ -119,7 +118,7 @@ at small sizes.
 
 ## Sub-step 5: Aesthetic Selection
 
-Walk the precedence chain (`thumbnail-generation-rules` Rule 7):
+Walk the precedence chain ([thumbnail-generation-rules](thumbnail-generation-rules.md) Rule 7):
 
 1. `publishing_process.thumbnail.aesthetic_preference` — explicit speaker
    preference (`"photo"` or `"comic_book"`). Honor it and stop.

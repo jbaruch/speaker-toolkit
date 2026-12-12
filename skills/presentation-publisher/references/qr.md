@@ -48,13 +48,13 @@ this action explicitly. Follow the provider/domain choices below:
 - Requires an explicit `"shortener": "none"` in the profile
 - Script encodes the raw shownotes URL directly into the QR code
 - Any other resolution failure exits non-zero without generating a QR
-  (`rules/qr-generation-rules.md` §2, §6, §7)
+  ([qr-generation-rules](qr-generation-rules.md) §2, §6, §7)
 
 **First short link — confirm the custom domain:** before a short link is created
 for the first time, ensure `publishing_process.qr_code.{shortener}_domain` is
 recorded in the profile. If the key is absent, ASK the user whether they have a
 custom domain (e.g. `jbaru.ch`) and SAVE the answer — the domain, or `null` for
-"no custom domain" — then proceed. See `rules/qr-generation-rules.md` §8. The
+"no custom domain" — then proceed. See [qr-generation-rules](qr-generation-rules.md) §8. The
 Direct API path enforces this (the script STOPS if the key is absent); on the MCP
 path make the check before resolving the link.
 

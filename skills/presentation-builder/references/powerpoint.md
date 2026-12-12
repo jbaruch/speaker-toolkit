@@ -102,7 +102,7 @@ order:
    using the manifest from the apply pass. It must run LAST; any later
    python-pptx save would re-drop the per-slide background fills.
 
-See `rules/deck-editing-rules.md`.
+See [deck-editing-rules](deck-editing-rules.md).
 
 ---
 
@@ -218,7 +218,7 @@ indices on the deck as built from the outline), one line per `script` item. A
 expansion splits a build slide's note at those lines. Then inject via the real
 PowerPoint app — it writes valid notes OOXML,
 so the `<p:notesMasterIdLst>` Keynote patch the old python-pptx pass needed is no
-longer required (see `rules/deck-editing-rules.md`):
+longer required (see [deck-editing-rules](deck-editing-rules.md)):
 
 ```bash
 bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/inject-notes.sh" <uniquely-named deck copy> <out.pptx> notes.json

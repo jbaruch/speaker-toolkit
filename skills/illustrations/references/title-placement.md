@@ -1,7 +1,7 @@
 # Title Placement — Outline Schema + Scripts
 
 Implements the policy in
-[`rules/title-overlay-rules.md`](../../../rules/title-overlay-rules.md).
+[title-overlay-rules](title-overlay-rules.md).
 
 ## Outline schema addition
 
@@ -38,7 +38,7 @@ Slides without a `safe_zone` field generate and apply exactly as today.
 Poster-theatrical decks (`style_anchor.composition: poster-theatrical`) use no
 `safe_zone` fields at all — the title and footer are baked into the image and
 only the QR code is inserted afterward. `text_overlay: "none"` bakes the footer
-and no title. See `rules/title-overlay-rules.md` §0.
+and no title. See [title-overlay-rules](title-overlay-rules.md) §0.
 
 ## Scripts
 

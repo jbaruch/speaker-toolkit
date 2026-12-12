@@ -370,6 +370,7 @@ Proceed immediately to Step 10.
 
 ## Step 10 — Publish
 
+Read the [publishing contract](references/shownotes-content-publish.md) in full.
 Pick the push flow with the **content-only gate**, then publish. Run
 the gate from the speaker-toolkit repo root, pointed at the shownotes
 repo — it enumerates every path the push would land on `main`

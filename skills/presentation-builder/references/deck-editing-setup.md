@@ -1,7 +1,7 @@
 # Deck Editing — One-Time Setup Walkthrough
 
 First-time setup for the PowerPoint-native deck-editing tooling
-(`RunDeckOps.bas` + `run-deck-ops.sh`; see `rules/deck-editing-rules.md`).
+(`RunDeckOps.bas` + `run-deck-ops.sh`; see [deck-editing-rules](deck-editing-rules.md)).
 **macOS + Microsoft PowerPoint only.**
 
 Steps 1–4 are manual GUI actions only the user can perform; the agent presents
@@ -322,7 +322,7 @@ Steps 1–4 are one-time per machine; this is what happens on EVERY real deck bu
 3. The agent runs the passes in order against uniquely-named copies:
    structural build → `ExpandBuilds` → speaker notes → backgrounds → QR.
    `ExpandBuilds` renumbers later slides, so it runs before the by-index passes
-   (see `rules/deck-editing-rules.md`).
+   (see [deck-editing-rules](deck-editing-rules.md)).
 4. On the FIRST run after setup, the user clicks the macOS Automation prompt
    (Step 4). Run subsequent passes only on the files and output destination
    authorized for the build. Follow the file access instructions below.

@@ -3,7 +3,7 @@
 # PowerPoint app (ApplyBackgrounds VBA macro), so each illustration becomes the
 # slide background (covered by the layout's halftone-dot overlay) and survives.
 # This is the creation-time counterpart of make-bg-slide.sh and the FINAL write
-# of the build pipeline. See rules/deck-editing-rules.md. macOS + PowerPoint only.
+# of the build pipeline. See skills/presentation-builder/references/deck-editing-rules.md. macOS + PowerPoint only.
 #
 # Run this AFTER all python-pptx / MCP work (structure, scrim, title, speaker
 # notes) is done — any python-pptx save after this re-drops the <p:bg> fills.
@@ -40,7 +40,7 @@ BASE="$(stage_base "$BASE")"
 # Sandboxed PowerPoint prompts (Powerbox) on each UserPicture of an image OUTSIDE
 # its container (e.g. Google Drive). Stage the images INTO the container too so the
 # macro reads them prompt-free — no Full Disk Access needed. See
-# rules/deck-editing-rules.md. Falls back to original paths (and per-file prompts)
+# skills/presentation-builder/references/deck-editing-rules.md. Falls back to original paths (and per-file prompts)
 # if the container is absent.
 EFFECTIVE_MANIFEST="$MANIFEST"
 if [[ -n "$CONTAINER_STAGE" ]]; then

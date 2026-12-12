@@ -59,6 +59,6 @@ not.
 
 ## One Question Per Turn
 
-Per the `interaction-rules` steering rule, ask each question individually and wait
+Per the [interaction-rules](interaction-rules.md) steering rule, ask each question individually and wait
 for the answer before the next. The source menu is one question; the final pick is
 another.

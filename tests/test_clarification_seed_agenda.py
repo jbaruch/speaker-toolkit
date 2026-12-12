@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills/vault-clarification/SKILL.md"
 HANDOFF = ROOT / "skills/vault-ingress/references/clarification-handoff.md"
 LEDGER_SCHEMA = ROOT / "skills/vault-ingress/references/schemas-obligations.md"
-RESOURCES_RULE = ROOT / "rules/resources-gathering-rules.md"
+RESOURCES_RULE = (
+    ROOT / "skills/presentation-publisher/references/resources-gathering-rules.md"
+)
 CONFIG_SCHEMA = ROOT / "skills/vault-clarification/references/schemas-config.md"
 PROFILE_CONFIG_SCHEMA = ROOT / "skills/vault-profile/references/schemas-config.md"
 

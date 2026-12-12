@@ -1293,9 +1293,9 @@ def test_transcript_receipt_docs_keep_quality_separate_from_timing(
         "worker": (ingress / "references" / "subagent-instructions.md").read_text(
             encoding="utf-8"
         ),
-        "authority": (repo / "rules" / "transcript-fetch-authority.md").read_text(
-            encoding="utf-8"
-        ),
+        "authority": (
+            repo / "skills/vault-ingress/references/transcript-fetch-authority.md"
+        ).read_text(encoding="utf-8"),
     }
 
     for text in documents.values():

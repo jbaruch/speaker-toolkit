@@ -7,7 +7,7 @@ for the schema and [phase3-content.md](phase3-content.md#the-talk-block) for the
 ### The Art of Asking
 
 **Ask each question individually. Wait for the answer before asking the next.**
-Never present multiple questions in a single message — see the `interaction-rules` steering rule.
+Never present multiple questions in a single message — see the [interaction-rules](interaction-rules.md) steering rule.
 
 Use `AskUserQuestion` for structured choices when the vault provides a finite set
 of options (mode, profanity register, commercial intent, yes/no confirmations).

@@ -232,25 +232,25 @@ vault-profile      ----+      slide-design-spec.md           illustrations
 
 ### Rules
 
-The plugin ships persistent rules (auto-loaded by the agent at runtime via `agent-plugin.yaml` → `artifacts.rules`). Keep this table in sync with the manifest:
+The manifest declares six always-on rules and nine path-scoped rules. Each startup rule states its boundaries and requires a full read of the linked contract before the affected action or any exception.
 
-| Rule | Scope |
-|------|-------|
-| [`vault-language-policy`](rules/vault-language-policy.md) | Vault analysis prose conventions and forbidden phrasings. |
-| [`slide-generation-rules`](rules/slide-generation-rules.md) | `.pptx` generation gotchas and Keynote compatibility constraints. |
-| [`deck-editing-rules`](rules/deck-editing-rules.md) | Structural edits (delete/reorder/import) to illustrated decks via real PowerPoint (macOS), not python-pptx. |
-| [`guardrail-rules`](rules/guardrail-rules.md) | Creator guardrail checks (slide budget, Act 1 ratio, profanity, branding, antipattern scan). |
-| [`illustration-rules`](rules/illustration-rules.md) | Edit vs regenerate asymmetry, build chains, iteration hygiene. |
-| [`qr-generation-rules`](rules/qr-generation-rules.md) | QR step contract: always via `generate-qr.py`, slug back-half, shortener-URL encoding, artifact cataloging, custom-domain save, in-place replacement. |
-| [`title-overlay-rules`](rules/title-overlay-rules.md) | Title-safe-zone composition policy for FULL illustrations. |
-| [`thumbnail-generation-rules`](rules/thumbnail-generation-rules.md) | Thumbnail composition through illustrations. |
-| [`resources-gathering-rules`](rules/resources-gathering-rules.md) | Resource curation and shownotes read paths. |
-| [`interaction-rules`](rules/interaction-rules.md) | Conversational stance and gate behavior across phases. |
-| [`shownotes-content-publish`](rules/shownotes-content-publish.md) | Authority-of-record for the shownotes content direct-push carve-out (paired with `skills/shownotes-publisher/scripts/content-only-gate.sh`). |
-| [`transcript-fetch-authority`](rules/transcript-fetch-authority.md) | Authority-of-record for the Whisper layer's platform-bound untestable carve-out (paired with `skills/vault-ingress/scripts/fetch-transcript.py`). |
-| [`camtasia-validation-authority`](rules/camtasia-validation-authority.md) | Authority-of-record for the Camtasia rendering boundary's platform-bound untestable carve-out (paired with `skills/screencast-editor/scripts/build-project.py` and `apply-captions.py`). |
-| [`shorts-vision-validation-authority`](rules/shorts-vision-validation-authority.md) | Authority-of-record for the shorts producer's Apple Vision boundary under the platform-bound untestable carve-out (paired with `skills/shorts-producer/scripts/vision.swift`). |
-| [`toolkit-root-lookup`](rules/toolkit-root-lookup.md) | Named lookup rule for the `{speaker_toolkit_root}` path form: how each skill resolves the plugin root, which co-shipped targets it may name, and the tests that verify it. |
+| Startup rule | Full contract | Scope |
+|--------------|---------------|-------|
+| [`vault-language-policy`](rules/vault-language-policy.md) | [Read](skills/vault-ingress/references/vault-language-policy.md) | Vault analysis prose conventions and forbidden phrasings. |
+| [`slide-generation-rules`](rules/slide-generation-rules.md) | [Read](skills/presentation-builder/references/slide-generation-rules.md) | `.pptx` generation gotchas and Keynote compatibility constraints. |
+| [`deck-editing-rules`](rules/deck-editing-rules.md) | [Read](skills/presentation-builder/references/deck-editing-rules.md) | Structural edits (delete/reorder/import) to illustrated decks via real PowerPoint (macOS), not python-pptx. |
+| [`guardrail-rules`](rules/guardrail-rules.md) | [Read](skills/presentation-creator/references/guardrail-rules.md) | Creator guardrail checks (slide budget, Act 1 ratio, profanity, branding, antipattern scan). |
+| [`illustration-rules`](rules/illustration-rules.md) | [Read](skills/illustrations/references/illustration-rules.md) | Edit vs regenerate asymmetry, build chains, iteration hygiene. |
+| [`qr-generation-rules`](rules/qr-generation-rules.md) | [Read](skills/presentation-publisher/references/qr-generation-rules.md) | QR step contract: always via `generate-qr.py`, slug back-half, shortener-URL encoding, artifact cataloging, custom-domain save, in-place replacement. |
+| [`title-overlay-rules`](rules/title-overlay-rules.md) | [Read](skills/illustrations/references/title-overlay-rules.md) | Title-safe-zone composition policy for FULL illustrations. |
+| [`thumbnail-generation-rules`](rules/thumbnail-generation-rules.md) | [Read](skills/illustrations/references/thumbnail-generation-rules.md) | Thumbnail composition through illustrations. |
+| [`resources-gathering-rules`](rules/resources-gathering-rules.md) | [Read](skills/presentation-publisher/references/resources-gathering-rules.md) | Resource curation and shownotes read paths. |
+| [`interaction-rules`](rules/interaction-rules.md) | [Read](skills/presentation-creator/references/interaction-rules.md) | Conversational stance and gate behavior across phases. |
+| [`shownotes-content-publish`](rules/shownotes-content-publish.md) | [Read](skills/shownotes-publisher/references/shownotes-content-publish.md) | Authority-of-record for the shownotes content direct-push carve-out (paired with `skills/shownotes-publisher/scripts/content-only-gate.sh`). |
+| [`transcript-fetch-authority`](rules/transcript-fetch-authority.md) | [Read](skills/vault-ingress/references/transcript-fetch-authority.md) | Authority-of-record for the Whisper layer's platform-bound untestable carve-out (paired with `skills/vault-ingress/scripts/fetch-transcript.py`). |
+| [`camtasia-validation-authority`](rules/camtasia-validation-authority.md) | [Read](skills/screencast-editor/references/camtasia-validation-authority.md) | Authority-of-record for the Camtasia rendering boundary's platform-bound untestable carve-out (paired with `skills/screencast-editor/scripts/build-project.py` and `apply-captions.py`). |
+| [`shorts-vision-validation-authority`](rules/shorts-vision-validation-authority.md) | [Read](skills/shorts-producer/references/shorts-vision-validation-authority.md) | Authority-of-record for the shorts producer's Apple Vision boundary under the platform-bound untestable carve-out (paired with `skills/shorts-producer/scripts/vision.swift`). |
+| [`toolkit-root-lookup`](rules/toolkit-root-lookup.md) | [Read](skills/presentation-creator/references/toolkit-root-lookup.md) | Named lookup rule for the `{speaker_toolkit_root}` path form: how each skill resolves the plugin root, which co-shipped targets it may name, and the tests that verify it. |
 
 ## Vault Skills Details
 

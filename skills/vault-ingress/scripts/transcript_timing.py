@@ -1076,7 +1076,7 @@ def derive_youtube_transcript_source(
 ) -> str | None:
     """The provenance a fetcher's receipt establishes for a talk that recorded none.
 
-    Absent-only, per `rules/transcript-fetch-authority.md`: a YouTube caption or
+    Absent-only, per `skills/vault-ingress/references/transcript-fetch-authority.md`: a YouTube caption or
     Whisper receipt bound to the transcript's exact bytes establishes the source it
     names when it passes the same owner check that confirms recorded provenance,
     so the talk's own video ID and its trusted provider duration are both required.

@@ -2276,7 +2276,7 @@ def test_gemini_generation_sends_the_reference_photos_as_inline_parts(
 def test_likeness_directive_frames_composition_not_face_preservation(
     generate_illustrations,
 ):
-    """thumbnail-generation-rules §6: no assertive preservation language."""
+    """skills/illustrations/references/thumbnail-generation-rules.md §6: no assertive preservation language."""
     directive = generate_illustrations.LIKENESS_REFERENCE_DIRECTIVE.lower()
     assert "only as a guide to that person's facial likeness" in directive
     assert "illustration style and medium" in directive

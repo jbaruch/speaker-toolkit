@@ -2,7 +2,7 @@
 # make-placeholder-slide.sh — build a loud yellow [PLACEHOLDER] slide as a 1-slide
 # .pptx via the real PowerPoint app (MakePlaceholderSlide VBA macro), sized to the
 # base deck. Replaces python-pptx insert-placeholder-slides.py. macOS + PowerPoint.
-# See rules/deck-editing-rules.md.
+# See skills/presentation-builder/references/deck-editing-rules.md.
 #
 # Mac VBA's Slide.MoveTo is broken, so placeholders are built as 1-slide decks here
 # and inserted at their target positions by run-deck-ops.sh's order string. To drop

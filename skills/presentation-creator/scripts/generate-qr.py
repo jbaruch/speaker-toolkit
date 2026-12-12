@@ -534,7 +534,7 @@ def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
             KeyError,
         ) as e:
             # A random hash would silently break the slug=back-half contract
-            # (rules/qr-generation-rules.md §2), so surface the failure instead.
+            # (skills/presentation-publisher/references/qr-generation-rules.md §2), so surface the failure instead.
             # The link already exists provider-side; carry its identity so the
             # operator can reuse or delete it deterministically.
             raise ShortenerResolutionError(
@@ -615,7 +615,7 @@ def update_rebrandly_link(link_id, new_long_url, api_key):
 
 _SUPPORTED_SHORTENERS = frozenset({"bitly", "rebrandly", "none"})
 
-# rules/qr-generation-rules.md §5: lowercase kebab-case, no special characters.
+# skills/presentation-publisher/references/qr-generation-rules.md §5: lowercase kebab-case, no special characters.
 # Enforced before the slug reaches any path or URL, so a value containing "/"
 # or ".." cannot place the publication lock or a PNG outside the vault.
 _TALK_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -628,7 +628,7 @@ def require_valid_talk_slug(talk_slug):
             f"--talk-slug {talk_slug!r} is not lowercase kebab-case. It must "
             "match the published shownotes slug: lowercase letters and digits "
             "separated by single hyphens, no slashes, dots, or spaces "
-            "(rules/qr-generation-rules.md §5)."
+            "(skills/presentation-publisher/references/qr-generation-rules.md §5)."
         )
     return talk_slug
 
@@ -821,7 +821,7 @@ def resolve_short_url(
         }
 
     # The custom back-half (bit.ly) / slashtag (rebrand.ly) is ALWAYS the talk
-    # slug — no override (see rules/qr-generation-rules.md). It is the decoupling
+    # slug — no override (see skills/presentation-publisher/references/qr-generation-rules.md). It is the decoupling
     # layer and the human-readable, traceable short path.
     custom_back_half = talk_slug
 
@@ -1444,7 +1444,7 @@ def insert_qr_via_powerpoint(deck_path, jobs, scripts_dir):
     """Insert the QR PNG(s) into the deck via the real PowerPoint app.
 
     Replaces the old python-pptx write (`insert-qr.sh` → InsertQR VBA macro), so
-    PowerPoint serializes a valid .pptx (see rules/deck-editing-rules.md). Python
+    PowerPoint serializes a valid .pptx (see skills/presentation-builder/references/deck-editing-rules.md). Python
     has already identified each slide's existing QR(s) by content; the macro just
     removes those exact shapes and places the new QR there (or bottom-right when a
     slide has none). macOS + Microsoft PowerPoint only.
@@ -1479,7 +1479,7 @@ def insert_qr_via_powerpoint(deck_path, jobs, scripts_dir):
 def _validated_back_half(short_url, talk_slug):
     """Return the short link's back-half, which MUST be the talk slug.
 
-    rules/qr-generation-rules.md §2 admits no exception: a link whose back-half
+    skills/presentation-publisher/references/qr-generation-rules.md §2 admits no exception: a link whose back-half
     is not the slug is the random-hash failure mode, and it stops the run
     whether the script created the link or an agent pre-resolved it.
     """
@@ -1488,7 +1488,7 @@ def _validated_back_half(short_url, talk_slug):
         raise ShortenerResolutionError(
             f"pre-resolved short URL back-half '{segment}' is not the talk slug "
             f"'{talk_slug}'. The back-half must be the slug "
-            "(rules/qr-generation-rules.md §2); recreate the short link with "
+            "(skills/presentation-publisher/references/qr-generation-rules.md §2); recreate the short link with "
             "the slug as its back-half, then re-run."
         )
     return segment
@@ -2007,7 +2007,7 @@ def _publish(
                 )
 
             # Release the read-only deck handle, then write via the real
-            # PowerPoint app (valid OOXML; see rules/deck-editing-rules.md).
+            # PowerPoint app (valid OOXML; see skills/presentation-builder/references/deck-editing-rules.md).
             prs = None
             here = os.path.dirname(os.path.abspath(__file__))
             effects_receipt.record_artifacts([path for path, _bg in qr_paths_generated])

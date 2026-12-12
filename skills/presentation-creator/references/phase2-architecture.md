@@ -20,7 +20,7 @@ talk's audience, duration, purpose and speaker-confirmed constraints.
 
 This phase is a conversation, not a monologue. **Use `AskUserQuestion` for each
 instrument selection. One decision per turn.** Never combine multiple decisions into
-a single message — see the `interaction-rules` steering rule.
+a single message — see the [interaction-rules](interaction-rules.md) steering rule.
 
 For each decision:
 

@@ -10,7 +10,7 @@
 # content-only iff every enumerated path matches an allowlisted content prefix.
 #
 # ALLOWED_PREFIXES below is the allowlist. Keep it in sync with the
-# authority-of-record rule (rules/shownotes-content-publish.md).
+# authority-of-record rule (skills/shownotes-publisher/references/shownotes-content-publish.md).
 #
 # Usage: content-only-gate.sh [TARGET_REPO_DIR] [PROTECTED_BRANCH]
 #   TARGET_REPO_DIR   default "."

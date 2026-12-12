@@ -1,8 +1,8 @@
 # Build Generation — Detail
 
 Reference for Step 5 (builds) and the build-insertion portion of Step 6
-(apply to deck). The `illustration-rules` Build Process section is auto-loaded
-— this file covers the script contract and deck insertion.
+(apply to deck). Read [illustration-rules](illustration-rules.md) in full before builds.
+This file covers the script contract and deck insertion.
 
 ## When to Use Builds
 
@@ -121,7 +121,7 @@ regenerating the entire chain.
 ## Deck Insertion
 
 Build slides are inserted via the `ExpandBuilds` VBA pass (real PowerPoint —
-structural slide insertion never uses python-pptx, per `rules/deck-editing-rules.md`):
+structural slide insertion never uses python-pptx, per [deck-editing-rules](../../presentation-builder/references/deck-editing-rules.md)):
 
 ```bash
 # 1. Emit the build-expansion manifest from the outline + generated frames, and

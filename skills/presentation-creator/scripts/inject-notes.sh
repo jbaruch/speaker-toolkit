@@ -3,7 +3,7 @@
 # (inject-notes.applescript, through PowerPoint's AppleScript object model),
 # retiring inject-speaker-notes.py. Real PowerPoint serializes valid notes OOXML,
 # so the <p:notesMasterIdLst> Keynote-compat patch the python-pptx path needed is
-# no longer required. See rules/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
+# no longer required. See skills/presentation-builder/references/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
 #
 # Run this in the build pipeline AFTER the structural walk + illustrations apply
 # and BEFORE apply-backgrounds.sh (the VBA background pass must be the final write).
