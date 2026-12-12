@@ -2,7 +2,7 @@ schemaVersion: 2
 agents:
     - claude-code
     - codex
-freshness: outdated
+freshness: install
 dependencies:
     - source: github:jbaruch/coding-policy
       requested: latest

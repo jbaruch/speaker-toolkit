@@ -34,12 +34,13 @@ __pycache__/
 # Per-talk working memory (lives alongside the talk in Drive, not here)
 illustration-workflow-knowledge.md
 # === ACR project state ===
-# agents.yaml and .agents/registry.lock are committed: the request and its
-# lock. `acr realize` hides the skills it writes through .git/info/exclude;
-# the rule block it maintains lands in the per-developer AGENTS.md, which
-# CLAUDE.md imports.
+# Only agents.yaml is committed. Its github:jbaruch/* dependencies request
+# `latest` under `freshness: install`, so ACR rewrites .agents/registry.lock
+# each session (coding-policy dependency-management, Runtime-Managed Manifest
+# Carve-Out). `acr realize` hides the skills it writes through
+# .git/info/exclude; its rule block lands in the per-developer AGENTS.md,
+# which CLAUDE.md imports.
 .agents/*
-!.agents/registry.lock
 /AGENTS.md
 /CLAUDE.md
 # === end ACR project state ===
