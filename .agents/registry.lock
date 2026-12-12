@@ -8,6 +8,14 @@ dependencies:
       commit: 37db03baf72730721a9b2966cb0ae04d249ac11a
       packageVersion: 0.10.81
       contentHash: sha256:5f5b5ff0c17ebe52090436b03df2dff2171d9c7686e3d5ff9519468dbc1a5332
+    - source: github:jbaruch/software-factory
+      requested: latest
+      kind: release
+      releaseId: 478809599
+      tag: v1.10.0
+      commit: 7bc3c239598068488f66536f3d363312742c2c5d
+      packageVersion: 1.10.0
+      contentHash: sha256:b3be505e7e5b2e9a3ac797a1cbfcb80be1c229b033881ad663e1a987603128bc
 realization:
     schemaVersion: 1
     targets:
@@ -1273,6 +1281,136 @@ realization:
           outputHash: sha256:ca63e71492872c8d9717dd3fdfd4744d4358c20cef9abf1aa094abfc6fefc4db
           ownership: generated-only
           path: .claude/skills/acr__jbaruch__coding-policy__release/worktree-lock.py
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:b8bcbd6b6672a36575600362ef8e18a76b208a6a6632d555d19891c75d898a54
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/SKILL.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:b8bcbd6b6672a36575600362ef8e18a76b208a6a6632d555d19891c75d898a54
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/SKILL.md
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:95d54e1e74d3b35db6c7f64c92a970ba0eb5c701efc7f971b5547a32f2fafc6e
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/dispatch.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:95d54e1e74d3b35db6c7f64c92a970ba0eb5c701efc7f971b5547a32f2fafc6e
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/dispatch.py
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:ee5053e2a7cd30b5a3a0edf35552cf8822a1f9cd822d43b5a2462081f120933b
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/native_routes.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:ee5053e2a7cd30b5a3a0edf35552cf8822a1f9cd822d43b5a2462081f120933b
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/native_routes.py
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:cdab3816ada33e1ceb3b20555089c8c5a955f145c80b1aa36de6f81b78bb69e9
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/pr_planning.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:cdab3816ada33e1ceb3b20555089c8c5a955f145c80b1aa36de6f81b78bb69e9
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/pr_planning.py
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:eb993a70f9a964c5adee36e78c13b8438b04ede71cd0838ffb985c47d4fbe75b
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/quota_samples.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:eb993a70f9a964c5adee36e78c13b8438b04ede71cd0838ffb985c47d4fbe75b
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/quota_samples.py
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:2b716e9dc9ba250dcd1543e1e5a820b9f6896f55ad4bb518445948c414c822bd
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/model-ledger.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:2b716e9dc9ba250dcd1543e1e5a820b9f6896f55ad4bb518445948c414c822bd
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/references/model-ledger.md
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:476fdfdc06361ae958601f572d7cf3edc1c63a59c1dae156f28aa02c5f94d94e
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/model-selection.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:476fdfdc06361ae958601f572d7cf3edc1c63a59c1dae156f28aa02c5f94d94e
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/references/model-selection.md
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:d2bef9117ba5b02bb360e5347d43a1dd2a0c782af705d4d90b43b54bb6913b67
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/pr-planning.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:d2bef9117ba5b02bb360e5347d43a1dd2a0c782af705d4d90b43b54bb6913b67
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/references/pr-planning.md
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:8c2cb01f81bd7307e66c282b66ebac1452956c9015fe27b44d5a1aed8f3351ec
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/specialists.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:8c2cb01f81bd7307e66c282b66ebac1452956c9015fe27b44d5a1aed8f3351ec
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/references/specialists.md
+        - entries:
+            - adapter: claude-code
+              adapterVersion: 1.0.5
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:71fb8bf89fcb90eaed4b0ef31306b3a41970089f1d11ab2ae04b991c3908e427
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/specialists.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:71fb8bf89fcb90eaed4b0ef31306b3a41970089f1d11ab2ae04b991c3908e427
+          ownership: generated-only
+          path: .claude/skills/acr__jbaruch__software-factory__factory/specialists.py
         - entries:
             - adapter: codex
               adapterVersion: 1.1.1
@@ -2551,12 +2689,142 @@ realization:
         - entries:
             - adapter: codex
               adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:78cbca404a89c8a756f5fdb0a302cb170d1744d87b92fb3bc32bc130a7ea9484
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/SKILL.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:78cbca404a89c8a756f5fdb0a302cb170d1744d87b92fb3bc32bc130a7ea9484
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/SKILL.md
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:95d54e1e74d3b35db6c7f64c92a970ba0eb5c701efc7f971b5547a32f2fafc6e
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/dispatch.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:95d54e1e74d3b35db6c7f64c92a970ba0eb5c701efc7f971b5547a32f2fafc6e
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/dispatch.py
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:ee5053e2a7cd30b5a3a0edf35552cf8822a1f9cd822d43b5a2462081f120933b
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/native_routes.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:ee5053e2a7cd30b5a3a0edf35552cf8822a1f9cd822d43b5a2462081f120933b
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/native_routes.py
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:cdab3816ada33e1ceb3b20555089c8c5a955f145c80b1aa36de6f81b78bb69e9
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/pr_planning.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:cdab3816ada33e1ceb3b20555089c8c5a955f145c80b1aa36de6f81b78bb69e9
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/pr_planning.py
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:eb993a70f9a964c5adee36e78c13b8438b04ede71cd0838ffb985c47d4fbe75b
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/quota_samples.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:eb993a70f9a964c5adee36e78c13b8438b04ede71cd0838ffb985c47d4fbe75b
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/quota_samples.py
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:38e9cb5638e69b34b1198e7db591766ecbbae9f23941cff5ed598b3792697883
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/model-ledger.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:38e9cb5638e69b34b1198e7db591766ecbbae9f23941cff5ed598b3792697883
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/references/model-ledger.md
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:a75b11ad4c08f5e3bd0c01b7e7708a68cbfb26c4617673baf34a3a0c61acff82
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/model-selection.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:a75b11ad4c08f5e3bd0c01b7e7708a68cbfb26c4617673baf34a3a0c61acff82
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/references/model-selection.md
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:1dc8266c9be8d34337a0c81a5cae10de4fdd8961c03ad5c7bbbed4ff94cef44c
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/pr-planning.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:1dc8266c9be8d34337a0c81a5cae10de4fdd8961c03ad5c7bbbed4ff94cef44c
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/references/pr-planning.md
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:d0d20e935906eb79fede42ad683f2f7fff3526ff66aee24d1b9e09400e43fa66
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/references/specialists.md
+          excluded: true
+          mode: 420
+          outputHash: sha256:d0d20e935906eb79fede42ad683f2f7fff3526ff66aee24d1b9e09400e43fa66
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/references/specialists.md
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
+              artifactId: factory
+              artifactKind: file
+              managedHash: sha256:71fb8bf89fcb90eaed4b0ef31306b3a41970089f1d11ab2ae04b991c3908e427
+              source: github:jbaruch/software-factory
+              sourcePath: skills/factory/specialists.py
+          excluded: true
+          mode: 420
+          outputHash: sha256:71fb8bf89fcb90eaed4b0ef31306b3a41970089f1d11ab2ae04b991c3908e427
+          ownership: generated-only
+          path: .codex/skills/acr__jbaruch__software-factory__factory/specialists.py
+        - entries:
+            - adapter: codex
+              adapterVersion: 1.1.1
               artifactId: package-rules-69d19e3a2abcf3824356cce166d313ddcf0986a5c4dbda600377a60fcd426ae1
               artifactKind: managed-block
               managedHash: sha256:b32a82b3ac6b37ec958c1f1f3cc5dad9c9ac85a7f58b7fd013c82e614481f213
               source: github:jbaruch/coding-policy
               sourcePath: agent-plugin.yaml
           mode: 420
-          outputHash: sha256:59e84989f9b8c29195588e716f2f9cc32ed44844e32ed3be89ca200eb46e41fa
+          outputHash: sha256:75df2e2ac5136345c233dcc514e4f894e74ca9f24d501a7e4a5cd44a3d107052
           ownership: shared
           path: AGENTS.md
