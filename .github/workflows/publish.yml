@@ -25,8 +25,7 @@ jobs:
       TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}
     with:
       stamp-changelog: true
-      # Repo-side pre-publish gates: the tessl-version-floating carve-out and
-      # the package-contents check. Composed because this input takes one path.
+      # Repo-side pre-publish gates, composed because this input takes one path.
       pre-publish-script: scripts/pre-publish-checks.sh
       skill-review-credit-outage: skip
       # Explicit versions: every PR bumps .tessl-plugin/plugin.json and
