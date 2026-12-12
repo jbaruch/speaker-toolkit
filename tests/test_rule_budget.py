@@ -1,6 +1,8 @@
-"""Approximate ACR 7ddd025's Codex + Antigravity publication gate.
+"""Upper-bound ACR 7ddd025's Codex + Antigravity publication gate.
 
-ACR's publication gate itself is the authoritative check.
+Every `skills/<declared-skill>/` occurrence is counted as rebased, so the
+estimate can only exceed what ACR renders. A pass here cannot hide a gate
+failure; ACR's publication gate itself stays the authoritative check.
 """
 
 import re
@@ -23,15 +25,8 @@ def test_rule_budget_and_required_reads():
     artifacts = manifest["artifacts"]
     skills = {skill["path"] for skill in artifacts["skills"]}
     skill_paths = "|".join(re.escape(skill) for skill in sorted(skills))
-    # Approximate packageref's token starts and inline Markdown destinations.
-    # Command arguments can start at whitespace even inside a code span.
-    references = re.compile(
-        r"(?:^|(?<=[ \t\r\n\v\f]))"
-        r"(?:\[[^\[\]]*\]\(<?|[<({\[]*(?:(?:\*{1,3}|_{1,3})?\x60+)?['\"]?)"
-        r"\\?(?:(?:[A-Za-z_]\w*|--?[A-Za-z0-9][A-Za-z0-9-]*)=['\"]?)?"
-        rf"(?:{skill_paths})/",
-        re.ASCII,
-    )
+    # Counts every occurrence, a superset of the references ACR rebases.
+    references = re.compile(rf"(?:{skill_paths})/")
     tracked = set(
         subprocess.check_output(
             ["git", "ls-files", "-z", "--", "skills"], cwd=ROOT, text=True
