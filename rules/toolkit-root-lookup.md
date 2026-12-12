@@ -24,7 +24,7 @@ description: Named lookup rule for the {speaker_toolkit_root} path form toolkit 
 
 ## Authored Scope and Co-Shipped Targets
 
-- Scope: the skills listed in `.tessl-plugin/plugin.json` `skills`, and their `references/`.
+- Scope: the skills listed in `agent-plugin.yaml` `artifacts.skills`, and their `references/`.
 - Targets: files or directories co-shipped in this plugin under `skills/` or `rules/`, named literally in a command after the resolved root.
 - A directory target is a co-shipped data directory a command passes as an argument (a pattern catalog, a bundled CLI's source tree).
 - Every target, file or directory, resolves inside the plugin root.

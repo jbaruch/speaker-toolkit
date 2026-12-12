@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from test_installed_plugin_paths import _rooted_targets
 
@@ -25,10 +26,10 @@ from test_installed_plugin_paths import _rooted_targets
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ACR_PREFIX = "acr__jbaruch__speaker-toolkit__"
 SKILL_NAMES = tuple(
-    Path(skill).name
-    for skill in json.loads(
-        (REPO_ROOT / ".tessl-plugin" / "plugin.json").read_text(encoding="utf-8")
-    )["skills"]
+    Path(entry["path"]).name
+    for entry in yaml.safe_load(
+        (REPO_ROOT / "agent-plugin.yaml").read_text(encoding="utf-8")
+    )["artifacts"]["skills"]
 )
 # A fixed skill name joined to the parent of a script's own skill directory
 # resolves only under `skills/<name>/`.

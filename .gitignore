@@ -6,8 +6,7 @@ __pycache__/
 .venv
 /skills/illustrations/scripts/codex-cli/node_modules/
 
-# OS metadata. `tessl plugin pack` reads the working tree, not the git index, so
-# an unignored .DS_Store under skills/ ships to consumers.
+# OS metadata.
 .DS_Store
 
 # Where scripts/install_deck_renderers.py lays down the markdown deck

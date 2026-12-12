@@ -147,13 +147,13 @@ def test_renovate_renews_pyproject_pins_weekly():
 
 
 def test_the_package_version_stays_the_non_published_sentinel():
-    """The shipped version lives in .tessl-plugin/plugin.json, not here.
+    """The shipped version lives in agent-plugin.yaml, not here.
 
     Two version fields with no mechanism keeping them in step is how a
     published artifact starts disagreeing with its own manifest.
     """
     assert _manifest()["project"]["version"] == "0.0.0"
     source = PYPROJECT.read_text(encoding="utf-8")
-    assert ".tessl-plugin/plugin.json" in source, (
+    assert "agent-plugin.yaml" in source, (
         "the sentinel must name where the real version lives"
     )

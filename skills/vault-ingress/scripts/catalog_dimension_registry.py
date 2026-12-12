@@ -33,8 +33,7 @@ REGISTRY_FILENAME = "_dimensions.yaml"
 # everything else, so the registry never reached an installed plugin and the
 # auditor exited 1 on every consumer machine. A byte-identical `.txt` mirror
 # rides along and is read when the real file is absent. Same device as the
-# deck-ops drivers (skills/presentation-creator/scripts/sync-deck-drivers.py);
-# scripts/check_shipped_extensions.py keeps every such mirror in sync.
+# deck-ops drivers (skills/presentation-creator/scripts/sync-deck-drivers.py).
 MIRROR_SUFFIX = ".txt"
 
 # `Dimension 4 (Audience Engagement)` and `Vault Dimension 13 (Slide Design)`

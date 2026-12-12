@@ -38,26 +38,30 @@ jobs:
         run: ruff format --check .
       - name: Pyright
         run: pyright
-      # No token: lint needs no auth, so the gate also runs on fork pull
-      # requests, where secrets are unavailable.
-      - uses: tesslio/setup-tessl@v2
-        with:
-          # Tessl CLI pin. Renovate does not track the CLI version an
-          # action input names; renew quarterly, or when the publish workflow's
-          # own lint disagrees with this gate. Keep both jobs on one version.
-          version: "0.105.0"
       - name: Verify no conflict marker was committed
         # Fails the build on any of the four merge markers in a tracked text
         # file. A diff3 base marker (|||||||) survived a resolution and shipped
         # in CHANGELOG.md: ruff does not read Markdown, and `git diff --check`
         # only inspects the working diff, so an already-committed marker passed.
         run: python3 scripts/check_conflict_markers.py > /dev/null
-      - name: Validate plugin structure
-        # context-artifacts -> Plugin Structure requires a clean lint before
-        # every publish. The publish workflow runs it after merge, which turns
-        # a frontmatter error into an aborted release instead of a failed PR.
-        # Advisory policy lives in the script, not here.
-        run: python3 scripts/check_plugin_lint.py > /dev/null
+      # Same pinned ACR build the publish workflow uses, so a manifest or
+      # package error fails the PR instead of the release.
+      - uses: actions/checkout@v7
+        with:
+          repository: jbaruch/agentic-context-registry
+          # Re-pin together with .github/workflows/publish.yml.
+          ref: f8dffcecc0eb98f13b2d7d90cd399f99208becf2
+          path: .test-dependencies/acr
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .test-dependencies/acr/go.mod
+          cache-dependency-path: .test-dependencies/acr/go.sum
+      - name: Build pinned ACR
+        working-directory: .test-dependencies/acr
+        run: go build -o "$RUNNER_TEMP/acr" ./cmd/acr
+      - name: Validate the ACR package
+        run: '"$RUNNER_TEMP/acr" validate .'
 
   test:
     needs: lint
@@ -77,28 +81,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # tests/test_plugin_lint_gate.py drives the real CLI against synthetic
-      # plugins. `ci-safety` -> Install, Don't Skip: install the tool rather
-      # than skipping the cases that need it.
-      - uses: tesslio/setup-tessl@v2
-        with:
-          # Tessl CLI pin. Renovate does not track the CLI version an
-          # action input names; renew quarterly, or when the publish workflow's
-          # own lint disagrees with this gate. Keep both jobs on one version.
-          version: "0.105.0"
-      - name: Verify the published package ships every declared file
-        # Fails the build when a .tesslignore pattern would strip content the
-        # manifest declares. .tesslignore is gitignore semantics, so an
-        # unanchored "scripts/" silently stripped all 59 skills/*/scripts/
-        # files from 0.18.43 through 0.18.61 while publish reported success.
-        run: python3 scripts/check_package_contents.py > /dev/null
-      - name: Verify every shipped file survives the install extension filter
-        # Fails the build when a file the manifest ships carries an extension
-        # `tessl install` drops (anything outside .md/.py/.sh/.txt/.json) and
-        # has no byte-identical .txt mirror. The drop is silent at pack,
-        # publish and install, so _dimensions.yaml was absent from every clean
-        # install from 0.20.57 on and the catalog audit exited 1 (issue #316).
-        run: python3 scripts/check_shipped_extensions.py > /dev/null
       - name: Resolve the apt cache key
         id: apt-cache-key
         # The key binds to the pinned package set, not to the installer file: a
