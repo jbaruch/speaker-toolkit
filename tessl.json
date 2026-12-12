@@ -1,9 +1,0 @@
-{
-  "name": "jbaruch/speaker-toolkit",
-  "mode": "vendored",
-  "dependencies": {
-    "jbaruch/coding-policy": {
-      "version": "latest"
-    }
-  }
-}
