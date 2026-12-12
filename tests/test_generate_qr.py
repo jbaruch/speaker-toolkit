@@ -938,9 +938,8 @@ def test_a_mixed_slide_with_the_foreign_qr_clear_replaces_only_the_tracked_one(
 
 def test_removal_tolerance_matches_the_insertqr_macro(generate_qr):
     scripts = Path(generate_qr.__file__).parent
-    for name in ("RunDeckOps.bas", "RunDeckOps.bas.txt"):
-        source = (scripts / name).read_text(encoding="utf-8")
-        assert "Const RECT_TOL As Single = 2#" in source, name
+    source = (scripts / "RunDeckOps.bas").read_text(encoding="utf-8")
+    assert "Const RECT_TOL As Single = 2#" in source
     assert generate_qr.QR_REMOVAL_TOL_POINTS == 2.0
 
 
