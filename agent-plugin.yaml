@@ -64,10 +64,6 @@ artifacts:
         mode: paths
         paths:
           - skills/presentation-builder/**
-    - id: tessl-version-floating
-      path: rules/tessl-version-floating.md
-      activation:
-        mode: always
     - id: thumbnail-generation-rules
       path: rules/thumbnail-generation-rules.md
       activation:

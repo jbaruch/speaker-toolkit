@@ -9,9 +9,6 @@ Both halves parse rather than pattern-match. A substring search for `==` calls
 `pkg===1.0`, `pkg==1.*`, and `pkg @ https://host/a==b.whl` pinned; a text search
 for the Renovate manager passes on an inactive entry. Either would let
 the gate report green while the thing it guards is broken.
-
-The `tessl.json` floating carve-out is a separate runtime-managed manifest
-contract and is deliberately out of scope here.
 """
 
 import json
