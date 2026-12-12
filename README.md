@@ -5,7 +5,7 @@ A twelve-skill presentation system for conference speakers: analyze your existin
 ## What's New
 
 - **Cut vertical shorts from a recorded talk.** The new shorts producer finds candidates in the vault analysis and renders 9:16 clips with synced slides, a face-tracked speaker crop, word-by-word captions, and a shownotes QR code. [0.22.0](CHANGELOG.md#0220--2026-11-12)
-- **ACR only.** The toolkit publishes only as ACR packages, and the Tessl registry no longer receives updates. Install with `acr install github:jbaruch/speaker-toolkit`. [Releases](https://github.com/jbaruch/speaker-toolkit/releases)
+- **ACR only.** The toolkit publishes only as ACR packages, and the Tessl registry no longer receives updates. Install with `acr install github:jbaruch/speaker-toolkit`; Tessl users follow [Moving from Tessl](#moving-from-tessl). [Releases](https://github.com/jbaruch/speaker-toolkit/releases)
 - **Keep the vault summary focused on current advice.** New talks update the prose only when they change the guidance. Detailed evidence stays in the vault, and machine-readable pattern history moves to a separate JSON file. [0.22.3](CHANGELOG.md#0223--2026-11-12) · [0.22.4](CHANGELOG.md#0224--2026-11-12)
 - **Scope PowerPoint macro approval to DeckOps.** Setup no longer asks you to enable all macros. [0.22.6](CHANGELOG.md#0226--2026-11-20)
 
@@ -68,7 +68,29 @@ acr install github:jbaruch/speaker-toolkit
 acr realize
 ```
 
-Each merge to `main` publishes an immutable GitHub release. The Tessl registry no longer receives updates; Tessl users move over with `acr migrate tessl`.
+Each merge to `main` publishes an immutable GitHub release.
+
+### Moving from Tessl
+
+The Tessl registry is deprecated for this toolkit. Its last Tessl release is `jbaruch/speaker-toolkit@0.25.2`, and later versions ship only through ACR. To move an existing Tessl project, run these from the project root, which must be a Git repository. Do not run `acr init` first; the migration creates `agents.yaml` from your Tessl setup.
+
+```bash
+# 1. Commit the current Tessl setup; finalize refuses an untracked tessl.json
+git add -A && git commit -m "Before ACR migration"
+# 2. Install through ACR next to the existing Tessl output
+acr migrate tessl --map jbaruch/speaker-toolkit=github:jbaruch/speaker-toolkit
+# 3. Preview removing the Tessl files. It exits 4, lists the differences,
+#    and prints a token that starts with acr-accept-
+acr migrate tessl --finalize --dry-run --map jbaruch/speaker-toolkit=github:jbaruch/speaker-toolkit
+# 4. After reviewing that list, remove the Tessl files
+acr migrate tessl --finalize --map jbaruch/speaker-toolkit=github:jbaruch/speaker-toolkit \
+  --accept-reviewed-changes <token>
+# 5. The migration pins 0.25.2; switch to the latest release
+acr install github:jbaruch/speaker-toolkit@latest
+acr realize
+```
+
+The differences in step 3 are expected. ACR flags the rules that Tessl activated from a prose `applyTo` clause, since ACR activates rules from explicit paths, and the skills whose internal paths it rewrites to their installed location. Add one `--map` per other Tessl package the project uses, such as `--map jbaruch/coding-policy=github:jbaruch/coding-policy`. Add `--dry-run` to step 2 to rehearse it first. The full walkthrough, including rollback, is the [ACR migration guide](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/migration-guide.md).
 
 ## Getting Started
 
