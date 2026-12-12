@@ -90,7 +90,7 @@ acr install github:jbaruch/speaker-toolkit@latest
 acr realize
 ```
 
-The differences in step 3 are expected. Tessl activated rules from prose `applyTo` clauses, and ACR activates them from explicit paths, so ACR reports every rule and skill as changed. Add one `--map` per other Tessl package the project uses, such as `--map jbaruch/coding-policy=github:jbaruch/coding-policy`. Add `--dry-run` to step 2 to rehearse it first. The full walkthrough, including rollback, is the [ACR migration guide](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/migration-guide.md).
+The differences in step 3 are expected. ACR flags the rules that Tessl activated from a prose `applyTo` clause, since ACR activates rules from explicit paths, and the skills whose internal paths it rewrites to their installed location. Add one `--map` per other Tessl package the project uses, such as `--map jbaruch/coding-policy=github:jbaruch/coding-policy`. Add `--dry-run` to step 2 to rehearse it first. The full walkthrough, including rollback, is the [ACR migration guide](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/migration-guide.md).
 
 ## Getting Started
 
