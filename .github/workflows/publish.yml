@@ -1,9 +1,11 @@
 name: Review & Publish Plugin
 
-# Publishes the explicit agent-plugin.yaml version as an immutable ACR release,
-# then fills its GitHub release notes with the PRs merged since the previous
-# release. A failed run reruns alone (`gh run rerun <run-id> --failed`); never
-# move an existing v<version> tag.
+# Job `acr` publishes the explicit agent-plugin.yaml version as an immutable ACR
+# release. Job `notes` (needs: acr) then fills its GitHub release notes with the
+# PRs merged since the previous release. They are separate so that a notes
+# failure reruns alone (`gh run rerun <run-id> --failed`) and never re-runs
+# `acr publish`, which refuses an existing release. Never move an existing
+# v<version> tag.
 
 on:
   push:
@@ -13,6 +15,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: publish-plugin
+  cancel-in-progress: false
 
 jobs:
   acr:
@@ -51,6 +57,19 @@ jobs:
         with:
           bin-directory: ${{ runner.temp }}
           source-commit: ${{ github.sha }}
+
+  notes:
+    needs: acr
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "PyYAML==6.0.3"
       - name: Write release notes from merged PRs
         env:
           GH_TOKEN: ${{ github.token }}

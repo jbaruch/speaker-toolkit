@@ -1,6 +1,6 @@
 # Changelog
 
-From 0.25.0 on, release notes live at https://github.com/jbaruch/speaker-toolkit/releases. Entries below are the history before that.
+Releases after this point are listed at https://github.com/jbaruch/speaker-toolkit/releases. Entries below are the earlier history.
 
 ## 0.25.2 — 2026-12-12
 

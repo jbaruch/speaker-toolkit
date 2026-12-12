@@ -9,7 +9,7 @@ A twelve-skill presentation system for conference speakers: analyze your existin
 - **Keep the vault summary focused on current advice.** New talks update the prose only when they change the guidance. Detailed evidence stays in the vault, and machine-readable pattern history moves to a separate JSON file. [0.22.3](CHANGELOG.md#0223--2026-11-12) · [0.22.4](CHANGELOG.md#0224--2026-11-12)
 - **Scope PowerPoint macro approval to DeckOps.** Setup no longer asks you to enable all macros. [0.22.6](CHANGELOG.md#0226--2026-11-20)
 
-See the [releases](https://github.com/jbaruch/speaker-toolkit/releases) for release details, and the [changelog](CHANGELOG.md) for versions before 0.25.
+See the [releases](https://github.com/jbaruch/speaker-toolkit/releases) for release details, and the [changelog](CHANGELOG.md) for earlier versions.
 
 ## How It Works
 
