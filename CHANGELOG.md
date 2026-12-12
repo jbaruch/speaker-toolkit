@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.2 — 2026-12-12
+
+- chore: Consume coding-policy through ACR instead of Tessl (#596)
+
 ## 0.25.1 — 2026-12-12
 
 - fix(shorts-producer): Install Camtasia packages without rewriting agents.yaml (#595)
