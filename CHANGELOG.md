@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1 — 2026-12-12
+
+- fix(shorts-producer): Install Camtasia packages without rewriting agents.yaml (#595)
+
 ## 0.25.0 — 2026-12-12
 
 - feat(vault-profile): Write badges as DCC achievements; keep render logs (#593)
