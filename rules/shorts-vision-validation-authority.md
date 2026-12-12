@@ -14,7 +14,7 @@ description: Authority of record for the shorts producer's Apple Vision boundary
 
 ## Covered Artifact
 
-- Exempt: `skills/shorts-producer/scripts/vision.swift` and its install mirror `vision.swift.txt`, in both modes, `faces` and `qr`. `vision_script` in `skills/shorts-producer/scripts/shorts_plan.py` copies whichever is present to a runnable name, and that copy is tested.
+- Exempt: `skills/shorts-producer/scripts/vision.swift` in both modes, `faces` and `qr`. `vision_script` in `skills/shorts-producer/scripts/shorts_plan.py` copies it to a runnable name, and that copy is tested.
 - Exempt: the two calls that run it, `detect_faces` in `skills/shorts-producer/scripts/prepare-clip.py` and `_scan_qr` in `skills/shorts-producer/scripts/verify-short.py`. Each returns Vision's JSON rows; `detect_faces` only turns each frame's file name into its time.
 - Not exempt: everything that consumes the detections. Region filtering, crop size, smoothing, keyframes, the crop expression, caption alignment and the edit-budget refusal, caption timing, layout, rendering and the other verification checks are deterministic and tested.
 

@@ -19,19 +19,14 @@ Side effects, stated plainly rather than as a blanket "read-only" claim:
 
   * Never touches a deck, a template, the macro container, or PowerPoint's state.
     It opens no document, saves no document, and never launches PowerPoint.
-  * DOES restore missing drivers into the PLUGIN's own scripts directory, via
-    sync-deck-drivers.py materialize — the same install-restore every `.sh`
-    wrapper performs. This runs in --offline mode too. Without it a fresh
-    `tessl install` (mirrors, no sources) reads as ten orphan mirrors and a valid
-    installation is told to reinstall itself. Existing drivers are never
-    overwritten, so an in-progress edit in a dev checkout is safe.
+  * Driver checks are read-only, in --offline mode too. A missing or stale driver
+    is reported, never repaired.
 
 Usage:
     deckops-doctor.py --vault-root <path> [--offline]
 
     --offline   skip the live PowerPoint probe (answers 1 and 2 only). Use in
-                CI, or when PowerPoint must not be disturbed. Driver restoration
-                still runs — see Side effects.
+                CI, or when PowerPoint must not be disturbed.
 
 Stdout: one JSON object (see STATUSES). Stderr: an actionable line when the
 status is not `ok`. Exit 0 whenever a verdict was reached — "setup required" is a
@@ -81,8 +76,8 @@ sync_deck_drivers = _load_sibling("sync_deck_drivers", "sync-deck-drivers.py")
 
 # Where the macro container and the importable .bas live, relative to the vault
 # root. A stable per-machine location OUTSIDE the plugin tree on purpose: an
-# installed plugin sits under a hidden `.tessl/` directory, which PowerPoint's
-# VBA-editor Import panel will not show.
+# installed plugin sits under a hidden install directory such as `.claude/skills/`,
+# which PowerPoint's VBA-editor Import panel will not show.
 CONTAINER_DIRNAME = ".deckops"
 CONTAINER_NAME = "DeckOps.pptm"
 
@@ -140,10 +135,9 @@ STATUSES = {
         "build can run on this host."
     ),
     "driver_drift": (
-        "The deck drivers do not match their committed mirrors — read "
-        "`drivers.problems`. A driver left stale by a plugin update is refreshed "
-        "with `sync-deck-drivers.py materialize --force`; a mirror left behind by "
-        "a dev-tree edit, with `sync-deck-drivers.py mirror`."
+        "The deck driver is missing or its content stamp is stale — read "
+        "`drivers.problems`. Reinstall the plugin; after a dev-tree edit of "
+        "RunDeckOps.bas, run `sync-deck-drivers.py stamp`."
     ),
     "setup_required": (
         "First-time setup has not been done on this machine — walk the user "
@@ -340,30 +334,17 @@ def verdict(
 def diagnose(vault_root: Path, scripts_dir: Path, offline: bool, platform: str) -> dict:
     paths = container_paths(vault_root)
 
-    # Restore before judging. A fresh `tessl install` lands the .txt mirrors and
-    # none of their sources, which check() reads as ten orphan mirrors — a valid
-    # installation told to reinstall itself. Materializing first is the supported
-    # recovery, so try it before reporting drift (error-handling: Graceful Fallback).
-    materialized = [p.name for p in sync_deck_drivers.materialize(scripts_dir)]
     driver_problems = sync_deck_drivers.check(scripts_dir)
 
     src = scripts_dir / sync_deck_drivers.STAMP_DRIVER
-    mirror = src.with_name(src.name + sync_deck_drivers.MIRROR_SUFFIX)
-    stamp_src = src if src.exists() else mirror
     expected_stamp = ""
-    if stamp_src.exists():
+    if src.exists():
         try:
             expected_stamp = sync_deck_drivers.read_stamp(
-                stamp_src.read_text(encoding="utf-8")
+                src.read_text(encoding="utf-8")
             )
-        except ValueError as e:
-            # check() validates the real driver's stamp, not an orphan mirror.
-            if stamp_src == mirror:
-                driver_problems = driver_problems + [str(e)]
-    else:
-        driver_problems = driver_problems + [
-            f"neither {src.name} nor its mirror is present — reinstall the plugin"
-        ]
+        except ValueError:
+            pass  # check() already reported the unreadable stamp
 
     probe = None if (offline or platform != "darwin") else run_probe(scripts_dir)
     open_path = (probe or {}).get("container", "")
@@ -412,7 +393,7 @@ def diagnose(vault_root: Path, scripts_dir: Path, offline: bool, platform: str) 
                 and import_source.read_bytes() == src.read_bytes()
             ),
         },
-        "drivers": {"materialized": materialized, "problems": driver_problems},
+        "drivers": {"problems": driver_problems},
         "live": probe if probe is not None else {"state": "skipped"},
     }
     # Name the container the user actually has open, when there is one — telling

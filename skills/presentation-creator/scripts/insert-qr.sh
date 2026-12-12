@@ -24,7 +24,6 @@ if [[ $# -lt 4 ]]; then
 fi
 BASE="$1"; OUT="$2"; PNG="$3"; SPEC="$4"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/ensure-drivers.sh"   # restore .applescript/.bas drivers tessl install strips
 source "$HERE/container-stage.sh"  # stage Google-Drive inputs into the container (no Powerbox prompts)
 DRIVER="$HERE/insert-qr.applescript"
 

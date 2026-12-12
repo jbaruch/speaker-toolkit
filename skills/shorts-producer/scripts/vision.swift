@@ -1,8 +1,6 @@
 // Apple Vision requests for the shorts producer. macOS only.
 //
 // Usage:
-// vision.swift.txt is its byte-identical install mirror (tessl install drops
-// .swift files); shorts_plan.vision_script runs whichever is present.
 //
 //   swift vision.swift faces <frames-dir>   every *.jpg in name order
 //   swift vision.swift qr <image>...        QR payloads per image

@@ -130,10 +130,7 @@ def script_json(value: object) -> str:
 
 
 def _read_template(name: str) -> str:
-    path = Path(__file__).with_name(name)
-    if not path.exists():
-        path = path.with_name(path.name + ".txt")
-    return path.read_text(encoding="utf-8")
+    return Path(__file__).with_name(name).read_text(encoding="utf-8")
 
 
 def build_reviewer(
