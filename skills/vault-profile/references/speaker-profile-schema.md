@@ -515,7 +515,7 @@ v5 shape, pattern provenance, or slide-budget `pacing.adherence` lane.
       "id": "short_identifier",
       "source_lane": "non_pattern",
       "name": "Badge display name",
-      "description": "What this badge represents — fun, self-deprecating, grounded in vault data",
+      "description": "System-style achievement announcement of what happened, then 'Reward:' and the flavor-only gain — grounded in vault data",
       "evidence": "specific data point(s) from the vault that earned this badge"
     }
   ],
@@ -789,7 +789,7 @@ version acceptance follow [Schema Versioning](#schema-versioning); only
 | `instrument_catalog` | Creator architecture; CFP verbal-signature context | Complete instrument menu by dimension; CFPs select verbal signatures only |
 | `visual_style_history` | Illustrations strategy | Default aesthetic, mode-specific departures, style proposals |
 | `pattern_profile` | Creator history and guardrail scripts, using the original profile through the history authorization contract | Auditable occurrence and exhaustive classification rows; recommendations and warnings gated by the relevant availability domain and row evidence |
-| `badges` | Informational | Fun speaker achievements mined from vault data |
+| `badges` | Informational | Dungeon Crawler Carl-style achievements with flavor rewards, mined from vault data |
 | `infrastructure.template_layouts` | Builder | Layout map and selection logic |
 | `infrastructure.font_pair` | Builder | Font usage rules |
 | `publishing_process` | Publisher; selected shownotes, thumbnail, or export action | Export, shownotes, QR code, distribution steps, thumbnail preferences, video publishing |

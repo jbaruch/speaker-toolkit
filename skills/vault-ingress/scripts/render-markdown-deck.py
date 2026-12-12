@@ -189,18 +189,32 @@ def missing_commands(spec: RendererSpec) -> list[str]:
     return [command for command in spec.commands if shutil.which(command) is None]
 
 
+def _deadline_error(command: str, timeout_seconds: int, transcript: str) -> RenderError:
+    """Report a renderer killed at the wall limit, with what it said first.
+
+    A renderer can hang after reporting its own failure: reveal-md catches a
+    puppeteer error, prints it, and never closes the browser, so it waits out
+    the whole limit. The output before the kill is the only place that cause
+    is named.
+    """
+    said = _tail(transcript)
+    return RenderError(
+        f"{command} did not finish within {timeout_seconds}s and was killed "
+        "— raise --timeout-seconds or export the deck by hand"
+        + (f"; its output before the kill was:\n{said}" if said else "")
+    )
+
+
 def _kill_over_deadline(
     process: "subprocess.Popen[bytes]",
     command: str,
     timeout_seconds: int,
+    transcript: str,
 ) -> NoReturn:
     """Kill a renderer that outlived the wall limit and report it as a failure."""
     process.kill()
     process.wait()
-    raise RenderError(
-        f"{command} did not finish within {timeout_seconds}s and was killed "
-        "— raise --timeout-seconds or export the deck by hand"
-    )
+    raise _deadline_error(command, timeout_seconds, transcript)
 
 
 def _run_with_pty(
@@ -275,8 +289,9 @@ def _run_with_pty(
             if not data:
                 break
             chunks.append(data)
+        transcript = b"".join(chunks).decode("utf-8", "replace")
         if deadline_expired:
-            _kill_over_deadline(process, argv[0], timeout_seconds)
+            _kill_over_deadline(process, argv[0], timeout_seconds, transcript)
         # Closing the terminal is not exiting. A renderer that drops its
         # descriptors and keeps working ends the read loop above while still
         # running, and an unbounded wait here would outlive the wall limit
@@ -284,12 +299,12 @@ def _run_with_pty(
         try:
             returncode = process.wait(timeout=max(deadline - time.monotonic(), 0))
         except subprocess.TimeoutExpired:
-            _kill_over_deadline(process, argv[0], timeout_seconds)
+            _kill_over_deadline(process, argv[0], timeout_seconds, transcript)
     finally:
         if slave != -1:
             os.close(slave)
         os.close(master)
-    return returncode, b"".join(chunks).decode("utf-8", "replace")
+    return returncode, transcript
 
 
 def _run_plain(
@@ -311,9 +326,11 @@ def _run_plain(
             cwd=working_directory,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RenderError(
-            f"{argv[0]} did not finish within {timeout_seconds}s — raise "
-            "--timeout-seconds or export the deck by hand"
+        # `run` has already killed the renderer; the pipe output it read before
+        # the deadline rides on the exception.
+        partial = exc.output or b""
+        raise _deadline_error(
+            argv[0], timeout_seconds, partial.decode("utf-8", "replace")
         ) from exc
     except OSError as exc:
         raise RenderError(f"cannot start {argv[0]}: {exc.strerror or exc}") from exc
