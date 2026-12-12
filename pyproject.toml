@@ -5,11 +5,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "speaker-toolkit"
-# Not a published version. The registry version lives in
-# `.tessl-plugin/plugin.json` and is bumped by the publish workflow
-# (`tesslio/patch-version-publish`). This package is never uploaded to PyPI —
-# `pyproject.toml` exists to declare dependencies and pytest config for a local
-# or CI checkout. A real number here would be a second versioning scheme with
+# Not a published version. The released version lives in
+# `agent-plugin.yaml`, bumped by each pull request. This package is never
+# uploaded to PyPI — `pyproject.toml` exists to declare dependencies and pytest
+# config for a local or CI checkout. A real number here would be a second versioning scheme with
 # nothing keeping it in step with the one that ships.
 version = "0.0.0"
 requires-python = ">=3.10"
@@ -134,7 +133,7 @@ pythonVersion = "3.10"
 venvPath = "."
 venv = ".venv"
 include = ["scripts", "skills", "tests"]
-exclude = ["**/__pycache__", ".venv", ".tessl"]
+exclude = ["**/__pycache__", ".venv"]
 executionEnvironments = [
     # shorts-producer reuses the vault-ingress word transcriber.
     { root = "skills/shorts-producer/scripts", extraPaths = [

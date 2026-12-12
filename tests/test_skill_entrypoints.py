@@ -1,15 +1,13 @@
 """Tests for scripts/check_skill_entrypoints.py.
 
 The gate answers two questions about every auto-loaded SKILL.md: does it fit
-Tessl's entrypoint token budget, and does every relative link in it resolve to a
-file that ships? Both failures are invisible to `tessl plugin publish` — an
-oversized entrypoint is a lint advisory that still publishes, and a dangling
-reference only surfaces at runtime when the agent follows the pointer and finds
-nothing.
+its entrypoint token budget, and does every relative link in it resolve to a
+file that ships? Both failures still publish — an oversized entrypoint costs
+context on every trigger, and a dangling reference only surfaces at runtime
+when the agent follows the pointer and finds nothing.
 """
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -78,16 +76,19 @@ def plugin(tmp_path: Path) -> Path:
     repo.mkdir()
     _write(
         repo,
-        ".tessl-plugin/plugin.json",
-        json.dumps(
-            {
-                "name": "acme/widget",
-                "version": "1.0.0",
-                "description": "Test plugin",
-                "skills": ["skills/builder", "skills/shipper"],
-                "rules": ["rules/house-style.md"],
-            }
-        ),
+        "agent-plugin.yaml",
+        "schemaVersion: 1\n"
+        "name: acme/widget\n"
+        "version: 1.0.0\n"
+        "artifacts:\n"
+        "  rules:\n"
+        "    - id: house-style\n"
+        "      path: rules/house-style.md\n"
+        "  skills:\n"
+        "    - id: builder\n"
+        "      path: skills/builder\n"
+        "    - id: shipper\n"
+        "      path: skills/shipper\n",
     )
     _write(repo, "rules/house-style.md", "# House Style\n")
     _write(
@@ -394,20 +395,6 @@ def test_target_escaping_the_repository_fails(plugin: Path) -> None:
     assert "escapes the repository" in result.stderr
 
 
-def test_target_excluded_by_tesslignore_fails(plugin: Path) -> None:
-    """Declared content a .tesslignore pattern strips is equally absent."""
-    _write(plugin, "skills/builder/references/draft.md", "draft\n")
-    _write(plugin, ".tesslignore", "draft.md\n")
-    _write(
-        plugin,
-        "skills/builder/SKILL.md",
-        "# Builder\n\nSee [draft](references/draft.md).\n",
-    )
-    result = _run(plugin)
-    assert result.returncode == 1
-    assert "excluded from the package by .tesslignore" in result.stderr
-
-
 def test_a_rule_file_is_valid_plugin_content(plugin: Path) -> None:
     """`rules/` is declared too — a cross-directory link there still ships."""
     _write(
@@ -451,7 +438,7 @@ def test_non_utf8_entrypoint_fails_with_an_encoding_message(plugin: Path) -> Non
 
 
 def test_non_utf8_manifest_fails_with_an_encoding_message(plugin: Path) -> None:
-    (plugin / ".tessl-plugin" / "plugin.json").write_bytes(b'{"name": "\xff\xfe"}')
+    (plugin / "agent-plugin.yaml").write_bytes(b"name: \xff\xfe\n")
     result = _run(plugin)
     assert result.returncode != 0
     assert "not valid UTF-8" in result.stderr
@@ -459,29 +446,25 @@ def test_non_utf8_manifest_fails_with_an_encoding_message(plugin: Path) -> None:
 
 
 def test_missing_manifest_fails(plugin: Path) -> None:
-    (plugin / ".tessl-plugin" / "plugin.json").unlink()
+    (plugin / "agent-plugin.yaml").unlink()
     result = _run(plugin)
     assert result.returncode != 0
-    assert "could not read .tessl-plugin/plugin.json" in result.stderr
+    assert "could not read agent-plugin.yaml" in result.stderr
 
 
 def test_malformed_manifest_fails(plugin: Path) -> None:
-    _write(plugin, ".tessl-plugin/plugin.json", "{not json")
+    _write(plugin, "agent-plugin.yaml", "artifacts: [unclosed\n")
     result = _run(plugin)
     assert result.returncode != 0
-    assert "not valid JSON" in result.stderr
+    assert "not valid YAML" in result.stderr
 
 
 def test_manifest_declaring_no_content_fails(plugin: Path) -> None:
     """Without declared content the gate would pass every link vacuously."""
-    _write(
-        plugin,
-        ".tessl-plugin/plugin.json",
-        json.dumps({"name": "acme/widget", "version": "1.0.0", "description": "d"}),
-    )
+    _write(plugin, "agent-plugin.yaml", "name: acme/widget\nversion: 1.0.0\n")
     result = _run(plugin)
     assert result.returncode != 0
-    assert "declares neither" in result.stderr
+    assert "declares no `artifacts` paths" in result.stderr
 
 
 # --- aggregation and failure modes -------------------------------------------
@@ -528,23 +511,6 @@ def test_missing_skills_directory_fails(tmp_path: Path) -> None:
     assert "no skills/ directory" in result.stderr
 
 
-def test_unreachable_git_fails_with_json_not_a_traceback(plugin: Path) -> None:
-    """The .tesslignore test shells out; git missing must not crash the gate."""
-    _write(plugin, ".tesslignore", "nothing-matches\n")
-    (plugin / "no-tools").mkdir()
-    env = {**os.environ, "PATH": str(plugin / "no-tools")}
-    result = subprocess.run(
-        [sys.executable, str(GATE), str(plugin)],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    assert result.returncode != 0
-    assert json.loads(result.stdout)["ok"] is False
-    assert "git" in result.stderr
-    assert "Traceback" not in result.stderr
-
-
 def test_an_unexpected_bug_still_emits_json(plugin: Path, monkeypatch) -> None:
     """The stdout contract holds even when the gate itself has a bug.
 
@@ -579,11 +545,9 @@ def test_keyboard_interrupt_still_propagates(plugin: Path, monkeypatch) -> None:
     "break_it",
     [
         pytest.param(lambda p: (p / "skills").rename(p / "elsewhere"), id="no-skills"),
+        pytest.param(lambda p: (p / "agent-plugin.yaml").unlink(), id="no-manifest"),
         pytest.param(
-            lambda p: (p / ".tessl-plugin" / "plugin.json").unlink(), id="no-manifest"
-        ),
-        pytest.param(
-            lambda p: (p / ".tessl-plugin" / "plugin.json").write_text("{nope"),
+            lambda p: (p / "agent-plugin.yaml").write_text("artifacts: [nope\n"),
             id="bad-manifest",
         ),
     ],
@@ -614,7 +578,7 @@ def test_skills_directory_without_entrypoints_fails(tmp_path: Path) -> None:
 
 
 def test_this_repo_keeps_every_entrypoint_in_budget() -> None:
-    """Regression guard: speaker-toolkit's own skills stay lint-advisory-free."""
+    """Regression guard: speaker-toolkit's own skills stay inside budget."""
     result = subprocess.run([sys.executable, str(GATE)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["ok"] is True

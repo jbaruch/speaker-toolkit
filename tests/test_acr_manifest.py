@@ -1,12 +1,12 @@
-"""The ACR and Tessl manifests describe one package at one version.
+"""agent-plugin.yaml declares exactly the skills and rules on disk.
 
-Both channels publish the explicit version from these files, so a PR that
-bumps or adds to one of them and not the other would split the channels.
+ACR publishes only what the manifest declares, so a skill or rule added on
+disk without a declaration never reaches a consumer, and a declaration whose
+file was removed fails publication.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import yaml
@@ -14,26 +14,23 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _manifests() -> tuple[dict, dict]:
-    tessl = json.loads(
-        (ROOT / ".tessl-plugin" / "plugin.json").read_text(encoding="utf-8")
+def _artifacts() -> dict:
+    manifest = yaml.safe_load((ROOT / "agent-plugin.yaml").read_text(encoding="utf-8"))
+    return manifest["artifacts"]
+
+
+def test_every_skill_on_disk_is_declared():
+    declared = sorted(entry["path"] for entry in _artifacts()["skills"])
+    on_disk = sorted(
+        skill.parent.relative_to(ROOT).as_posix()
+        for skill in (ROOT / "skills").glob("*/SKILL.md")
     )
-    acr = yaml.safe_load((ROOT / "agent-plugin.yaml").read_text(encoding="utf-8"))
-    return tessl, acr
+    assert declared == on_disk
 
 
-def test_both_manifests_carry_the_same_name_and_version():
-    tessl, acr = _manifests()
-    assert acr["name"] == tessl["name"]
-    assert acr["version"] == tessl["version"]
-
-
-def test_both_manifests_ship_the_same_skills_and_rules():
-    tessl, acr = _manifests()
-    artifacts = acr["artifacts"]
-    assert sorted(entry["path"] for entry in artifacts["skills"]) == sorted(
-        tessl["skills"]
+def test_every_rule_on_disk_is_declared():
+    declared = sorted(entry["path"] for entry in _artifacts()["rules"])
+    on_disk = sorted(
+        rule.relative_to(ROOT).as_posix() for rule in (ROOT / "rules").glob("*.md")
     )
-    assert sorted(entry["path"] for entry in artifacts["rules"]) == sorted(
-        tessl["rules"]
-    )
+    assert declared == on_disk
