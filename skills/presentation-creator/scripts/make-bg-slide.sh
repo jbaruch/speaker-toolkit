@@ -2,7 +2,7 @@
 # make-bg-slide.sh — build a single comic-style slide whose generated illustration
 # is the slide BACKGROUND FILL (so the deck's layout halftone-dot overlay covers it,
 # matching the other slides), via the MakeBgImageSlide VBA macro. macOS + PowerPoint.
-# See rules/deck-editing-rules.md. The output is a 1-slide .pptx meant to be imported
+# See skills/presentation-builder/references/deck-editing-rules.md. The output is a 1-slide .pptx meant to be imported
 # into the deck with run-deck-ops.sh (orderStr token `<alias>:1`).
 #
 # Why a clone, not a fresh slide: a top-pasted picture sits ABOVE the layout's dot

@@ -103,7 +103,7 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
 
 - **Standard overlay** (default) — titles and footers are overlaid at apply time;
   generation reserves a `Safe zone:` per slide (sections 1–7 of
-  `rules/title-overlay-rules.md`).
+  [title-overlay-rules](title-overlay-rules.md)).
 - **Poster-theatrical** — every slide is full-bleed and the title is rendered
   INTO the image, stylized and blended in the deck's own visual vocabulary;
   nothing is overlaid except the QR code. No safe zones. Choose this when the
@@ -283,7 +283,7 @@ inventories, step strips, numbered stations, exploded diagrams, callouts) out
 of it and in the slide's own `image_prompt`; otherwise the whole deck's
 furniture renders on every slide. This is acute for document-style aesthetics
 (instruction booklet, blueprint, newspaper) where furniture masquerades as a
-style convention. See *Style-Anchor Discipline* in `rules/illustration-rules.md`.
+style convention. See *Style-Anchor Discipline* in [illustration-rules](illustration-rules.md).
 
 Then run the render-before-bake gate and report its one-line verdict:
 

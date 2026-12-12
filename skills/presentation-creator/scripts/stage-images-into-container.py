@@ -6,7 +6,7 @@ OUTSIDE the app container (e.g. a Google Drive CloudStorage path) triggers a
 per-file Powerbox "grant access" prompt. Copying the images INTO PowerPoint's
 own container Data dir — which the sandboxed process can always read without a
 prompt — collapses every per-illustration prompt to ZERO, with no Full Disk
-Access grant. See rules/deck-editing-rules.md.
+Access grant. See skills/presentation-builder/references/deck-editing-rules.md.
 
 Mac PowerPoint VBA has no Application.FileDialog, so a "grant a folder once"
 macro is impossible; container-staging is the supported no-FDA path.

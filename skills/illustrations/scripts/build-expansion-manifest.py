@@ -8,7 +8,7 @@ ExpandBuilds VBA pass (via expand-builds.sh) which replaces each parent slide
 with its frames.
 
 Why a manifest (not direct deck edits): structural deck edits go through real
-PowerPoint / RunDeckOps, never python-pptx — see rules/deck-editing-rules.md.
+PowerPoint / RunDeckOps, never python-pptx — see skills/presentation-builder/references/deck-editing-rules.md.
 This script never touches the deck. Its writes besides ``--out`` are the
 ``--notes-out`` map and the stamped frame copies described below, when the
 outline stamps its footer.

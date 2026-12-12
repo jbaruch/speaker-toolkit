@@ -13,7 +13,7 @@ FULL — an illustrated slide (one with an `image_prompt`, which generation
      The illustration becomes the slide BACKGROUND FILL via a later ApplyBackgrounds
      VBA pass (apply-backgrounds.sh) — NOT a python-pptx picture shape, which would
      sit above the layout's halftone-dot overlay and which a python-pptx round-trip
-     would drop. See rules/deck-editing-rules.md.
+     would drop. See skills/presentation-builder/references/deck-editing-rules.md.
   2. Add a zone-sized semi-transparent scrim above the (later) background and below
      the text (if not already present).
   3. Reposition title text boxes into the designed safe zone:
@@ -37,7 +37,7 @@ FULL-POSTER — style_anchor sets `composition: poster-theatrical`; every FULL
 
 The outline is the single source of truth for slide format and zone
 assignments — the same fields that `generate-illustrations.py` reads.
-See `rules/title-overlay-rules.md` for the title-overlay policy and
+See `skills/illustrations/references/title-overlay-rules.md` for the title-overlay policy and
 `skills/illustrations/references/generation.md` for the format vocabulary.
 
 Usage:
@@ -164,14 +164,14 @@ IMGTXT_BODY_HEIGHT_IN = (
 
 # Default scrim: 45% black. Decks with a strong tonal style (warm sepia,
 # cool night, etc.) should pass a sampled color via --scrim-color.
-# See suggest-scrim-color.py (same directory) and rules/title-overlay-rules.md §5.
+# See suggest-scrim-color.py (same directory) and skills/illustrations/references/title-overlay-rules.md §5.
 DEFAULT_SCRIM_HEX = "000000"
 DEFAULT_SCRIM_ALPHA = 45000
 
 SCRIM_SHAPE_NAME = "_title_scrim"
 
 
-# Poster-theatrical composition (rules/title-overlay-rules.md): title + footer
+# Poster-theatrical composition (skills/illustrations/references/title-overlay-rules.md): title + footer
 # are baked into the image, so FULL slides get a background only — no scrim, no
 # overlaid title. QR is the only thing inserted afterward.
 POSTER_COMPOSITION = "poster-theatrical"

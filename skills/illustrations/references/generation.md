@@ -1,8 +1,7 @@
 # Deck Illustration Generation — Detail
 
 Reference for Step 4 (deck illustrations) and Step 6 (apply to deck) in
-`SKILL.md`. The `illustration-rules` and `title-overlay-rules` steering rules
-are auto-loaded — apply them, don't restate them.
+`SKILL.md`. First read [illustration-rules](illustration-rules.md) and [title-overlay-rules](title-overlay-rules.md) in full.
 
 ## Setup
 
@@ -119,7 +118,7 @@ The prompt gains a `LIKENESS REFERENCE` note after the safe-zone or poster
 directives: the photos guide facial likeness only, the scene decides pose,
 clothing and props, everything renders in the slide's style anchor medium, and
 the photo is never pasted in. It is graphic-composition framing per
-`thumbnail-generation-rules` §6. Poster-theatrical slides keep their embedded
+[thumbnail-generation-rules](thumbnail-generation-rules.md) §6. Poster-theatrical slides keep their embedded
 title and footer directives. Put the hat, glasses and other signature items in
 the `image_prompt` too; the photo alone does not decide clothing.
 
@@ -174,8 +173,8 @@ The `Safe zone:` line in each FULL slide block tells the script to append a
 `TITLE SAFE ZONE` directive to the prompt before generation. Five zones are
 supported: `upper_third`, `middle_third`, `lower_third`, `left_half`,
 `right_half`. See [skills/illustrations/references/title-placement.md](title-placement.md)
-for the outline schema and [`rules/title-overlay-rules.md`](../../../rules/title-overlay-rules.md)
-for the full policy (auto-loaded).
+for the outline schema and [title-overlay-rules](title-overlay-rules.md)
+for the full policy.
 
 ## Apply to Deck
 
@@ -210,7 +209,7 @@ bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/apply-backgroun
   deck-bg-src.pptx deck-final.pptx deck-with-titles.backgrounds.json
 ```
 
-macOS + Microsoft PowerPoint only; see [`rules/deck-editing-rules.md`](../../../rules/deck-editing-rules.md).
+macOS + Microsoft PowerPoint only; see [deck-editing-rules](../../presentation-builder/references/deck-editing-rules.md).
 
 If no scrim color is supplied, run `python3 "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
 first to sample a deck-tuned color. For warm or cool styled decks, the

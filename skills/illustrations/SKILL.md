@@ -30,10 +30,10 @@ chains, and thumbnails. Reads the vault for visual history, `outline.yaml` for
 the style anchor and slide-level prompts, and the `speaker-profile.json`
 for `visual_style_history` and `publishing_process.thumbnail` config.
 
-The auto-loaded steering rules are the constitution: `illustration-rules`
-(edit vs regenerate, build chains, iteration hygiene), `title-overlay-rules`
-(safe-zone composition), and `thumbnail-generation-rules` (thumbnail composition).
-Do not restate them here — apply them.
+Before each affected step, read the applicable contracts in full.
+- [illustration-rules](references/illustration-rules.md) covers edits, build chains and iteration.
+- [title-overlay-rules](references/title-overlay-rules.md) covers title placement.
+- [thumbnail-generation-rules](references/thumbnail-generation-rules.md) covers thumbnail composition.
 
 ## Key Files & References
 
@@ -296,9 +296,9 @@ A slide with `reference_images` sends those photos as likeness references
 
 Review with the author. For targeted corrections use `--fix` (preserves the
 near-good output); for additions use full regeneration; for removals use
-`--edit`. The edit-vs-regenerate asymmetry rule (`illustration-rules` §1)
+`--edit`. The edit-vs-regenerate asymmetry rule ([illustration-rules](references/illustration-rules.md) §1)
 governs which to pick. Save iteration versions (`v2`, `v3`) instead of
-overwriting — see `illustration-rules` Iteration Hygiene.
+overwriting — see [illustration-rules](references/illustration-rules.md) Iteration Hygiene.
 
 Operational detail (compare modes, prompt patterns, retry ladder):
 [skills/illustrations/references/generation.md](references/generation.md).
@@ -368,7 +368,7 @@ speaker pick, then compose:
   --aesthetic <photo|comic_book>
 ```
 
-Aesthetic precedence (`thumbnail-generation-rules` §7): explicit speaker
+Aesthetic precedence ([thumbnail-generation-rules](references/thumbnail-generation-rules.md) §7): explicit speaker
 preference → `default_illustration_style` → confirmed intents → `photo`.
 For illustrated decks, also pass `--portrait-style "<anchor>"` so the
 portrait is pre-stylized to match the deck.

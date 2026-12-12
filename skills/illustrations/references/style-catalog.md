@@ -137,7 +137,7 @@ No catalog write requeues talks, changes active claims, or edits the public file
 
 After ingress or exploration yields a genuinely new, visually evidenced style,
 compare it with the merged catalog. The anchor discipline in
-[rules/illustration-rules.md](../../../rules/illustration-rules.md) applies; semantic style-only review remains human/
+[illustration-rules](illustration-rules.md) applies; semantic style-only review remains human/
 agent judgment, not a regex classifier. Keep signature/private styles personal.
 
 Offer one separate question: “Would you like to contribute this reusable style

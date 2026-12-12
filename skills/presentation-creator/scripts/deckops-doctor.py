@@ -36,7 +36,7 @@ reached: an unusable vault root, or a probe that failed outright (`probe_failed`
 on usage error.
 
 The live probe drives PowerPoint, so it is manual-validation-only per
-rules/deck-editing-rules.md; every deterministic part here (path derivation,
+skills/presentation-builder/references/deck-editing-rules.md; every deterministic part here (path derivation,
 probe-output parsing, verdict) is unit-tested in tests/test_deckops_doctor.py.
 """
 

@@ -34,7 +34,7 @@ sample files even when the worker times out or is killed.
 `local_media_sampling.py` owns PCM format, clip bounds and decoder refusals.
 All parsing, normalization, protocol framing, generation checks and cleanup
 run in CI with real synthetic workers. Only native MLX calls use the documented
-platform-bound carve-out in the [transcription authority](../../../rules/transcript-fetch-authority.md).
+platform-bound carve-out in the [transcript-fetch-authority](transcript-fetch-authority.md).
 
 The supported model ID and immutable Hugging Face revision live in
 `local_media_words.DEFAULT_WORD_MODEL`. Renew quarterly with native validation.
@@ -122,7 +122,7 @@ Run on Apple Silicon with the configured interpreter and optional `whisper`
 extra. Use an authorized recording whose solo-speaker identity and language
 are independently known. This procedure covers only the MLX import, native
 transcription, spectrogram/model access and language-detection call named in
-the [transcription authority](../../../rules/transcript-fetch-authority.md); it does not exempt orchestration tests.
+the [transcript-fetch-authority](transcript-fetch-authority.md); it does not exempt orchestration tests.
 
 1. Resolve the vault root, speaker name and exact interpreter through the strict
    owner bootstrap in vault-profile. Record the owner's catalog digest and

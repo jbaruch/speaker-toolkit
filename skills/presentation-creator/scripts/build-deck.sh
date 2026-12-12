@@ -2,7 +2,7 @@
 # build-deck.sh — build a whole deck from a flat op sequence via the real
 # PowerPoint app (BuildDeck VBA macro). The unified creation engine that retires
 # strip-template.py + the MCP structural walk: it opens the template, removes its
-# demo slides, and builds the deck from the ops. See rules/deck-editing-rules.md
+# demo slides, and builds the deck from the ops. See skills/presentation-builder/references/deck-editing-rules.md
 # and skills/presentation-builder/references/deckops-spec.md. macOS + Microsoft PowerPoint only.
 #
 # The agent emits the op sequence from outline.yaml / slides.md (layout,

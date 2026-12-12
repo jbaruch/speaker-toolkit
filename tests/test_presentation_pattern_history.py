@@ -609,7 +609,9 @@ def _creator_docs() -> dict[str, str]:
         "phase4": (creator / "references" / "phase4-guardrails.md").read_text(
             encoding="utf-8"
         ),
-        "rules": (ROOT / "rules" / "guardrail-rules.md").read_text(encoding="utf-8"),
+        "rules": (creator / "references" / "guardrail-rules.md").read_text(
+            encoding="utf-8"
+        ),
         "index": (creator / "references" / "patterns" / "_index.md").read_text(
             encoding="utf-8"
         ),

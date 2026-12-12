@@ -4,31 +4,10 @@ alwaysApply: true
 
 # Vault Language Policy
 
-The rhetoric knowledge vault is English-only. All output — analyses, summaries,
-tracking DB entries, profiles — MUST be in English regardless of the talk's language.
+## Required Read
 
-## Verbatim Quotes from Non-English Talks
+- Before producing any rhetoric vault output, or relying on any exception to this rule, read `skills/vault-ingress/references/vault-language-policy.md` in full. Missing or unreadable content stops the affected action. Never `@`-import the reference.
 
-When quoting non-English speech, ALWAYS write the English translation FIRST,
-then the original in parentheses. Never the reverse.
+## Boundary
 
-```
-✅ "That's the whole point" (В этом весь смысл)
-✅ "So, for production you need to know three GCs?" (Получается что, для продакшна надо знать три GC?)
-
-❌ "В этом весь смысл" (That's the whole point)
-❌ В этом весь смысл
-❌ "That's the whole point"  (without the original)
-```
-
-## Verbal Signatures
-
-Non-English verbal signatures are stored SEPARATELY from the English list,
-tagged with language code:
-
-```
-✅ [ru] "получается что"
-✅ [ru] "ну и"
-
-❌ Merging Russian phrases into the main English verbal signatures section
-```
+Write all analyses, summaries, tracking database entries and profiles in English regardless of talk language. For every non-English quote give the English translation first, followed by the original in parentheses. Keep non-English verbal signatures separate from the English list and tag each with its language code.

@@ -5,7 +5,7 @@
 # the manifest's `notes` (the final frame's segment); every frame's notes come
 # from the notes-expanded.json that build-expansion-manifest.py --notes-out
 # writes, injected afterwards by inject-notes.sh. Structural slide insertion goes
-# through PowerPoint, never python-pptx. See rules/deck-editing-rules.md and
+# through PowerPoint, never python-pptx. See skills/presentation-builder/references/deck-editing-rules.md and
 # skills/illustrations/references/builds.md. macOS + Microsoft PowerPoint only.
 #
 # ORDERING: run this BEFORE the by-index passes (inject-notes.sh, apply-backgrounds.sh,
@@ -45,7 +45,7 @@ BASE="$(stage_base "$BASE")"
 # Sandboxed PowerPoint prompts (Powerbox) on each UserPicture of a frame image
 # OUTSIDE its container (e.g. Google Drive). Stage the frames INTO the container
 # too so the macro reads them prompt-free — no Full Disk Access needed. See
-# rules/deck-editing-rules.md. Falls back to original paths (and per-file prompts)
+# skills/presentation-builder/references/deck-editing-rules.md. Falls back to original paths (and per-file prompts)
 # if the container is absent.
 EFFECTIVE_MANIFEST="$MANIFEST"
 if [[ -n "$CONTAINER_STAGE" ]]; then

@@ -1,7 +1,7 @@
 #!/bin/bash
 # run-deck-ops.sh — trim / reorder / cross-deck-import a PowerPoint .pptx via the
 # real PowerPoint app (RunDeckOps VBA macro), preserving per-slide backgrounds.
-# See rules/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
+# See skills/presentation-builder/references/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
 #
 # Usage:
 #   run-deck-ops.sh <basePath> <outPath> <importSpec> <orderStr> <replaceStr>

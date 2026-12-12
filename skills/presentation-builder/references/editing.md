@@ -39,7 +39,7 @@ Make ALL structural edits (delete / reorder / cross-deck import / global text
 replace) by driving the real PowerPoint app, which serializes the file and
 preserves backgrounds, fonts, masters, and Keynote-openability. python-pptx
 editing strips each slide's per-slide background fill — on illustrated decks that
-silently flattens full-bleed art to bare color. See `rules/deck-editing-rules.md`.
+silently flattens full-bleed art to bare color. See [deck-editing-rules](deck-editing-rules.md).
 
 ```bash
 bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/run-deck-ops.sh" <basePath> <outPath> <importSpec> <orderStr> <replaceStr>

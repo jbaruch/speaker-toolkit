@@ -3,7 +3,7 @@
 # (InsertQR VBA macro), replacing any existing QR in place. Replaces
 # generate-qr.py's python-pptx insert; generate-qr.py keeps URL resolve + per-slide
 # background-color match + PNG generation + content-based QR detection, then calls
-# this for the write. See rules/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
+# this for the write. See skills/presentation-builder/references/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
 #
 # Usage:
 #   insert-qr.sh <basePath> <outPath> <qr.png> <slidesSpec>

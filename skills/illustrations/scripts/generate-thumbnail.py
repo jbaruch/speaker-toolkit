@@ -738,7 +738,7 @@ def compose_thumbnail(args):
         )
         print(
             "Face-composition prompts are model-dependent. See "
-            "rules/thumbnail-generation-rules.md for known limitations.",
+            "skills/illustrations/references/thumbnail-generation-rules.md for known limitations.",
             file=sys.stderr,
         )
         sys.exit(1)

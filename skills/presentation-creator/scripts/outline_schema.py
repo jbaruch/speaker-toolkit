@@ -180,7 +180,7 @@ class SlideFormat(str, Enum):
 
 
 class Composition(str, Enum):
-    """Deck-wide illustration composition (see rules/title-overlay-rules.md).
+    """Deck-wide illustration composition (see skills/illustrations/references/title-overlay-rules.md).
 
     `standard` overlays titles/footers at apply time over a reserved safe zone;
     `poster-theatrical` bakes the title, and the footer unless `footer_style`
@@ -309,7 +309,7 @@ class SafeZone(_StrictModel):
 
     Reserves negative space in the generated image for an overlaid title;
     `surface` optionally overrides the default backdrop description for the
-    zone. See rules/title-overlay-rules.md.
+    zone. See skills/illustrations/references/title-overlay-rules.md.
     """
 
     zone: SafeZoneName
@@ -434,7 +434,7 @@ class StyleAnchor(_StrictModel):
     imgtxt: str
     conventions: str
     # Deck-wide composition; null == standard overlay. poster-theatrical bakes
-    # the title (+ embedded_footer) into every image. See rules/title-overlay-rules.md.
+    # the title (+ embedded_footer) into every image. See skills/illustrations/references/title-overlay-rules.md.
     composition: Composition | None = None
     embedded_footer: str | None = None
     # How the baked title is rendered in poster-theatrical mode (e.g. "glowing

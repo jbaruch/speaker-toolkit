@@ -54,7 +54,7 @@ using the [editorial pass](../../presentation-creator/references/editorial-revie
   underuse, or combination classification; report what is available.
 - Goal statuses are the Step 9 assessments verbatim.
 - Section 15 prose never sources a classification or availability decision.
-- The report is English ([rules/vault-language-policy.md](../../../rules/vault-language-policy.md)).
+- The report is English ([vault-language-policy](vault-language-policy.md)).
 
 ## Deliver, Then Record
 
