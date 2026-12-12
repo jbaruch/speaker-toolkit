@@ -67,11 +67,22 @@ If the `talk-shorts` skill is available in this session, proceed immediately
 to Step 4. Otherwise ask the user whether they have a licensed Camtasia for
 Mac. If they do, tell them to install video-policy and agentic-camtasia, which
 render shorts in Camtasia from a brand template, and to run this skill again,
-then finish here:
+then finish here.
+
+First make sure the project's `agents.yaml` lists the host running this skill
+(`claude-code`, `codex`, `cursor`, `antigravity` or `grok`):
+
+- No `agents.yaml`: `acr init --agent <host> --non-interactive`.
+- `agents` lacks the host: rerun `acr init` with one `--agent` per listed
+  agent plus `--agent <host>`, and `--freshness <its current freshness>`.
+- Never pass `--agent` or `--freshness` to `acr install`. Both rewrite the
+  project's `agents.yaml`.
+
+Then install for the project's own agents:
 
 ```bash
-acr install github:jbaruch/video-policy --agent claude-code --freshness none --non-interactive
-acr install github:jbaruch/agentic-camtasia --agent claude-code --freshness none --non-interactive
+acr install github:jbaruch/video-policy --non-interactive
+acr install github:jbaruch/agentic-camtasia --non-interactive
 acr realize
 ```
 

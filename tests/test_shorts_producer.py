@@ -547,3 +547,19 @@ def test_the_scripts_refuse_with_json_and_exit_1(tmp_path):
         assert completed.returncode == 1
         assert json.loads(completed.stdout)["ok"] is False
         assert "no clip 'nope'" in completed.stderr
+
+
+def test_the_camtasia_install_leaves_the_projects_agents_and_freshness_alone():
+    """`acr install --agent/--freshness` rewrites agents.yaml for every package."""
+    skill = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    installs = [
+        line.strip()
+        for line in skill.splitlines()
+        if line.strip().startswith("acr install ")
+    ]
+
+    assert installs == [
+        "acr install github:jbaruch/video-policy --non-interactive",
+        "acr install github:jbaruch/agentic-camtasia --non-interactive",
+    ]
+    assert "--freshness none" not in skill
