@@ -1,5 +1,7 @@
 # Changelog
 
+From 0.25.0 on, release notes live at https://github.com/jbaruch/speaker-toolkit/releases. Entries below are the history before that.
+
 ## 0.25.2 — 2026-12-12
 
 - chore: Consume coding-policy through ACR instead of Tessl (#596)

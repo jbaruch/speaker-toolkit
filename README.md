@@ -1,17 +1,15 @@
 # Speaker Toolkit
 
-[![tessl](https://img.shields.io/endpoint?url=https%3A%2F%2Fapi.tessl.io%2Fv1%2Fbadges%2Fjbaruch%2Fspeaker-toolkit)](https://tessl.io/registry/jbaruch/speaker-toolkit)
-
 A twelve-skill presentation system for conference speakers: analyze your existing talks to extract your rhetoric patterns, create new presentations that match your documented style, produce the deck illustrations + thumbnail visual layer, publish talk pages to a Jekyll shownotes site, verify a recorded screencast against its storyboard, edit a Camtasia screencast into a finished video, and cut a delivered talk into vertical shorts.
 
 ## What's New
 
 - **Cut vertical shorts from a recorded talk.** The new shorts producer finds candidates in the vault analysis and renders 9:16 clips with synced slides, a face-tracked speaker crop, word-by-word captions, and a shownotes QR code. [0.22.0](CHANGELOG.md#0220--2026-11-12)
-- **Install with ACR.** The toolkit now publishes ACR packages alongside Tessl, and the skills resolve their scripts and references in ACR installs. ACR is the recommended path for new installs. [0.22.1](CHANGELOG.md#0221--2026-11-12)
+- **ACR only.** The toolkit publishes only as ACR packages, and the Tessl registry no longer receives updates. Install with `acr install github:jbaruch/speaker-toolkit`. [Releases](https://github.com/jbaruch/speaker-toolkit/releases)
 - **Keep the vault summary focused on current advice.** New talks update the prose only when they change the guidance. Detailed evidence stays in the vault, and machine-readable pattern history moves to a separate JSON file. [0.22.3](CHANGELOG.md#0223--2026-11-12) · [0.22.4](CHANGELOG.md#0224--2026-11-12)
 - **Scope PowerPoint macro approval to DeckOps.** Setup no longer asks you to enable all macros. [0.22.6](CHANGELOG.md#0226--2026-11-20)
 
-See the [changelog](CHANGELOG.md) for release details.
+See the [releases](https://github.com/jbaruch/speaker-toolkit/releases) for release details, and the [changelog](CHANGELOG.md) for versions before 0.25.
 
 ## How It Works
 
@@ -63,24 +61,14 @@ The vault skills never run simultaneously with the creator skills. You build the
 
 ## Installation
 
-### ACR (recommended)
-
 Install the [Agentic Context Registry CLI](https://github.com/jbaruch/agentic-context-registry), then run:
 
 ```bash
-acr install github:jbaruch/speaker-toolkit@latest
+acr install github:jbaruch/speaker-toolkit
 acr realize
 ```
 
-### Tessl (legacy)
-
-Existing Tessl users can still install the toolkit from the [Tessl registry](https://tessl.io/registry/jbaruch/speaker-toolkit).
-
-```bash
-tessl install jbaruch/speaker-toolkit
-```
-
-The release workflow still publishes to both channels. It publishes to Tessl first, then ships the same version to ACR as an immutable GitHub release.
+Each merge to `main` publishes an immutable GitHub release. The Tessl registry no longer receives updates; Tessl users move over with `acr migrate tessl`.
 
 ## Getting Started
 
@@ -222,7 +210,7 @@ vault-profile      ----+      slide-design-spec.md           illustrations
 
 ### Rules
 
-The plugin ships persistent rules (auto-loaded by the agent at runtime via `.tessl-plugin/plugin.json` → `rules`). Keep this table in sync with the manifest:
+The plugin ships persistent rules (auto-loaded by the agent at runtime via `agent-plugin.yaml` → `artifacts.rules`). Keep this table in sync with the manifest:
 
 | Rule | Scope |
 |------|-------|
@@ -479,7 +467,6 @@ requests use the selected deck engine's export requirements; see
 
 ```
 speaker-toolkit/
-+-- .tessl-plugin/plugin.json               # Legacy Tessl manifest
 +-- agent-plugin.yaml                       # ACR manifest
 +-- README.md
 +-- CHANGELOG.md
@@ -489,7 +476,7 @@ speaker-toolkit/
 |   +-- test_*.py                             # Runtime, contract, docs, and packaging regressions
 +-- .github/workflows/
 |   +-- tests.yml                             # pytest on push/PR (ffmpeg + LibreOffice)
-|   +-- publish.yml                    # Tessl and ACR publishing
+|   +-- publish.yml                           # ACR publishing + release notes
 +-- skills/
     +-- vault-ingress/
     |   +-- SKILL.md                          # Main vault workflow (9 steps)
