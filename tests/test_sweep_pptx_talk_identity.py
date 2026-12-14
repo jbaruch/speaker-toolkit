@@ -86,7 +86,7 @@ def database(rows: list[dict], talks: list[dict], source_root: Path) -> dict:
             "pptx_directory_exclusions": [],
             "pptx_source_dir": str(source_root),
         },
-        "talks": [{**talk, "schema_version": 5, "status": "pending"} for talk in talks],
+        "talks": [{"schema_version": 5, "status": "pending", **talk} for talk in talks],
         "pptx_catalog": rows,
         "qr_codes": [],
         "resources": [],
@@ -728,6 +728,489 @@ class TestCli:
         assert report["disposition_counts"][sweep.DISPOSITION_CONTRADICTED] == 1
 
 
+class TestDuplicateDeliveries:
+    @pytest.mark.parametrize(
+        ("repair", "selected_after_repair"),
+        [("clear", "alias.md"), ("retarget", "other.md"), ("remove", None)],
+    )
+    def test_preflight_and_writer_recheck_alias_evidence_before_sweep(
+        self,
+        tmp_path: Path,
+        source_root: Path,
+        preflight_vault,
+        mutate_tracking_database,
+        repair: str,
+        selected_after_repair: str | None,
+    ) -> None:
+        relative = deck(source_root, "JCON/Europe/2024/DevOps for Developers.pptx")
+        relation = {"type": "duplicate", "target_filename": "target.md"}
+        target = {"filename": "target.md", "date": "2024-05-16"}
+        alias = {
+            **target,
+            "filename": "alias.md",
+            "conference": "JCON",
+            "source_relation": relation,
+        }
+        other = {**target, "filename": "other.md"}
+        initial = database(
+            [catalog_row(relative, target["filename"])],
+            [target, alias, other],
+            source_root,
+        )
+        db_path = tmp_path / "tracking-database.json"
+        db_path.write_text(json.dumps(initial), encoding="utf-8")
+        report = sweep.execute(db_path, emit_mutations=True)
+        proof_mutations = report["proof_plan"]["mutations"]
+        proven, _ = mutate_tracking_database.build_candidate(initial, proof_mutations)
+        stored = proven["pptx_catalog"][0]["identity_assessment"]
+        assert stored["evidence_talk_filename"] == "alias.md"
+
+        def binding_findings():
+            validator = preflight_vault.VaultPreflight(proven, tmp_path, db_path)
+            validator.config = proven["config"]
+            validator._check_pptx_talk_identity()
+            return validator.findings
+
+        assert binding_findings() == []
+        for db in (initial, proven):
+            if repair == "clear":
+                del db["talks"][1]["source_relation"]
+            elif repair == "retarget":
+                db["talks"][1]["source_relation"] = relation | {
+                    "target_filename": "other.md"
+                }
+            else:
+                del db["talks"][1]
+
+        [finding] = binding_findings()
+        assert finding["code"] == "pptx_talk_binding_unproven"
+        assert finding["severity"] == "blocking"
+        assert finding["actual"]["refusal"] == "identity_evidence_relation_changed"
+        with pytest.raises(
+            mutate_tracking_database.TrackingDatabaseMutationError,
+            match="identity_evidence_relation_changed",
+        ):
+            mutate_tracking_database.build_candidate(initial, proof_mutations)
+
+        db_path.write_text(json.dumps(proven), encoding="utf-8")
+        reassessed = sweep.execute(db_path, emit_mutations=True)
+        [row] = reassessed["rows"]
+        assert row["assessment"]["source_identity"] == stored["source_identity"]
+        assert row["selected_talk_filename"] == selected_after_repair
+        assert reassessed["proof_plan"]["mutations"] == []
+        [sever] = reassessed["mutation_plan"]["mutations"]
+        assert sever["kind"] == "sever_pptx_talk_binding"
+        recovered, _ = mutate_tracking_database.build_candidate(proven, [sever])
+        assert recovered["pptx_catalog"][0]["talk_filename"] is None
+        assert recovered["pptx_catalog"][0]["identity_assessment"] is None
+
+    @pytest.mark.parametrize("with_rival", [False, True])
+    @pytest.mark.parametrize("target_date", ["2024-05-16", "2025-05-16"])
+    def test_duplicate_only_venue_proves_the_target(
+        self, source_root: Path, with_rival: bool, target_date: str
+    ) -> None:
+        relative = deck(source_root, "JCON/Europe/2024/DevOps for Developers.pptx")
+        target = {"filename": "target.md", "date": target_date}
+        alias = {
+            **target,
+            "filename": "alias.md",
+            "conference": "JCON",
+            "date": "2024-05-16",
+            "source_relation": {
+                "type": "duplicate",
+                "target_filename": target["filename"],
+            },
+        }
+        talks = [target, alias]
+        if with_rival:
+            talks.append(DEVOXX_TALK)
+
+        [row] = sweep_rows(
+            [catalog_row(relative, target["filename"])], talks, source_root
+        )
+
+        assert row["disposition"] == "binding_confirmed"
+        assert row["selected_talk_filename"] == target["filename"]
+        candidates = {
+            candidate["talk_filename"]: candidate
+            for candidate in row["assessment"]["candidates"]
+        }
+        assert candidates[target["filename"]]["signals"]["venue"] == "agree"
+        assert candidates[target["filename"]]["signals"]["delivery_year"] == "agree"
+        assert row["assessment"]["evidence_talk_filenames"] == {
+            target["filename"]: alias["filename"]
+        }
+        if with_rival:
+            assert candidates[DEVOXX_TALK["filename"]]["signals"]["venue"] == "conflict"
+        proof = sweep.stored_proof(row["assessment"])
+        assert "evidence_talk_filenames" not in proof
+        assert proof["evidence_talk_filename"] == alias["filename"]
+        assert (
+            sweep.binding_refusal(
+                proof,
+                pptx_path=relative,
+                talk_filename=target["filename"],
+                observed_source_identity=None,
+                resolve_evidence_talk=sweep.resolved_talk_filenames(
+                    sweep.talks_by_filename({"talks": talks})
+                ).get,
+            )
+            is None
+        )
+
+    @pytest.mark.parametrize(
+        "relative,conference,target,duplicate,bound,status,disposition",
+        [
+            (
+                "JCON/Europe/2024/DevOps for Developers 2.pptx",
+                "JCON",
+                "2024-05-16-jcon-devops-developers.md",
+                "2024-05-13-jcon-europe-2024-devops-for-java-developers-or.md",
+                True,
+                "skipped_duplicate",
+                "binding_confirmed",
+            ),
+            (
+                "Devoxx/Belgium/2024/DevOps for Developers.pptx",
+                "Devoxx Belgium",
+                "2024-10-09-devoxx-belgium-2024-devops-for-java-developers-or.md",
+                "2024-10-09-devoxx-devops-developers.md",
+                False,
+                "needs-reprocessing",
+                "unbound_row",
+            ),
+        ],
+    )
+    def test_assessment_proves_the_delivery_target(
+        self,
+        source_root,
+        relative,
+        conference,
+        target,
+        duplicate,
+        bound,
+        status,
+        disposition,
+    ) -> None:
+        pptx_path = deck(source_root, relative)
+        delivery = {
+            "filename": target,
+            "title": "DevOps for Developers",
+            "conference": conference,
+            "date": target[:10],
+        }
+        if bound:
+            delivery["pptx_path"] = pptx_path
+        alias = {
+            **delivery,
+            "filename": duplicate,
+            "date": duplicate[:10],
+            "status": status,
+            "source_relation": {"type": "duplicate", "target_filename": target},
+        }
+        [row] = sweep_rows(
+            [catalog_row(pptx_path, target if bound else None)],
+            [alias, delivery],
+            source_root,
+        )
+        assert row["disposition"] == disposition
+        assert row["verdict"] == "matched"
+        assert row["selected_talk_filename"] == target
+        assert row["assessment"]["candidates_assessed"] == 1
+
+    @pytest.mark.parametrize(
+        "target_filename",
+        [
+            None,
+            "unknown.md",
+            VOXXED_TALK["filename"],
+            "cycle.md",
+        ],
+        ids=["missing-target", "unknown-target", "self-link", "cycle"],
+    )
+    def test_invalid_duplicate_links_refuse_the_report(
+        self, tmp_path, source_root, capsys, target_filename
+    ) -> None:
+        relative = "Voxxed Days Ticino/2025/DevOps for Developers.pptx"
+        relation = {"type": "duplicate"}
+        if target_filename is not None:
+            relation["target_filename"] = target_filename
+        talks = [{**VOXXED_TALK, "source_relation": relation}]
+        if target_filename == "cycle.md":
+            talks.append(
+                {
+                    "filename": target_filename,
+                    "source_relation": {
+                        "type": "duplicate",
+                        "target_filename": VOXXED_TALK["filename"],
+                    },
+                }
+            )
+        payload = database(
+            [catalog_row(relative, VOXXED_TALK["filename"])],
+            talks,
+            source_root,
+        )
+        path = tmp_path / "tracking-database.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        assert sweep.main([str(path), "--emit-mutations"]) == 2
+        report = json.loads(capsys.readouterr().out)
+        assert report["ok"] is False
+        assert report["code"] == "pptx_duplicate_target_invalid"
+        assert "mutation_plan" not in report
+
+    def test_shift_binding_moves_to_the_proven_target(
+        self, tmp_path, source_root
+    ) -> None:
+        mutate = _load_script("mutate_tracking_database", "mutate-tracking-database.py")
+        relative = deck(
+            source_root, "Infobip Shift/Miami 2024/DevOps for Developers.pptx"
+        )
+        target = (
+            "2024-04-23-shift-miami-2024-baruch-sadogursky-devops-for-developers.md"
+        )
+        duplicate = "2024-04-23-shift-devops-developers.md"
+        delivery = {
+            "filename": target,
+            "title": "DevOps for Developers",
+            "conference": "Infobip Shift Miami",
+            "date": "2024-04-23",
+            "pptx_path": relative,
+        }
+        alias = {
+            **delivery,
+            "filename": duplicate,
+            "status": "needs-reprocessing",
+            "source_relation": {"type": "duplicate", "target_filename": target},
+        }
+        stored = catalog_row(relative, duplicate)
+        payload = database([stored], [alias, delivery], source_root)
+        path = tmp_path / "tracking-database.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        report = sweep.execute(path, emit_mutations=True)
+        assert report["rows"][0]["disposition"] == "binding_contradicted"
+        assert report["rows"][0]["selected_talk_filename"] == target
+        assert report["mutation_plan"]["mutations"] == []
+        assert report["proof_plan"]["mutations"] == []
+        plan = report["move_plan"]
+        assert set(plan) == {"schema_version", "mutations"}
+        sever, record = plan["mutations"]
+        assert sever["kind"] == "sever_pptx_talk_binding"
+        assert sever["expect"] == stored
+        assert sever["expect_talk_pptx_path"] == relative
+        assert record["kind"] == "record_pptx"
+        assert record["expect"] == {**stored, "matched": False, "talk_filename": None}
+        assert record["expect_talk_pptx_path"] == relative
+        candidate, _ = mutate.build_candidate(payload, plan["mutations"])
+        assert "pptx_path" not in candidate["talks"][0]
+        assert candidate["talks"][1]["pptx_path"] == relative
+        [moved] = candidate["pptx_catalog"]
+        assert moved["talk_filename"] == target
+        assert moved["identity_assessment"]["selected_talk_filename"] == target
+        assert (
+            sweep.sweep_catalog(candidate, pptx_source_dir=source_root)[0][
+                "disposition"
+            ]
+            == "binding_confirmed"
+        )
+
+        for talk in payload["talks"]:
+            original = talk.pop("pptx_path")
+            with pytest.raises(
+                mutate.TrackingDatabaseMutationError, match="precondition"
+            ):
+                mutate.build_candidate(payload, plan["mutations"])
+            assert payload["pptx_catalog"] == [stored]
+            talk["pptx_path"] = original
+
+        payload["talks"][1]["pptx_path"] = "other.pptx"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert sweep.execute(path, emit_mutations=True)["move_plan"]["mutations"] == []
+
+    def test_duplicate_binding_blocks_a_second_decks_proof(
+        self, tmp_path: Path, source_root: Path
+    ) -> None:
+        first = deck(source_root, "Voxxed Days Ticino/2025/One.pptx")
+        second = deck(source_root, "Voxxed Days Ticino/2025/Two.pptx")
+        target = {**VOXXED_TALK, "filename": "target.md", "pptx_path": first}
+        alias = {
+            **VOXXED_TALK,
+            "filename": "alias.md",
+            "source_relation": {"type": "duplicate", "target_filename": "target.md"},
+        }
+        payload = database(
+            [catalog_row(first, "alias.md"), catalog_row(second, "target.md")],
+            [target, alias],
+            source_root,
+        )
+        path = tmp_path / "tracking-database.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        report = sweep.execute(path, emit_mutations=True)
+
+        assert [row["disposition"] for row in report["rows"]] == [
+            "binding_contradicted",
+            "binding_confirmed",
+        ]
+        assert report["move_plan"]["mutations"] == []
+        assert report["proof_plan"]["mutations"] == []
+        assert report["mutation_findings"] == [
+            {
+                "index": 0,
+                "plan": "move_plan",
+                "reason_code": "delivery_points_to_another_deck",
+            },
+            {
+                "index": 1,
+                "plan": "proof_plan",
+                "reason_code": "competing_delivery_claims",
+            },
+        ]
+
+    def test_proof_is_held_while_a_sibling_points_to_another_deck(
+        self, tmp_path: Path, source_root: Path
+    ) -> None:
+        mutate = _load_script("mutate_tracking_database", "mutate-tracking-database.py")
+        first = deck(source_root, "Voxxed Days Ticino/2025/One.pptx")
+        second = deck(source_root, "Voxxed Days Ticino/2025/Two.pptx")
+        target = {**VOXXED_TALK, "filename": "target.md", "pptx_path": first}
+        alias = {
+            **VOXXED_TALK,
+            "filename": "alias.md",
+            "source_relation": {"type": "duplicate", "target_filename": "target.md"},
+        }
+        sibling = {**alias, "filename": "sibling.md", "pptx_path": first}
+        payload = database(
+            [catalog_row(first, "alias.md"), catalog_row(second, "target.md")],
+            [target, alias, sibling],
+            source_root,
+        )
+        path = tmp_path / "tracking-database.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        report = sweep.execute(path, emit_mutations=True)
+        assert report["proof_plan"]["mutations"] == []
+        assert {
+            (item["plan"], item["reason_code"]) for item in report["mutation_findings"]
+        } >= {("proof_plan", "competing_delivery_claims")}
+
+        # Apply the sever plan, then re-sweep: no record may still name the
+        # severed deck, so nothing is left to be silently overwritten.
+        candidate, _ = mutate.build_candidate(
+            payload, report["mutation_plan"]["mutations"]
+        )
+        assert not [t for t in candidate["talks"] if t.get("pptx_path") == first]
+        path.write_text(json.dumps(candidate), encoding="utf-8")
+        again = sweep.execute(path, emit_mutations=True)
+        assert [m["record"]["pptx_path"] for m in again["proof_plan"]["mutations"]] == [
+            second
+        ]
+
+        # A pointer left on a sibling for a deck the proof does not name holds it.
+        held = json.loads(json.dumps(candidate))
+        held["talks"][2]["pptx_path"] = first
+        path.write_text(json.dumps(held), encoding="utf-8")
+        held_report = sweep.execute(path, emit_mutations=True)
+        assert held_report["proof_plan"]["mutations"] == []
+        assert held_report["mutation_findings"][0]["plan"] == "proof_plan"
+
+    def test_move_leaves_no_sibling_pointer_naming_the_deck(
+        self, tmp_path: Path, source_root: Path
+    ) -> None:
+        mutate = _load_script("mutate_tracking_database", "mutate-tracking-database.py")
+        relative = deck(
+            source_root, "Infobip Shift/Miami 2024/DevOps for Developers.pptx"
+        )
+        target = (
+            "2024-04-23-shift-miami-2024-baruch-sadogursky-devops-for-developers.md"
+        )
+        delivery = {
+            "filename": target,
+            "title": "DevOps for Developers",
+            "conference": "Infobip Shift Miami",
+            "date": "2024-04-23",
+            "pptx_path": relative,
+        }
+        bound = {
+            **delivery,
+            "filename": "bound.md",
+            "source_relation": {"type": "duplicate", "target_filename": target},
+        }
+        sibling = {**bound, "filename": "sibling.md", "pptx_path": relative}
+        payload = database(
+            [catalog_row(relative, "bound.md")], [bound, sibling, delivery], source_root
+        )
+        path = tmp_path / "tracking-database.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        plan = sweep.execute(path, emit_mutations=True)["move_plan"]
+        assert plan["mutations"]
+        candidate, _ = mutate.build_candidate(payload, plan["mutations"])
+        assert {
+            talk["filename"]
+            for talk in candidate["talks"]
+            if talk.get("pptx_path") == relative
+        } == {target}
+        assert candidate["pptx_catalog"][0]["talk_filename"] == target
+
+        # Each sibling clear carries its own exact expectation.
+        payload["talks"][1]["pptx_path"] = "moved-away.pptx"
+        with pytest.raises(mutate.TrackingDatabaseMutationError, match="precondition"):
+            mutate.build_candidate(payload, plan["mutations"])
+
+    @pytest.mark.parametrize("conflicting_filename", ["alias.md", "sibling.md"])
+    def test_move_is_held_when_a_duplicate_points_to_another_deck(
+        self, tmp_path: Path, source_root: Path, conflicting_filename: str
+    ) -> None:
+        mutate = _load_script("mutate_tracking_database", "mutate-tracking-database.py")
+        first = deck(source_root, "Voxxed Days Ticino/2025/One.pptx")
+        second = "Voxxed Days Ticino/2025/Two.pptx"
+        target = {**VOXXED_TALK, "filename": "target.md"}
+        alias = {
+            **VOXXED_TALK,
+            "filename": "alias.md",
+            "source_relation": {"type": "duplicate", "target_filename": "target.md"},
+        }
+        sibling = {
+            **alias,
+            "filename": "sibling.md",
+            "source_relation": {"type": "duplicate", "target_filename": "alias.md"},
+        }
+        talks = {talk["filename"]: talk for talk in [target, alias, sibling]}
+        talks[conflicting_filename]["pptx_path"] = second
+        payload = database(
+            [catalog_row(first, "alias.md")], list(talks.values()), source_root
+        )
+        path = tmp_path / "tracking-database.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        report = sweep.execute(path, emit_mutations=True)
+
+        [row] = report["rows"]
+        assert row["disposition"] == "binding_contradicted"
+        assert row["selected_talk_filename"] == "target.md"
+        assert report["move_plan"]["mutations"] == []
+        assert report["proof_plan"]["mutations"] == []
+        assert report["mutation_findings"] == [
+            {
+                "index": 0,
+                "plan": "move_plan",
+                "reason_code": "delivery_points_to_another_deck",
+            }
+        ]
+        candidate, _ = mutate.build_candidate(
+            payload, report["mutation_plan"]["mutations"]
+        )
+        assert candidate["pptx_catalog"][0]["talk_filename"] is None
+        assert {
+            talk["filename"]: talk["pptx_path"]
+            for talk in candidate["talks"]
+            if "pptx_path" in talk
+        } == {conflicting_filename: second}
+
+
 class TestSeverPlan:
     def _plan(self, tmp_path: Path, source_root: Path, rows, talks):
         payload = database(rows, talks, source_root)
@@ -911,13 +1394,15 @@ class TestProofPlan:
             is None
         )
 
-    def test_the_sweep_reassesses_a_v2_proof_for_unchanged_bytes(
-        self, tmp_path: Path, source_root: Path, mutate_tracking_database
+    @pytest.mark.parametrize("version", [2, 3, 4])
+    def test_the_sweep_reassesses_an_earlier_proof_for_unchanged_bytes(
+        self, tmp_path: Path, source_root: Path, mutate_tracking_database, version: int
     ) -> None:
         good = deck(source_root, "Voxxed Days Ticino/2025/DevOps for Developers.pptx")
         row = catalog_row(good, VOXXED_TALK["filename"])
         original = sweep_rows([row], [VOXXED_TALK], source_root)[0]["assessment"]
-        old_proof = sweep.stored_proof(original) | {"schema_version": 2}
+        old_proof = sweep.stored_proof(original) | {"schema_version": version}
+        del old_proof["evidence_talk_filename"]
         row.update(
             schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
             visual_evidence=None,
@@ -931,7 +1416,7 @@ class TestProofPlan:
         (mutation,) = proof["mutations"]
         assert mutation["expect"] == row
         new_proof = mutation["record"]["identity_assessment"]
-        assert new_proof["schema_version"] == 3
+        assert new_proof["schema_version"] == 4
         assert new_proof["source_identity"] == old_proof["source_identity"]
         assert new_proof["candidates"] != old_proof["candidates"]
         candidate, _ = mutate_tracking_database.build_candidate(
@@ -1151,7 +1636,8 @@ class TestThePlanEnvelopesAreApplyableAsIs:
 
         report = sweep.execute(path, emit_mutations=True)
 
-        for name in ("mutation_plan", "proof_plan"):
+        for name in ("mutation_plan", "proof_plan", "move_plan"):
+            assert report[name]["schema_version"] == 2
             assert set(report[name]) == {"schema_version", "mutations"}, name
         assert "unseverable" in report
 

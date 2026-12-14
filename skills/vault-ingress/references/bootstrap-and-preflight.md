@@ -320,6 +320,11 @@ so name the delivered one with `--deck`. A `refresh` replaces the stored row's
 receipt and the assessment behind the binding it already has, expecting that exact
 row; it never binds, rebinds or severs. Those decisions about rows already in the
 catalog belong to the sweep below.
+Both scripts assess every talk record. Evidence from an explicit duplicate
+`source_relation` counts toward its target regardless of talk status. An
+existing deck claim through either record holds a new binding for review.
+Missing, unknown, or cyclic duplicate targets stop assessment with
+`pptx_duplicate_target_invalid`.
 The writer rejects an assessment that does not authorize the binding; the
 predicate is `binding_refusal` in
 `skills/vault-ingress/scripts/pptx_talk_identity.py`, shared with preflight. Route a rejected deck to owner review
@@ -348,25 +353,26 @@ is owner-review work before any reparse; `binding_confirmed` supplies the
 assessment a `record_pptx` write carries. `--dispositions` narrows the reported
 rows without changing the counts.
 
-`--emit-mutations` adds two owner plans, each built from the whole catalog and
-never from the `--dispositions` view. `mutation_plan` severs every binding the
-sweep could not prove, through the `sever_pptx_talk_binding` mutation, which
-clears the catalog row's `talk_filename` and the talk's own `pptx_path`
-together. `proof_plan` stores the assessment behind every confirmed binding
-through `record_pptx`.
+`--emit-mutations` builds owner plans from the whole catalog.
+`move_plan` moves a duplicate's binding when fresh proof selects its target and
+the target is available. Apply the sever and `record_pptx` together as one plan.
+`mutation_plan` severs the remaining unproven bindings and clears a talk's
+`pptx_path` when it points to the severed deck. `proof_plan` stores confirmation
+through `record_pptx`. Moves and confirmations clear the visual receipt so it
+can be regenerated.
 
-Each plan is exactly the `{schema_version, mutations}` envelope
+Discard v1 plans and re-run the sweep to account for duplicate pointers.
+Each v2 plan is exactly the `{schema_version, mutations}` envelope
 `mutate-tracking-database.py` accepts, so lift one out of the report and apply
 it as-is. The report's own `unseverable[]` sits beside them, never inside:
 it names every row no plan could address, so a complete-looking plan cannot
 hide a binding it left in place. A nonempty `unseverable[]` is owner work
 before the reparse, not something to apply.
 
-Apply one plan, re-run the sweep, then apply the next. Both plans carry
-exact-old-value preconditions on both sides of each binding, so a plan built
-before the other was applied fails loudly rather than severing a binding nobody
-assessed. Review each plan before applying it: severing is how a wrong binding
-stops feeding a talk, and the sweep decides nothing.
+Review and dry-run one plan at a time. Use the sweep's `sha256` as the expected
+input digest to pin the duplicate links and other assessed state. Each plan
+also pins the exact catalog rows and talk paths it writes. Re-run the sweep
+after applying a plan.
 Never decide from
 `visual_extracted` alone whether a deck needs extraction. Run:
 

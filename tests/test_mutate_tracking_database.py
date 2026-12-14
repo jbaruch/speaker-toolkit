@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from typing import Any
 from pathlib import Path
@@ -111,7 +112,7 @@ def _goal() -> dict[str, Any]:
 def _complete_plan() -> dict[str, Any]:
     goal = _goal()
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "mutations": [
             {
                 "kind": "set_config",
@@ -137,6 +138,7 @@ def _complete_plan() -> dict[str, Any]:
                         "verdict": "matched",
                         "artifact_role": "delivery",
                         "selected_talk_filename": "talk.md",
+                        "evidence_talk_filename": "talk.md",
                         "reason_codes": ["identity_matched"],
                         # The row carries no extraction evidence yet, so there
                         # is nothing to cross-check against — identity is
@@ -310,7 +312,7 @@ def test_noop_plan_preserves_noncanonical_bytes_and_inode(
     _write_json(
         plan_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mutations": [
                 {
                     "kind": "set_config",
@@ -410,7 +412,7 @@ def test_initialization_dry_run_and_missing_precondition(
     _write_json(
         plan_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mutations": [{"kind": "initialize_database", "config": {}}],
         },
     )
@@ -452,7 +454,7 @@ def test_initialization_surfaces_owner_io_failure_as_mutation_error(
     _write_json(
         plan_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mutations": [{"kind": "initialize_database", "config": {}}],
         },
     )
@@ -1047,7 +1049,7 @@ def test_delete_recovers_persisted_reserved_missing_marker(
     _write_json(
         plan_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mutations": [
                 {
                     "kind": "set_config",
@@ -1125,7 +1127,7 @@ def test_boolean_plan_and_record_schema_versions_are_rejected(
     _write_json(plan_path, {"schema_version": True, "mutations": [{}]})
     with pytest.raises(
         mutate_tracking_database.TrackingDatabaseMutationError,
-        match="schema_version must be 1",
+        match="schema_version must be 2",
     ):
         mutate_tracking_database.load_plan(plan_path)
 
@@ -1512,7 +1514,47 @@ def _sever(**overrides: Any) -> dict[str, Any]:
         "expect_talk_pptx_path": "Conference/Talk.pptx",
     }
     mutation.update(overrides)
-    return {"schema_version": 1, "mutations": [mutation]}
+    return {"schema_version": 2, "mutations": [mutation]}
+
+
+def test_v1_sever_plan_refuses_even_with_current_digest(
+    tmp_path: Path, mutate_tracking_database
+) -> None:
+    database = tmp_path / "tracking-database.json"
+    plan = tmp_path / "plan.json"
+    _write_json(database, _bound_catalog_database())
+    _write_json(plan, _sever() | {"schema_version": 1})
+    original = database.read_bytes()
+
+    with pytest.raises(
+        mutate_tracking_database.TrackingDatabaseMutationError,
+        match="schema_version must be 2.*re-run the sweep",
+    ):
+        mutate_tracking_database.execute(
+            database,
+            plan,
+            apply=True,
+            expected_sha256=hashlib.sha256(original).hexdigest(),
+        )
+    assert database.read_bytes() == original
+
+
+def test_sever_refuses_unrelated_talk_with_matching_path(
+    mutate_tracking_database,
+) -> None:
+    database = _bound_catalog_database()
+    other = {**database["talks"][0], "filename": "other.md"}
+    database["talks"].append(other)
+    plan = _sever(
+        clear_sibling_pptx_paths=[
+            {"talk_filename": other["filename"], "expect_pptx_path": other["pptx_path"]}
+        ]
+    )
+
+    with pytest.raises(
+        mutate_tracking_database.TrackingDatabaseMutationError, match="duplicate group"
+    ):
+        mutate_tracking_database.build_candidate(database, plan["mutations"])
 
 
 def test_severing_clears_both_sides_of_the_binding(
@@ -1756,7 +1798,7 @@ def test_root_migration_then_metadata_cli_dry_run_and_hash_bound_apply(
     _write_json(
         plan_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mutations": [_repair({"date": "2018-08-31"}, {"date": "2018-08-30"})],
         },
     )
@@ -2367,7 +2409,7 @@ def test_the_documented_deck_registration_plan_applies(
     """
     plan = json.loads(
         """
-        {"schema_version": 1, "mutations": [{
+        {"schema_version": 2, "mutations": [{
           "kind": "record_markdown_deck",
           "filename": "talk.md",
           "expect": {"deck_source_path": {"$missing": true}},

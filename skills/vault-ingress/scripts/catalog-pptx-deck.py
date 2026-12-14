@@ -76,10 +76,13 @@ from typing import Any, Collection, Mapping, Sequence
 from artifact_locator import ArtifactLocatorError, classify_artifact_locator
 from pptx_catalog_assessment import (
     candidate_talks,
+    delivery_deck_claims,
     configured_speaker_name,
     material_assessment,
     resolve_input,
     resolve_pptx_source_dir,
+    foreign_deck_claims,
+    resolved_talk_filenames,
     stored_proof,
 )
 from pptx_catalog_selection import classify_catalog
@@ -101,6 +104,7 @@ from pptx_talk_identity import (
     binding_refusal,
 )
 from tracking_database import (
+    MUTATION_PLAN_SCHEMA_VERSION,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     TrackingDatabaseError,
     assess_tracking_database,
@@ -114,7 +118,6 @@ from tracking_database_io import (
 )
 
 REPORT_SCHEMA_VERSION = 1
-MUTATION_PLAN_SCHEMA_VERSION = 1
 DEFAULT_ARTIFACT_DIR = "pptx-extractions"
 # The owner writer's missing-value sentinel, restated here because the plan is JSON
 # handed to that writer rather than a Python call into it.
@@ -405,6 +408,7 @@ def _assess_deck(
     *,
     source_root: object,
     candidates: list[dict[str, Any]],
+    resolved_filenames: Mapping[str, str],
     speaker_name: object,
 ) -> dict[str, Any]:
     """Assess one deck. The caller still applies the cross-deck rules."""
@@ -432,6 +436,7 @@ def _assess_deck(
             candidates,
             source_identity=observed,
             speaker_name=speaker_name,
+            resolved_filenames=resolved_filenames,
         )
     except PptxTalkIdentityError as exc:
         return {
@@ -457,6 +462,7 @@ def _assess_deck(
             pptx_path=pptx_path,
             talk_filename=selected,
             observed_source_identity=observed,
+            resolve_evidence_talk=resolved_filenames.get,
         )
         if refusal is not None:
             return {
@@ -474,8 +480,8 @@ def _refresh_disposition(
     entry: dict[str, Any],
     stored: Mapping[str, Any],
     *,
-    talks: Mapping[str, Mapping[str, Any]],
-    catalog: Sequence[Any],
+    resolved: Mapping[str, str],
+    claims: Mapping[str, list[Any]],
 ) -> dict[str, Any]:
     """Turn a cataloged deck's fresh assessment into `refresh` or a hold.
 
@@ -502,14 +508,7 @@ def _refresh_disposition(
             "disposition": DISPOSITION_REVIEW,
             "reason_codes": [REASON_STORED_BINDING_UNPROVEN],
         }
-    pointer = talks.get(stored_talk, {}).get("pptx_path")
-    claimed_elsewhere = any(
-        isinstance(record, Mapping)
-        and record is not stored
-        and record.get("talk_filename") == stored_talk
-        for record in catalog
-    )
-    if (pointer and pointer != stored.get("pptx_path")) or claimed_elsewhere:
+    if foreign_deck_claims(claims, resolved[stored_talk], stored.get("pptx_path")):
         return {
             **entry,
             "disposition": DISPOSITION_REVIEW,
@@ -521,8 +520,7 @@ def _refresh_disposition(
 def _hold_displacing_bindings(
     decks: list[dict[str, Any]],
     *,
-    talks: Mapping[str, Mapping[str, Any]],
-    catalog: Sequence[Any],
+    claims: Mapping[str, list[Any]],
 ) -> None:
     """Turn a `bind` that would displace another deck into `review_required`.
 
@@ -530,25 +528,21 @@ def _hold_displacing_bindings(
     both be one talk's delivery deck, and a talk that already has a deck loses it to
     whatever this plan binds, which nobody decided here.
     """
-    claims = Counter(
+    batch = Counter(
         deck["selected_talk_filename"]
         for deck in decks
         if deck["disposition"] == DISPOSITION_BIND
     )
-    bound_in_catalog = {
-        record.get("talk_filename") for record in catalog if isinstance(record, Mapping)
-    }
     for deck in decks:
         if deck["disposition"] != DISPOSITION_BIND:
             continue
         talk_filename = deck["selected_talk_filename"]
-        talk = talks.get(talk_filename, {})
-        if claims[talk_filename] > 1:
+        if batch[talk_filename] > 1:
             deck.update(
                 disposition=DISPOSITION_REVIEW,
                 reason_codes=[REASON_CONTESTED_IN_BATCH],
             )
-        elif talk.get("pptx_path") or talk_filename in bound_in_catalog:
+        elif claims.get(talk_filename):
             deck.update(
                 disposition=DISPOSITION_REVIEW,
                 reason_codes=[REASON_TALK_ALREADY_BOUND],
@@ -587,6 +581,9 @@ def plan_decks(
 
     candidates = candidate_talks(database)
     talks = {talk["filename"]: talk for talk in candidates}
+    resolved = resolved_talk_filenames(talks)
+    claims = delivery_deck_claims(catalog, talks, resolved)
+
     decks: list[dict[str, Any]] = []
     for pptx_path in wanted:
         if pptx_path in cataloged and pptx_path not in needs_refresh:
@@ -611,14 +608,18 @@ def plan_decks(
                 by_path[pptx_path],
                 source_root=source_root,
                 candidates=candidates,
+                resolved_filenames=resolved,
                 speaker_name=configured_speaker_name(database),
             )
             if pptx_path in cataloged:
                 entry = _refresh_disposition(
-                    entry, cataloged[pptx_path], talks=talks, catalog=catalog
+                    entry,
+                    cataloged[pptx_path],
+                    resolved=resolved,
+                    claims=claims,
                 )
             decks.append(entry)
-    _hold_displacing_bindings(decks, talks=talks, catalog=catalog)
+    _hold_displacing_bindings(decks, claims=claims)
 
     mutations: list[dict[str, Any]] = []
     artifacts: dict[str, bytes] = {}

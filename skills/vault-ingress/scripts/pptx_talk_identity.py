@@ -31,7 +31,7 @@ from __future__ import annotations
 import posixpath
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping, Sequence, TypeGuard
+from typing import Any, Callable, Iterable, Mapping, Sequence, TypeGuard
 
 from source_identity_matching import (
     AMBIGUOUS_EVENT_ALIASES,
@@ -51,12 +51,14 @@ from source_identity_matching import (
 # new deck's slides, OCR and pattern observations became that talk's evidence
 # under a proof made about different bytes — the #176 failure surviving its own
 # fix. A v1 assessment cannot be upgraded in place: nothing recorded which bytes
-# it read, so it falls to `identity_assessment_schema_unsupported` and reads as
-# unproven, the same position `unassessed_legacy_binding` takes for the same
+# it read, so it lacks `source_identity`, falls to
+# `identity_assessment_incomplete` and reads as unproven, the same position `unassessed_legacy_binding` takes for the same
 # reason (a proof not witnessed cannot be manufactured).
 # v3 applies the venue sibling-edition veto. A v2 signal map can still
 # record venue agreement for a conflicting edition, so reassess the deck.
-PPTX_TALK_IDENTITY_SCHEMA_VERSION = 3
+# v4 resolves duplicate candidates to their target. Earlier proof can select
+# a duplicate even when the deck fingerprint still matches.
+PPTX_TALK_IDENTITY_SCHEMA_VERSION = 4
 
 # Signal verdicts. `unknown` is the honest default: a fact the deck does not
 # carry is not evidence for or against any candidate.
@@ -220,6 +222,7 @@ class CandidateAssessment:
     signals: Mapping[str, str]
     agreeing: tuple[str, ...]
     conflicting: tuple[str, ...]
+    evidence_talk_filename: str | None = None
 
     @property
     def selectable(self) -> bool:
@@ -284,12 +287,21 @@ class TalkIdentityAssessment:
         return self.verdict == VERDICT_REVIEW_REQUIRED
 
     def as_json(self) -> dict[str, Any]:
+        evidence_filename = next(
+            (
+                candidate.evidence_talk_filename or candidate.talk_filename
+                for candidate in self.candidates
+                if candidate.talk_filename == self.selected_talk_filename
+            ),
+            None,
+        )
         return {
             "schema_version": PPTX_TALK_IDENTITY_SCHEMA_VERSION,
             "pptx_path": self.pptx_path,
             "verdict": self.verdict,
             "artifact_role": self.artifact_role,
             "selected_talk_filename": self.selected_talk_filename,
+            "evidence_talk_filename": evidence_filename,
             "reason_codes": list(self.reason_codes),
             "source_identity": (
                 dict(self.source_identity) if self.source_identity is not None else None
@@ -645,12 +657,27 @@ def assess_candidate(
     )
 
 
+def _delivery_evidence_rank(
+    candidate: CandidateAssessment, delivery: str
+) -> tuple[bool, ...]:
+    # Follow verdict precedence and prefer the target when standings tie.
+    return (
+        candidate.selectable,
+        bool(candidate.agreeing),
+        candidate.signals[SIGNAL_FILENAME_SIMILARITY] == SIGNAL_AGREE
+        and not candidate.conflicting,
+        any(verdict != SIGNAL_UNKNOWN for verdict in candidate.signals.values()),
+        candidate.talk_filename == delivery,
+    )
+
+
 def assess_pptx_talk_identity(
     deck: Mapping[str, Any] | DeckIdentityFacts,
     candidates: Iterable[Mapping[str, Any]],
     *,
     source_identity: Mapping[str, Any] | None = None,
     speaker_name: object = None,
+    resolved_filenames: Mapping[str, str] | None = None,
 ) -> TalkIdentityAssessment:
     """Decide which talk a deck belongs to, or refuse to decide.
 
@@ -661,6 +688,7 @@ def assess_pptx_talk_identity(
 
     `speaker_name` is `config.speaker_name`: the name as it appears on slides, which
     identifies the speaker and never the talk.
+    `resolved_filenames` maps duplicate records to their validated delivery targets.
     """
     facts = deck if isinstance(deck, DeckIdentityFacts) else deck_identity_facts(deck)
     facts = replace(facts, speaker_name_pattern=_speaker_name_pattern(speaker_name))
@@ -669,15 +697,33 @@ def assess_pptx_talk_identity(
     # The candidate set is the vault's event vocabulary. A directory naming an
     # event no talk uses is a folder, not a contradicting venue.
     known_aliases = frozenset(known_event_aliases(talks))
-    assessments = tuple(assess_candidate(facts, talk, known_aliases) for talk in talks)
-
+    resolved = resolved_filenames or {}
     seen: set[str] = set()
-    for assessment in assessments:
-        if assessment.talk_filename in seen:
-            raise PptxTalkIdentityError(
-                f"candidate talk {assessment.talk_filename!r} appears twice"
-            )
-        seen.add(assessment.talk_filename)
+    by_delivery: dict[str, CandidateAssessment] = {}
+    for talk in talks:
+        assessment = assess_candidate(facts, talk, known_aliases)
+        filename = assessment.talk_filename
+        if filename in seen:
+            raise PptxTalkIdentityError(f"candidate talk {filename!r} appears twice")
+        seen.add(filename)
+        delivery = resolved.get(filename, filename)
+        current = by_delivery.get(delivery)
+        # Keep one record's complete signal table so proof never combines
+        # agreements from different records or drops that record's conflicts.
+        if current is None or _delivery_evidence_rank(
+            assessment, delivery
+        ) > _delivery_evidence_rank(current, delivery):
+            by_delivery[delivery] = assessment
+    assessments = tuple(
+        replace(
+            assessment,
+            talk_filename=delivery,
+            evidence_talk_filename=assessment.talk_filename,
+        )
+        if assessment.talk_filename != delivery
+        else assessment
+        for delivery, assessment in by_delivery.items()
+    )
 
     def result(
         verdict: str, selected: str | None, *reasons: str
@@ -742,6 +788,7 @@ def unassessed_legacy_binding(pptx_path: str) -> dict[str, Any]:
         "verdict": VERDICT_REVIEW_REQUIRED,
         "artifact_role": ROLE_DELIVERY,
         "selected_talk_filename": None,
+        "evidence_talk_filename": None,
         "reason_codes": [REASON_UNASSESSED_LEGACY_BINDING],
         # Null rather than absent, for the same reason the candidates list is
         # empty rather than absent: migration read no bytes, and saying so is a
@@ -815,6 +862,7 @@ def binding_refusal(
     pptx_path: str,
     talk_filename: str,
     observed_source_identity: Mapping[str, Any] | None,
+    resolve_evidence_talk: Callable[[str], str | None] | None = None,
 ) -> str | None:
     """Say why an assessment fails to authorize a binding, or None if it does.
 
@@ -850,10 +898,12 @@ def binding_refusal(
     comparison — that is the fail-open shape the observation gate was made
     required to avoid. Preflight treats an unobservable deck as its own finding
     rather than as an absent observation.
+
+    Alias evidence requires a resolver backed by the current talk records.
     """
     if not isinstance(assessment, Mapping):
         return "identity_assessment_missing"
-    missing = {
+    required = {
         "schema_version",
         "pptx_path",
         "verdict",
@@ -862,11 +912,16 @@ def binding_refusal(
         "reason_codes",
         "source_identity",
         "candidates",
-    } - set(assessment)
-    if missing:
+    }
+    if required - set(assessment):
         return "identity_assessment_incomplete"
     if assessment["schema_version"] != PPTX_TALK_IDENTITY_SCHEMA_VERSION:
         return "identity_assessment_schema_unsupported"
+    required.add("evidence_talk_filename")
+    if required - set(assessment):
+        return "identity_assessment_incomplete"
+    if set(assessment) - required:
+        return "identity_assessment_unknown_fields"
     if assessment["verdict"] != VERDICT_MATCHED:
         return "identity_verdict_not_matched"
     if assessment["pptx_path"] != pptx_path:
@@ -883,6 +938,14 @@ def binding_refusal(
     table_refusal = _candidate_table_refusal(assessment["candidates"], talk_filename)
     if table_refusal is not None:
         return table_refusal
+    evidence_filename = assessment["evidence_talk_filename"]
+    if not isinstance(evidence_filename, str) or not evidence_filename.strip():
+        return "identity_evidence_talk_invalid"
+    if evidence_filename != talk_filename and (
+        resolve_evidence_talk is None
+        or resolve_evidence_talk(evidence_filename) != talk_filename
+    ):
+        return "identity_evidence_relation_changed"
     # Last, deliberately. Everything above asks whether the assessment is a
     # coherent proof at all; this asks whether it is a proof about the bytes
     # that are there now. Running it earlier would mask a malformed assessment

@@ -248,7 +248,7 @@ def test_the_plan_is_exactly_the_envelope_the_writer_loads(
     plan = catalog_deck.execute(vault, extraction=extraction)["mutation_plan"]
 
     assert set(plan) == {"schema_version", "mutations"}
-    assert plan["schema_version"] == 1
+    assert plan["schema_version"] == 2
 
 
 def test_the_receipt_names_an_artifact_that_verifies_on_disk(
@@ -487,6 +487,36 @@ def _legacy_row(
     }
 
 
+@pytest.mark.parametrize("bound_by", ["catalog-row", "talk-record", "both"])
+def test_a_deck_claimed_by_a_duplicate_holds_a_new_binding(
+    tmp_path: Path, vault: Path, source_root: Path, bound_by: str
+) -> None:
+    relative = _deck(source_root, "Voxxed Days Ticino/2025/new.pptx")
+    target = {**TALK, "filename": "target.md"}
+    alias = {
+        "filename": "alias.md",
+        "source_relation": {"type": "duplicate", "target_filename": "target.md"},
+    }
+    if bound_by != "catalog-row":
+        alias["pptx_path"] = "old.pptx"
+    catalog = (
+        []
+        if bound_by == "talk-record"
+        else [_legacy_row("old.pptx", talk=alias, visual_extracted=False)]
+    )
+    _write_database(vault, source_root, talks=[target, alias], catalog=catalog)
+    extraction = _write_extraction(tmp_path, _result(source_root, relative))
+
+    report = catalog_deck.execute(vault, extraction=extraction)
+
+    entry = _deck_entry(report, relative)
+    assert entry["selected_talk_filename"] == "target.md"
+    assert entry["disposition"] == "review_required"
+    assert entry["reason_codes"] == ["talk_already_bound_to_another_deck"]
+    assert report["mutation_plan"]["mutations"] == []
+    assert report["artifacts_written"] == []
+
+
 def _needs_extraction_fixture(
     tmp_path: Path, vault: Path, source_root: Path, evidence: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -646,16 +676,33 @@ def test_a_refresh_the_fresh_assessment_contradicts_is_held(
 
 
 @pytest.mark.parametrize("claimed_by", ["talk-record", "catalog-row"])
+@pytest.mark.parametrize("duplicate_claim", [False, True])
 def test_a_refresh_wont_move_a_talk_another_deck_holds(
-    tmp_path: Path, vault: Path, source_root: Path, claimed_by: str
+    tmp_path: Path,
+    vault: Path,
+    source_root: Path,
+    claimed_by: str,
+    duplicate_claim: bool,
 ) -> None:
     relative = _deck(source_root)
     talks = [{**TALK, "pptx_path": relative}, OTHER_TALK]
     catalog = [_legacy_row(relative, visual_extracted=True)]
+    claimant = talks[0]
+    if duplicate_claim:
+        claimant = {
+            "filename": "alias.md",
+            "source_relation": {
+                "type": "duplicate",
+                "target_filename": TALK["filename"],
+            },
+        }
+        talks.append(claimant)
     if claimed_by == "talk-record":
-        talks[0] = {**TALK, "pptx_path": "Elsewhere/older.pptx"}
+        claimant["pptx_path"] = "Elsewhere/older.pptx"
     else:
-        catalog.append(_legacy_row("Elsewhere/older.pptx", visual_extracted=False))
+        catalog.append(
+            _legacy_row("Elsewhere/older.pptx", talk=claimant, visual_extracted=False)
+        )
     _write_database(vault, source_root, talks=talks, catalog=catalog)
     extraction = _write_extraction(tmp_path, _result(source_root, relative))
 

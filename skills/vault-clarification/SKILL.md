@@ -56,7 +56,7 @@ for that first owner-reader invocation. For missing, changed, or unusable
 configuration, stop and invoke `Skill(skill: "vault-ingress")` at Step 1; never
 fall back to `python3` on `PATH` for another toolkit script.
 
-For every tracking-database change, compose a schema-v1 typed plan and run
+For every tracking-database change, compose a schema-v2 typed plan and run
 `mutate-tracking-database.py` in its default dry-run mode. Review `changes`, then
 run the same plan with `--apply --expected-sha256 <input_sha256>` and re-read the
 database. Every mutation carries an exact value/record expectation; use

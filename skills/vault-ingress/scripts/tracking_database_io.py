@@ -62,6 +62,11 @@ DATABASE_LOCK_LABEL = "tracking-database"
 # consumer that surfaces a read failure routes through this map, so the wording
 # and the redaction hold in one place.
 DATABASE_READ_DIAGNOSTICS = {
+    "pptx_duplicate_target_invalid": (
+        "pptx_duplicate_target_invalid",
+        "repair duplicate talk source_relation links with missing, unknown, "
+        "or cyclic target_filename values before assessing PPTX identity",
+    ),
     "encoding_invalid": (
         "database_encoding_invalid",
         "tracking database is not valid UTF-8",
