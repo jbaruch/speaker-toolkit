@@ -191,6 +191,156 @@ class TestVenueVocabulary:
         assert result.selected_talk_filename == UNRELATED_TALK["filename"]
 
 
+class TestVenueEditions:
+    @pytest.mark.parametrize(
+        ("path", "matching_city", "conflicting_city"),
+        [
+            (
+                "AgentCon/St Louis 2026/agentcon-st-louis-2026-skill-issue.pptx",
+                "St. Louis",
+                "Miami",
+            ),
+            (
+                "AgentCon/Miami 2026/agentcon-miami-2026-skill-issue.pptx",
+                "Miami",
+                "St. Louis",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("matching_year", [2026, 2025])
+    def test_agentcon_edition_vetoes_the_other_delivery(
+        self, path: str, matching_city: str, conflicting_city: str, matching_year: int
+    ) -> None:
+        talks = [
+            {
+                "filename": f"{year}-01-01-agentcon-{city}-skill-issue.md",
+                "title": "Skill Issue",
+                "conference": f"AgentCon {year}, {city}",
+            }
+            for city, year in ((matching_city, matching_year), (conflicting_city, 2026))
+        ]
+        result = _assess(
+            _deck(pptx_path=path, rendered_title="PowerPoint Presentation"), talks
+        )
+
+        matching, conflicting = result.candidates
+        assert matching.signals["venue"] == "agree"
+        assert conflicting.signals["venue"] == "conflict"
+        assert conflicting.signals["delivery_year"] == "agree"
+        assert not conflicting.selectable
+        if matching_year == 2026:
+            assert result.selected_talk_filename == talks[0]["filename"]
+        else:
+            assert result.verdict == pptx_talk_identity.VERDICT_REVIEW_REQUIRED
+            assert result.selected_talk_filename is None
+
+    def test_build_output_folder_does_not_veto_agentcon_miami(self) -> None:
+        miami = {
+            "filename": "2026-01-01-agentcon-miami-skill-issue.md",
+            "title": "Skill Issue",
+            "conference": "AgentCon Miami 2026",
+        }
+        microsoft_build = {
+            "filename": "2025-01-01-microsoft-build-another-talk.md",
+            "title": "Another Talk",
+            "conference": "Microsoft Build 2025",
+        }
+        result = _assess(
+            _deck(
+                pptx_path="AgentCon/2026/build/deck.pptx", rendered_title="Skill Issue"
+            ),
+            [miami, microsoft_build],
+        )
+
+        assert result.candidates[0].signals["venue"] == "agree"
+        assert result.candidates[1].signals["delivery_year"] == "conflict"
+        assert result.selected_talk_filename == miami["filename"]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "AgentCon/build/deck.pptx",
+            "Copies 2025/AgentCon/2026/build/deck.pptx",
+        ],
+    )
+    def test_build_directory_cannot_make_the_wrong_talk_win(self, path: str) -> None:
+        result = _assess(
+            _deck(pptx_path=path, rendered_title="Skill Issue"),
+            [
+                {
+                    "filename": "2026-01-01-agentcon-miami-skill-issue.md",
+                    "title": "Skill Issue",
+                    "conference": "AgentCon Miami 2026",
+                },
+                {
+                    "filename": "2025-01-01-build-another-talk.md",
+                    "title": "Another Talk",
+                    "conference": "Build 2025",
+                },
+            ],
+        )
+
+        # Miami keeps its venue agreement. Build also remains selectable on
+        # venue alone, so the existing uniqueness check sends both to review.
+        assert result.candidates[0].selectable
+        assert result.verdict == pptx_talk_identity.VERDICT_REVIEW_REQUIRED
+        assert result.reason_codes == (pptx_talk_identity.REASON_AMBIGUOUS_CANDIDATES,)
+        assert result.selected_talk_filename is None
+
+    def test_jcon_can_omit_the_edition(self) -> None:
+        result = _assess(
+            _deck(pptx_path="JCON/Europe/2024/deck.pptx"),
+            [{"filename": "2024-01-01-jcon.md", "conference": "JCON"}, UNRELATED_TALK],
+        )
+        # KubeCon Europe makes Europe a recognized component in the vocabulary.
+        assert result.selected_talk_filename == "2024-01-01-jcon.md"
+
+    @pytest.mark.parametrize("subfolder", ["", "build/"])
+    def test_ai_devcon_naming_variant_can_use_tokens_from_both_folders(
+        self, subfolder: str
+    ) -> None:
+        result = _assess(
+            _deck(
+                pptx_path=f"AI Native DevCon/2026 NYC/{subfolder}aidevcon26-factory-of-factories.pptx"
+            ),
+            [
+                {
+                    "filename": "2026-01-01-aidevcon-nyc.md",
+                    "conference": "AI DevCon NYC 2026",
+                },
+                {
+                    "filename": "2025-01-01-aidevcon-nyc.md",
+                    "conference": "AI Native DevCon NYC 2025",
+                },
+                {
+                    "filename": "2025-01-01-build.md",
+                    "conference": "Build 2025",
+                },
+            ],
+        )
+        # The older alias links the two venue folders. Together the folders
+        # supply every token in the 2026 talk's naming variant.
+        assert result.selected_talk_filename == "2026-01-01-aidevcon-nyc.md"
+
+    def test_voxxed_ticino_does_not_bind_to_other_devoxx_editions(self) -> None:
+        poland = {
+            **DEVOXX_TALK,
+            "filename": "2025-06-05-devoxx-poland-devops-developers.md",
+            "conference": "Devoxx Poland",
+            "date": "2025-06-05",
+        }
+        result = _assess(
+            _deck(pptx_path="Devoxx/Voxxed Ticino/DevOps for Developers.pptx"),
+            [VOXXED_TALK, poland, DEVOXX_TALK],
+        )
+        # The Ticino catalog name lacks the Devoxx brand. Owner attestation
+        # (issue #606) resolves the binding.
+        assert result.selected_talk_filename not in {
+            poland["filename"],
+            DEVOXX_TALK["filename"],
+        }
+
+
 class TestConflictAndAmbiguity:
     def test_wrong_year_under_right_venue_conflicts(self) -> None:
         result = _assess(

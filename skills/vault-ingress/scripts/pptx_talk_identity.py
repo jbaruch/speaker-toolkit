@@ -501,11 +501,27 @@ def _venue_signal(
     deck_aliases = _deck_venue_aliases(facts, known_aliases)
     if not deck_aliases:
         return SIGNAL_UNKNOWN
-    if any(event_aliases_compatible(talk_alias, alias) for alias in deck_aliases):
+    compatible = [
+        alias for alias in deck_aliases if event_aliases_compatible(talk_alias, alias)
+    ]
+    if not compatible:
+        return SIGNAL_CONFLICT
+    if len(compatible) == len(deck_aliases):
         return SIGNAL_AGREE
-    # The deck sits under a named event that is not this talk's event. That is
-    # the discriminator between two deliveries of one reused talk.
-    return SIGNAL_CONFLICT
+
+    # Even an incompatible folder can supply tokens for a naming variant.
+    path_tokens = {token for alias in deck_aliases for token in alias}
+    if path_tokens.issuperset(talk_alias):
+        return SIGNAL_AGREE
+
+    # A sibling delivery links a contradictory folder to a compatible folder.
+    incompatible = set(deck_aliases).difference(compatible)
+    for known in known_aliases:
+        if any(event_aliases_compatible(known, alias) for alias in compatible) and any(
+            event_aliases_compatible(known, alias) for alias in incompatible
+        ):
+            return SIGNAL_CONFLICT
+    return SIGNAL_AGREE
 
 
 def _delivery_year_signal(

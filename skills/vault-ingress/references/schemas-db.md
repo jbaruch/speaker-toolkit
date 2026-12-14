@@ -134,6 +134,12 @@ v2, and v3.
   selecting signals reach `agreeing` — the example's agreeing `delivery_year`
   and `filename_similarity` report without electing, which is why they appear in
   `signals` and not in `agreeing`.
+- The `venue` signal is `unknown` without a talk conference alias or recognized
+  deck directory aliases. With both present, it agrees when all recognized
+  aliases are compatible and conflicts when none are. A mixed path conflicts
+  only if its recognized folders omit a talk alias token and a single catalog
+  conference alias is compatible with both a compatible and an incompatible
+  folder, indicating a sibling edition.
 - v2 of the assessment adds `source_identity`: the deck generation the verdict
   was reached against, in the same `{algorithm, digest, size_bytes}` shape as
   `visual_evidence.source_fingerprint`. v1 pinned an assessment to `pptx_path`
