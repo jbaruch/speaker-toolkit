@@ -32,7 +32,7 @@ dependencies = [
     "numpy==2.2.6",
     # Pin + weekly Renovate pep621 manager in renovate.json.
     "filelock==4.1.0",
-    "pydantic==2.14.3",
+    "pydantic==2.14.4",
     "PyYAML==6.0.3",
     # Pinned deliberately, not by habit: 1.0 removed the `get_transcript`
     # classmethod, and that uncontrolled API change is what put four Python
