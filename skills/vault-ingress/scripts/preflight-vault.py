@@ -27,6 +27,7 @@ import math
 import os
 from pathlib import Path
 import re
+from shlex import quote
 import sys
 from typing import Any, Mapping
 
@@ -97,7 +98,18 @@ from source_identity_matching import (
     titles_agree,
     upload_predates_catalog,
 )
-from pptx_catalog_assessment import resolve_talk_filename, talks_by_filename
+from pptx_catalog_assessment import (
+    deck_is_missing,
+    active_attestations,
+    attestation_conflicts,
+    deck_claim_conflicts,
+    deck_locator_key,
+    latest_attestations,
+    recorded_deck_pointers,
+    resolve_pptx_source_dir,
+    resolve_talk_filename,
+    talks_by_filename,
+)
 from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
 from pptx_talk_identity import (
     REASON_INVALIDATED_BY_VOCABULARY_CHANGE,
@@ -410,7 +422,7 @@ class VaultPreflight:
                 },
             )
 
-    def _check_pptx_talk_identity(self) -> None:
+    def _check_pptx_talk_identity(self, *, ledger_validated: bool = True) -> None:
         """Report catalog rows whose talk binding is not proven (#176).
 
         This is the catalog-wide sweep. The writer refuses a NEW unproven
@@ -433,17 +445,92 @@ class VaultPreflight:
         it is evidence filed against the wrong talk.
         """
         records = self.database.get("pptx_catalog")
-        if not isinstance(records, list):
-            return
-        resolve_evidence_talk = partial(
-            resolve_talk_filename, talks_by_filename(self.database)
+        source = resolve_pptx_source_dir(self.database, vault_root=self.vault_root)
+        decisions = (
+            latest_attestations(self.database, source) if ledger_validated else {}
         )
-        for index, record in enumerate(records):
+        observations: dict[str, dict[str, object] | None] = {}
+        ledger = self.database.get("pptx_attestations", []) if ledger_validated else []
+        active_decision_ids = (
+            {id(decision) for decision in active_attestations(self.database)}
+            if ledger_validated
+            else set()
+        )
+        talks = talks_by_filename(self.database)
+        resolve_evidence_talk = partial(resolve_talk_filename, talks, resolved={})
+        owner_conflicts = (
+            attestation_conflicts(self.database, resolve_evidence_talk, source)
+            if ledger_validated
+            else {}
+        )
+        for filename, conflict in owner_conflicts.items():
+            self.add(
+                "blocking",
+                conflict["reason_code"],
+                conflict["message"],
+                filename=filename,
+                field="pptx_attestations",
+                actual=conflict["pptx_paths"],
+            )
+        corrections, conflicting_bindings, reviews = deck_claim_conflicts(
+            self.database, decisions, source
+        )
+        for review in reviews:
+            for name in review["talk_filenames"]:
+                self.add(
+                    "blocking",
+                    review["reason_code"],
+                    review["message"],
+                    filename=name,
+                    field="pptx_path",
+                    actual=review["pptx_path"],
+                )
+        for conflict in corrections:
+            for name, pointer in conflict["expect_pointers"].items():
+                self.add(
+                    "blocking",
+                    "pptx_pointer_conflict",
+                    f"{name!r} points to {pointer!r}, which conflicts with another PPTX claim. "
+                    "Run sweep-pptx-talk-identity.py --emit-mutations and review the sever plan.",
+                    filename=name,
+                    field="pptx_path",
+                    actual=conflict["pptx_path"],
+                )
+        for index, decision in enumerate(ledger):
+            path = decision["pptx_path"]
+            if id(decision) not in active_decision_ids:
+                continue
+            observations[path] = observed_source_fingerprint(path, source)
+            if observations[path] != decision["source_identity"]:
+                pointers = recorded_deck_pointers(
+                    path,
+                    talks,
+                    source=source,
+                ).values()
+                self.add(
+                    "blocking",
+                    "pptx_attestation_lapsed",
+                    f"Deck is missing. Use attest-pptx-deck.py --retire --deck {quote(path)} "
+                    "to retire the owner decision."
+                    if deck_is_missing(path, source, pointers)
+                    else "Deck changed or is unreadable. Review the owner decision again.",
+                    field=f"pptx_attestations[{index}].source_identity",
+                    actual=path,
+                )
+        for index, record in enumerate(records if isinstance(records, list) else []):
             if not isinstance(record, dict):
                 continue
             talk_filename = record.get("talk_filename")
             if talk_filename is None:
                 continue
+            if index in conflicting_bindings:
+                self.add(
+                    "blocking",
+                    "pptx_delivery_claim_conflict",
+                    "This deck is claimed by multiple deliveries. Review the sweep sever plan.",
+                    field=f"pptx_catalog[{index}].pptx_path",
+                    actual=record.get("pptx_path"),
+                )
             if self.evidence_filenames is not None and (
                 not isinstance(talk_filename, str)
                 or talk_filename not in self.evidence_filenames
@@ -476,8 +563,10 @@ class VaultPreflight:
                 # fingerprint is what a changed deck would have to update, so
                 # trusting it would compare the record against itself. The deck
                 # on disk is the only authority for which bytes exist now.
-                observed = observed_source_fingerprint(
-                    pptx_path, self.config.get("pptx_source_dir")
+                observed = (
+                    observations[pptx_path]
+                    if pptx_path in observations
+                    else observed_source_fingerprint(pptx_path, source)
                 )
                 if observed is None:
                     # Distinct from passing `None` down. `binding_refusal`
@@ -503,6 +592,8 @@ class VaultPreflight:
                     pptx_path=pptx_path,
                     talk_filename=talk_filename,
                     observed_source_identity=observed,
+                    attestation=decisions.get(deck_locator_key(pptx_path, source)),
+                    pptx_source_dir=source,
                     resolve_evidence_talk=resolve_evidence_talk,
                 )
             if refusal is None:
@@ -609,6 +700,7 @@ class VaultPreflight:
             )
             return self.report(0)
 
+        ledger_validated = False
         try:
             assessment = assess_tracking_database(self.database)
         except TrackingDatabaseError as exc:
@@ -658,6 +750,7 @@ class VaultPreflight:
                     actual=actual,
                 )
                 return self.report(0)
+            ledger_validated = True
 
         config = self.database.get("config", {})
         try:
@@ -724,7 +817,7 @@ class VaultPreflight:
                 )
         if self.evidence_filenames is None or self.evidence_filenames:
             self._check_pptx_visual_evidence()
-            self._check_pptx_talk_identity()
+            self._check_pptx_talk_identity(ledger_validated=ledger_validated)
 
         for index in range(len(self.talks)):
             self._validate_sources(index)

@@ -632,6 +632,22 @@ def _resolve_preclaim_artifact(
     return path, admitted_root, preclaim_kind
 
 
+def resolve_pptx_pointer(
+    vault_root: str | Path,
+    pointer: object,
+    *,
+    source_roots: Mapping[str, object] | None = None,
+) -> tuple[Path, Path, str]:
+    """Resolve the locator used for a talk's native-deck evidence."""
+    return _resolve_preclaim_artifact(
+        vault_root,
+        {"pptx_path": pointer},
+        "pptx_path",
+        suffix=".pptx",
+        source_roots=source_roots,
+    )
+
+
 def _pptx_locator_count(
     path: Path,
     *,
@@ -1890,11 +1906,9 @@ def build_evidence_context(
     static_slides_absence_complete = False
     if _nonempty(talk.get("pptx_path")):
         try:
-            pptx_path, pptx_root, pptx_root_kind = _resolve_preclaim_artifact(
+            pptx_path, pptx_root, pptx_root_kind = resolve_pptx_pointer(
                 vault_root,
-                talk,
-                "pptx_path",
-                suffix=".pptx",
+                talk["pptx_path"],
                 source_roots=source_roots,
             )
             pptx_probe = probe_pptx_artifact(

@@ -2682,7 +2682,14 @@ def test_shared_73_slide_damaged_tiff_deck_reports_both_owners_without_promotion
         for item in report["findings"]
         if item["code"] == "slide_pptx_artifact_degraded"
     ]
-    assert cli_run.returncode == 0
+    assert cli_run.returncode == 1
+    pointer_conflicts = [
+        item for item in report["findings"] if item["code"] == "pptx_pointer_conflict"
+    ]
+    assert [item["filename"] for item in pointer_conflicts] == [
+        talk["filename"] for talk in talks
+    ]
+    assert all(item["severity"] == "blocking" for item in pointer_conflicts)
     assert "Traceback" not in cli_run.stderr
     assert [item["filename"] for item in findings] == [
         "2018-01-01-shared-deck-a.md",

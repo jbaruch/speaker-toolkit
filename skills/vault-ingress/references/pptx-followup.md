@@ -36,10 +36,10 @@ output contract in [bootstrap-and-preflight.md](bootstrap-and-preflight.md)).
 It selects every deck not yet in `pptx_catalog` plus exactly the cataloged rows
 `classify-pptx-evidence.py` reports `needs_extraction`, through the same
 classifier, and leaves `current` rows unselected. A refreshed row's
-`record_pptx` expects the exact stored row, carries the new receipt, and keeps
+`record_pptx` expects the exact stored row, carries the new receipt, and, unless the owner has ruled otherwise, keeps
 the row's binding with an assessment re-derived from the bytes that receipt
-names. A refresh it cannot support comes back `review_required`, and binding
-decisions about cataloged rows stay with `sweep-pptx-talk-identity.py`. Apply
+names. A refresh it cannot support comes back `review_required`, and current
+cataloged rows are handled by `sweep-pptx-talk-identity.py`. Apply
 its `mutation_plan` through `mutate-tracking-database.py`'s dry-run and apply;
 a precondition refusal means a row changed after planning, so rerun the command
 against the current database. Never hand-build a `record_pptx` record or its
@@ -71,3 +71,55 @@ Some talks have multiple .pptx files
 
 After 3+ extractions, populate `slide-design-spec.md`; after 5+, analyze cross-talk
 patterns (colors, fonts, footers).
+
+## Owner review
+
+1. For a `review_required` deck, show the path, material candidates from
+   `assessment.candidates`, and their agreements and conflicts. Use
+   AskUserQuestion with the candidate deliveries and “none of these”.
+   If none fit, ask whether another filename applies or this is a
+   non-delivery. Confirm its role and the evidence for the decision.
+   Leave an undecided deck in review.
+2. Create a private temporary plan file.
+   Keep the same shell for generation, dry-run, and apply.
+   Substitute each vault-derived value (vault root, deck path, filename, and
+   evidence) as a shell-quoted argument using `shlex.quote` form.
+
+   ```bash
+   decision_plan="$(mktemp "${TMPDIR:-/tmp}/pptx-decision.XXXXXXXX")" &&
+     "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/attest-pptx-deck.py" \
+       {vault_root} --deck {pptx_path} --talk {filename} --evidence {why} > "$decision_plan"
+   ```
+
+   The planner takes the vault root or tracking database, `--deck`, `--evidence`,
+   and one of `--talk`, `--no-talk --role`, or `--retire`. Include `--replace`
+   exactly when displacing another deck's claim. Exit 0 emits a schema-v2
+   mutation plan JSON object with one `record_pptx_attestation` mutation on
+   stdout, or usage when invoked with `--help`. Exit 1 prints the refusal reason
+   to stderr for invalid decisions, invalid or unreadable tracking data, unreadable
+   deck bytes, or retirement that fails the source checks. Exit 2 prints usage and
+   the argument error to stderr. The planner reads the tracking database and checks the deck source,
+   reading deck bytes for decisions and present competing retirements. It
+   writes no files.
+
+   For a non-delivery substitute `--no-talk --role backup` for the talk
+   option, using the confirmed role (`backup`, `master`, or `static_export`).
+   If a different deck already claims the delivery, show its row and ask
+   for explicit replacement before adding `--replace`.
+   If duplicate links create a `pptx_attestation_conflict`, show the named
+   decks and confirm which decision to keep. Use `--replace` with that deck
+   and the resolved delivery to supersede all competing decisions in one plan.
+   Use `--retire` to withdraw an individual competing decision, including
+   when its deck is still present and its bytes match the decision.
+   Retirement also removes the catalog bindings and all pointers to that deck.
+3. Dry-run and apply `"$decision_plan"` through `mutate-tracking-database.py`
+   using the dry-run hashes. Run `rm -- "$decision_plan"` when finished or
+   abandoning the plan. Regenerate on changed expectations. Rerun
+   catalog for new decks or refreshes. For current rows rerun
+   `sweep-pptx-talk-identity.py --emit-mutations` and review the applicable
+   move, proof or sever plan before dry-run and apply. If preflight reports
+   changed bytes, review the live deck again. If the deck is missing, use
+   `--retire` in place of the talk or no-talk option, with the old
+   `--deck` path and `--evidence` explaining the retirement. Dry-run and
+   apply the retirement through the same writer while the PPTX source root
+   is available and readable.

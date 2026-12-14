@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Mapping, NoReturn
+from typing import Any, Callable, Mapping, NoReturn
 
 from tracking_database import (
     MUTATION_PLAN_SCHEMA_VERSION,
@@ -33,6 +33,8 @@ from tracking_database import (
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     PPTX_CATALOG_V3_REQUIRED_FIELDS,
     validate_pptx_visual_fields,
+    validate_pptx_attestation,
+    replaced_attestation_indices,
     RESOURCE_RECORD_SCHEMA_VERSION,
     RESOURCE_REQUIRED_FIELDS as OWNER_RESOURCE_REQUIRED_FIELDS,
     THUMBNAIL_RECORD_SCHEMA_VERSION,
@@ -66,11 +68,28 @@ from pptx_discovery_contract import (
     PptxDiscoveryContractError,
     validate_pptx_directory_exclusions,
 )
+from pptx_catalog_selection import observed_source_fingerprint
 from pptx_catalog_assessment import (
     pptx_identity_inputs_fingerprint,
+    RETIREMENT_SOURCE_REQUIRED,
+    relative_deck_path,
+    refers_to,
+    active_attestations,
+    attestation_conflicts,
+    deck_claim_conflicts,
+    linked_source,
+    readable_deck_pointer,
+    latest_attestations,
+    attested_claims_sever_mutation,
+    can_retire_deck,
+    deck_locator_key,
+    resolve_pptx_source_dir,
+    attestation_expectations,
+    plan_binding_sever,
     resolve_talk_filename,
     resolved_talk_filenames,
     talks_by_filename,
+    unbound_pptx_record,
 )
 from pptx_talk_identity import (
     binding_refusal,
@@ -403,12 +422,19 @@ def _find_unique_record(
     identity: str,
     *,
     label: str,
+    matches_identity: Callable[[object, str], bool] | None = None,
 ) -> tuple[int | None, dict[str, Any] | None]:
     matches = [
         (index, record)
         for index, record in enumerate(records)
         if record.get(identity_field) == identity
     ]
+    if not matches and matches_identity is not None:
+        matches = [
+            (index, record)
+            for index, record in enumerate(records)
+            if matches_identity(record.get(identity_field), identity)
+        ]
     if len(matches) > 1:
         raise TrackingDatabaseMutationError(
             f"{label} repeats {identity_field} {identity!r}; repair duplicates first"
@@ -745,7 +771,7 @@ def _apply_set_config(
     _require_keys(
         mutation,
         required={"kind", "path", "expect"},
-        optional={"value", "delete"},
+        optional={"value", "delete", "expect_pointers"},
         label=f"mutations[{index}]",
     )
     has_value = "value" in mutation
@@ -768,6 +794,10 @@ def _apply_set_config(
     ):
         raise TrackingDatabaseMutationError(
             f"mutations[{index}].path must be nonempty config keys outside schema_version"
+        )
+    if "expect_pointers" in mutation and path != ["pptx_source_dir"]:
+        raise TrackingDatabaseMutationError(
+            f"mutations[{index}].expect_pointers is only valid for the pptx_source_dir path"
         )
     if path[0] == CLARIFICATION_COUNTED_RUNS_FIELD:
         # Counted runs are authority: only run-obligations.py count-session,
@@ -1699,6 +1729,7 @@ def _apply_sever_pptx_talk_binding(
     changes: list[dict[str, Any]],
     *,
     index: int,
+    source: object,
 ) -> None:
     """Break a talk binding nothing proved, on BOTH sides, in one step.
 
@@ -1766,14 +1797,7 @@ def _apply_sever_pptx_talk_binding(
     )
 
     before_record = copy.deepcopy(current)
-    replacement = copy.deepcopy(current)
-    replacement["talk_filename"] = None
-    replacement["matched"] = False
-    # Only a v3 row carries the field at all. An unbound row's assessment is
-    # null by the shape's own rule, so setting it on a v1/v2 row would add a
-    # field that generation does not have.
-    if "identity_assessment" in replacement:
-        replacement["identity_assessment"] = None
+    replacement = unbound_pptx_record(current)
     records[record_index] = replacement
     _record_change(
         changes,
@@ -1788,7 +1812,7 @@ def _apply_sever_pptx_talk_binding(
     # catalog row wrongly claims it — severing that wrong row must not destroy
     # the right binding. The precondition above still pins whatever was there;
     # this decides whether it belongs to the deck being severed.
-    _clear_talk_pptx_path(talk, pptx_path, talk_filename, changes)
+    _clear_talk_pptx_path(talk, pptx_path, talk_filename, changes, source=source)
     # Duplicate-group records pointing at this deck are claims too; each one is
     # cleared against its own exact expectation.
     siblings = mutation.get("clear_sibling_pptx_paths", [])
@@ -1825,7 +1849,7 @@ def _apply_sever_pptx_talk_binding(
             expected=item["expect_pptx_path"],
             label=f"talks[{sibling_name!r}].pptx_path",
         )
-        _clear_talk_pptx_path(sibling, pptx_path, sibling_name, changes)
+        _clear_talk_pptx_path(sibling, pptx_path, sibling_name, changes, source=source)
 
 
 def _clear_talk_pptx_path(
@@ -1833,17 +1857,137 @@ def _clear_talk_pptx_path(
     pptx_path: str,
     talk_filename: str,
     changes: list[dict[str, Any]],
+    *,
+    source: object,
 ) -> None:
-    if talk.get("pptx_path") != pptx_path:
+    pointer = talk.get("pptx_path")
+    if not refers_to(pointer, pptx_path, source):
         return
-    talk.pop("pptx_path")
+    _remove_talk_pptx_path(talk, talk_filename, changes)
+
+
+def _remove_talk_pptx_path(
+    talk: dict[str, Any],
+    talk_filename: str,
+    changes: list[dict[str, Any]],
+) -> None:
+    pointer = talk.pop("pptx_path")
     _record_change(
         changes,
         kind="clear_talk_pptx_path",
         identity=talk_filename,
-        before=pptx_path,
+        before=pointer,
         after=MISSING_MARKER,
     )
+
+
+def _apply_sever_attested_pptx_claims(
+    database: dict[str, Any],
+    mutation: dict[str, Any],
+    changes: list[dict[str, Any]],
+    *,
+    index: int,
+    root: Path,
+) -> None:
+    label = f"mutations[{index}]"
+    _require_keys(
+        mutation,
+        required={"kind", "pptx_path", "source_identity", "expect", "expect_pointers"},
+        label=label,
+    )
+    path = _nonempty(mutation["pptx_path"], f"{label}.pptx_path")
+    source = resolve_pptx_source_dir(database, vault_root=root)
+    decisions = latest_attestations(database, source)
+    decision = decisions.get(deck_locator_key(path, source))
+    if decision is None:
+        raise TrackingDatabaseMutationError("sever requires an active owner decision")
+    records = _collection(database, "pptx_catalog")
+    record_index, record = _find_unique_record(
+        records,
+        "pptx_path",
+        path,
+        label="pptx_catalog",
+        matches_identity=partial(refers_to, source_root=source),
+    )
+    talks = talks_by_filename(database)
+    resolved = resolved_talk_filenames(talks)
+    conflict = next(
+        (
+            finding
+            for finding in attestation_conflicts(
+                database, resolved.get, source
+            ).values()
+            if decision["pptx_path"] in finding["pptx_paths"]
+        ),
+        None,
+    )
+    if conflict is not None:
+        raise TrackingDatabaseMutationError(conflict["message"])
+    expected = attested_claims_sever_mutation(
+        decision,
+        record,
+        talks,
+        resolved,
+        source=source,
+    )
+    if expected is None:
+        raise TrackingDatabaseMutationError("no PPTX claims remain to sever")
+    for key in ("source_identity", "expect", "expect_pointers"):
+        if not json_values_equal(mutation[key], expected[key]):
+            raise TrackingDatabaseMutationError(f"{label}.{key} expectation failed")
+    _verify_attestation_source(database, decision, root)
+    if decision["talk_filename"] is None:
+        _unbind_pptx_record(records, record_index, record, path, changes)
+    _clear_expected_pointers(database, expected, changes)
+
+
+def _unbind_pptx_record(
+    records: list[dict[str, Any]],
+    record_index: int | None,
+    record: dict[str, Any] | None,
+    path: str,
+    changes: list[dict[str, Any]],
+) -> None:
+    if record_index is not None and record and record.get("talk_filename"):
+        replacement = unbound_pptx_record(record)
+        records[record_index] = replacement
+        _record_change(
+            changes,
+            kind="sever_pptx_talk_binding",
+            identity=path,
+            before=record,
+            after=replacement,
+        )
+
+
+def _clear_expected_pointers(
+    database: dict[str, Any],
+    expected: dict[str, Any],
+    changes: list[dict[str, Any]],
+) -> None:
+    # The caller has checked the complete set of exact pointer expectations.
+    for name in expected["expect_pointers"]:
+        _remove_talk_pptx_path(_talk_by_filename(database, name), name, changes)
+
+
+def _apply_clear_conflicting_pointers(
+    database: dict[str, Any],
+    mutation: dict[str, Any],
+    changes: list[dict[str, Any]],
+    root: Path,
+) -> None:
+    source = resolve_pptx_source_dir(database, vault_root=root)
+    decisions = latest_attestations(database, source)
+    corrections, _, _ = deck_claim_conflicts(database, decisions, source)
+    for expected in corrections:
+        if json_values_equal(expected, mutation):
+            path = expected["pptx_path"]
+            decision = decisions.get(deck_locator_key(path, source))
+            if decision is not None:
+                _verify_attestation_source(database, decision, root)
+            _clear_expected_pointers(database, expected, changes)
+            return
+    raise TrackingDatabaseMutationError("conflicting PPTX pointers expectation failed")
 
 
 def _record_source_fingerprint(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -1869,7 +2013,9 @@ def _require_bound_identity_assessment(
     database: Mapping[str, Any],
     pptx_path: str,
     talk_filename: str | None,
+    attestation: Mapping[str, Any] | None,
     observed_source_identity: Mapping[str, Any] | None,
+    source: object,
     label: str,
 ) -> None:
     """Refuse a talk binding the assessment does not actually prove.
@@ -1885,10 +2031,8 @@ def _require_bound_identity_assessment(
 
     A fifth now rides along: the assessment must name the deck GENERATION it
     read, and that generation must agree with the record's own extraction
-    fingerprint. Be clear about how strong that is. This writer takes a database
-    and a plan and never touches the vault, so it CANNOT compare the assessment
-    against the bytes on disk — `preflight-vault.py` is the authority that does,
-    because it observes the deck. What this catches is an internally
+    fingerprint. Owner decisions also receive a separate live byte check.
+    What this catches is an internally
     inconsistent plan: the fingerprint is produced by the extractor and the
     identity by the sweep, so two independent producers disagreeing about which
     deck this row is means one of them is describing a different file. A record
@@ -1914,6 +2058,8 @@ def _require_bound_identity_assessment(
         pptx_path=pptx_path,
         talk_filename=talk_filename,
         observed_source_identity=observed_source_identity,
+        attestation=attestation,
+        pptx_source_dir=source,
         resolve_evidence_talk=partial(
             resolve_talk_filename, talks_by_filename(database)
         ),
@@ -1932,6 +2078,7 @@ def _apply_record_pptx(
     changes: list[dict[str, Any]],
     *,
     index: int,
+    root: Path,
 ) -> None:
     _require_keys(
         mutation,
@@ -1979,12 +2126,68 @@ def _apply_record_pptx(
         raise TrackingDatabaseMutationError(
             f"mutations[{index}] matched must be true exactly when talk_filename is set"
         )
+    source = resolve_pptx_source_dir(database, vault_root=root)
+    decisions = latest_attestations(database, source)
+    decision = decisions.get(deck_locator_key(pptx_path, source))
+    if decision:
+        _verify_attestation_source(database, decision, root)
+        talks = talks_by_filename(database)
+        resolve_talk = partial(resolve_talk_filename, talks)
+        for conflict in attestation_conflicts(database, resolve_talk, source).values():
+            if decision["pptx_path"] in conflict["pptx_paths"]:
+                raise TrackingDatabaseMutationError(conflict["message"])
+        name = decision["talk_filename"]
+        target = resolve_talk(name) if name is not None else None
+        if talk_filename != target or (name is not None and target is None):
+            raise TrackingDatabaseMutationError(
+                "record conflicts with latest attestation"
+            )
+        try:
+            expectations, replaces = attestation_expectations(
+                database, pptx_path, talk_filename, source=source
+            )
+        except (ValueError, TrackingDatabaseIOError) as exc:
+            raise TrackingDatabaseMutationError(str(exc)) from exc
+        if replaces:
+            raise TrackingDatabaseMutationError(
+                "Use attest-pptx-deck.py --replace to supersede competing owner decisions."
+            )
+        if "replace" in expectations:
+            raise TrackingDatabaseMutationError("attested target already bound")
+        prior = expectations["expect_catalog"].get("talk_filename")
+        if prior and prior != talk_filename:
+            raise TrackingDatabaseMutationError(
+                "sever the existing binding before moving it"
+            )
+        if attested_claims_sever_mutation(
+            decision,
+            None,
+            talks,
+            resolved_talk_filenames(talks),
+            source=source,
+        ):
+            raise TrackingDatabaseMutationError(
+                "sever pointers outside the owner decision before recording the deck"
+            )
+    elif talk_filename is not None and decisions:
+        talks = talks_by_filename(database)
+        target = resolve_talk_filename(talks, talk_filename)
+        if target is not None and any(
+            selection["talk_filename"] is not None
+            and resolve_talk_filename(talks, selection["talk_filename"]) == target
+            for selection in active_attestations(database)
+        ):
+            raise TrackingDatabaseMutationError(
+                "delivery has a pending owner selection for another deck"
+            )
     _require_bound_identity_assessment(
         record.get("identity_assessment"),
         database=database,
         pptx_path=pptx_path,
         talk_filename=talk_filename,
+        attestation=decision,
         observed_source_identity=_record_source_fingerprint(record),
+        source=source,
         label=f"{record_label}.identity_assessment",
     )
     records = _collection(database, "pptx_catalog")
@@ -1993,6 +2196,7 @@ def _apply_record_pptx(
         "pptx_path",
         pptx_path,
         label="pptx_catalog",
+        matches_identity=partial(refers_to, source_root=source),
     )
     _expect_value(
         exists=current is not None,
@@ -2032,13 +2236,20 @@ def _apply_record_pptx(
         expected=mutation["expect_talk_pptx_path"],
         label=f"talks[{talk_filename!r}].pptx_path",
     )
-    talk["pptx_path"] = pptx_path
+    pointer = pptx_path
+    if decision or linked_source(source):
+        pointer = readable_deck_pointer(pptx_path, actual, source, root)
+        if pointer is None:
+            raise TrackingDatabaseMutationError(
+                "no readable PPTX pointer for selected deck"
+            )
+    talk["pptx_path"] = pointer
     _record_change(
         changes,
         kind="match_pptx_talk",
         identity=talk_filename,
         before=actual if exists else MISSING_MARKER,
-        after=pptx_path,
+        after=pointer,
     )
 
 
@@ -2210,9 +2421,159 @@ def _apply_declare_local_audio(
     )
 
 
+def _apply_pptx_attestation(
+    database: dict[str, Any],
+    mutation: dict[str, Any],
+    changes: list[dict[str, Any]],
+    *,
+    index: int,
+    root: Path,
+) -> None:
+    label = f"mutations[{index}]"
+    record = mutation.get("record")
+    source = resolve_pptx_source_dir(database, vault_root=root)
+    try:
+        validate_pptx_attestation(record, label=f"{label}.record")
+        assert isinstance(record, dict)
+        path = record["pptx_path"]
+        expected, replaces = attestation_expectations(
+            database,
+            path,
+            record.get("talk_filename"),
+            source=source,
+            retire=record["kind"] == "retirement",
+        )
+    except (ValueError, TrackingDatabaseIOError) as exc:
+        raise TrackingDatabaseMutationError(str(exc)) from exc
+    if expected["expect"].get("pptx_path", path) != path:
+        raise TrackingDatabaseMutationError(
+            "use the existing owner decision's deck locator"
+        )
+    _require_keys(mutation, required={"kind", "record", *expected}, label=label)
+    for key, value in expected.items():
+        if not json_values_equal(value, mutation[key]):
+            raise TrackingDatabaseMutationError(f"{label}.{key} expectation failed")
+    if replaced_attestation_indices(record.get("replaces")) != replaces:
+        raise TrackingDatabaseMutationError(
+            f"{label}.record.replaces expectation failed"
+        )
+    if any(
+        json_values_equal(record, previous)
+        for previous in database.get("pptx_attestations", [])
+    ):
+        raise TrackingDatabaseMutationError("decision already recorded")
+    if record["kind"] == "retirement":
+        if not can_retire_deck(
+            expected["expect"],
+            source,
+            expected["expect_pointers"].values(),
+            competing="expect_conflict" in expected,
+        ):
+            raise TrackingDatabaseMutationError(RETIREMENT_SOURCE_REQUIRED)
+    else:
+        _verify_attestation_source(database, record, root)
+    severed = expected.get("sever_catalog_rows", [])
+    if record["kind"] == "retirement" and not severed:
+        severed = [expected["expect_catalog"]]
+    if severed:
+        records = _collection(database, "pptx_catalog")
+        for row in severed:
+            stored_path = row.get("pptx_path", path)
+            record_index, current = _find_unique_record(
+                records, "pptx_path", stored_path, label="pptx_catalog"
+            )
+            _unbind_pptx_record(records, record_index, current, stored_path, changes)
+    if record["kind"] == "retirement":
+        _clear_expected_pointers(database, expected, changes)
+    for name in expected.get("sever_pointers", {}):
+        _remove_talk_pptx_path(_talk_by_filename(database, name), name, changes)
+    if "replace" in expected:
+        displaced = expected["replace"]
+        bindings = (
+            displaced.get("catalog_rows", [])
+            if "pointer_rows" in displaced
+            else [displaced]
+        )
+        for binding in bindings:
+            talks = talks_by_filename(database)
+            sever = plan_binding_sever(
+                binding,
+                talks,
+                resolved_talk_filenames(talks),
+                set(),
+                pptx_source_dir=source,
+            )
+            _apply_sever_pptx_talk_binding(
+                database, sever, changes, index=index, source=source
+            )
+        for row in displaced.get("pointer_rows", []):
+            name = row["filename"]
+            _clear_talk_pptx_path(
+                _talk_by_filename(database, name),
+                row["pptx_path"],
+                name,
+                changes,
+                source=source,
+            )
+    database.setdefault("pptx_attestations", []).append(copy.deepcopy(record))
+    _record_change(
+        changes,
+        kind="record_pptx_attestation",
+        identity=path,
+        before=expected["expect"],
+        after=record,
+    )
+
+
+def _verify_attestation_source(
+    database: dict[str, Any],
+    record: dict[str, Any],
+    root: Path,
+) -> None:
+    source = resolve_pptx_source_dir(database, vault_root=root)
+    path = record["pptx_path"]
+    if observed_source_fingerprint(path, source) != record["source_identity"]:
+        raise TrackingDatabaseMutationError(
+            "attestation source_identity differs from live deck"
+        )
+
+
+def _clear_previous_source_pointers(
+    database: dict[str, Any],
+    mutation: dict[str, Any],
+    changes: list[dict[str, Any]],
+    *,
+    previous_source: object,
+    source: object,
+    index: int,
+) -> None:
+    pointers: dict[str, str] = {}
+    if not refers_to(str(previous_source), source, None):
+        for name, talk in talks_by_filename(database).items():
+            pointer = talk.get("pptx_path")
+            relative = relative_deck_path(pointer, previous_source)
+            if (
+                isinstance(pointer, str)
+                and relative is not None
+                and relative != pointer
+                and refers_to(pointer, relative, previous_source)
+            ):
+                pointers[name] = pointer
+    _expect_value(
+        exists=True,
+        actual=pointers,
+        expected=mutation.get("expect_pointers", {}),
+        label=f"mutations[{index}].expect_pointers for pptx_source_dir",
+    )
+    for name in pointers:
+        _remove_talk_pptx_path(_talk_by_filename(database, name), name, changes)
+
+
 def build_candidate(
     database: dict[str, Any],
     mutations: list[dict[str, Any]],
+    *,
+    vault_root: Path | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     try:
         require_current_tracking_database(database)
@@ -2228,6 +2589,44 @@ def build_candidate(
             "promote_source_alias must be the plan's sole mutation; review its complete transition"
         )
     changes: list[dict[str, Any]] = []
+    root = vault_root or Path.cwd()
+    if any(
+        m.get("kind") == "set_config" and m.get("path") == ["pptx_source_dir"]
+        for m in mutations
+    ):
+        sources = [
+            resolve_pptx_source_dir(database, vault_root=root),
+            *(
+                resolve_pptx_source_dir(
+                    {"config": {"pptx_source_dir": m.get("value")}}, vault_root=root
+                )
+                for m in mutations
+                if m.get("kind") == "set_config"
+                and m.get("path") == ["pptx_source_dir"]
+            ),
+        ]
+        decisions = [
+            (source, latest_attestations(database, source)) for source in sources
+        ]
+        for mutation in mutations:
+            kind = mutation.get("kind")
+            record = mutation.get("record")
+            if kind in (
+                "record_pptx_attestation",
+                "sever_attested_pptx_claims",
+                "clear_conflicting_pptx_pointers",
+            ) or (
+                kind == "record_pptx"
+                and isinstance(record, dict)
+                and isinstance(record.get("pptx_path"), str)
+                and any(
+                    deck_locator_key(record["pptx_path"], source) in active
+                    for source, active in decisions
+                )
+            ):
+                raise TrackingDatabaseMutationError(
+                    "set pptx_source_dir in a separate plan from owner decisions and pointer cleanup"
+                )
     for index, mutation in enumerate(mutations):
         kind = mutation.get("kind")
         if kind == "initialize_database":
@@ -2236,13 +2635,41 @@ def build_candidate(
                 "must be the plan's sole mutation"
             )
         if kind == "set_config":
-            _apply_set_config(candidate, mutation, changes, index=index)
+            if mutation.get("path") == ["pptx_source_dir"]:
+                previous_source = resolve_pptx_source_dir(candidate, vault_root=root)
+                _apply_set_config(candidate, mutation, changes, index=index)
+                _clear_previous_source_pointers(
+                    candidate,
+                    mutation,
+                    changes,
+                    previous_source=previous_source,
+                    source=resolve_pptx_source_dir(candidate, vault_root=root),
+                    index=index,
+                )
+            else:
+                _apply_set_config(candidate, mutation, changes, index=index)
         elif kind in COLLECTION_IDENTITIES:
             _apply_collection_upsert(candidate, mutation, changes, index=index)
+        elif kind == "record_pptx_attestation":
+            _apply_pptx_attestation(
+                candidate, mutation, changes, index=index, root=root
+            )
         elif kind == "record_pptx":
-            _apply_record_pptx(candidate, mutation, changes, index=index)
+            _apply_record_pptx(candidate, mutation, changes, index=index, root=root)
+        elif kind == "sever_attested_pptx_claims":
+            _apply_sever_attested_pptx_claims(
+                candidate, mutation, changes, index=index, root=root
+            )
+        elif kind == "clear_conflicting_pptx_pointers":
+            _apply_clear_conflicting_pointers(candidate, mutation, changes, root)
         elif kind == "sever_pptx_talk_binding":
-            _apply_sever_pptx_talk_binding(candidate, mutation, changes, index=index)
+            _apply_sever_pptx_talk_binding(
+                candidate,
+                mutation,
+                changes,
+                index=index,
+                source=resolve_pptx_source_dir(candidate, vault_root=root),
+            )
         elif kind == "apply_reviewed_metadata":
             _apply_reviewed_metadata(candidate, mutation, changes, index=index)
         elif kind == "record_source_title_equivalence":
@@ -2420,7 +2847,9 @@ def execute(
             f"input sha256 precondition failed: expected {expected_sha256}, "
             f"found {snapshot.sha256}"
         )
-    candidate, changes = build_candidate(database, mutations)
+    candidate, changes = build_candidate(
+        database, mutations, vault_root=database_path.parent
+    )
     rendered = render_json_object(candidate) if changes else snapshot.raw
     output_sha256 = hashlib.sha256(rendered).hexdigest()
     if expected_output_sha256 is not None and expected_output_sha256 != output_sha256:

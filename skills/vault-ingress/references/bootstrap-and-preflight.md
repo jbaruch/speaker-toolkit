@@ -114,6 +114,11 @@ See [schemas-db.md](schemas-db.md) for the full schema and
 [schemas-config.md](../../vault-profile/references/schemas-config.md) for
 field-by-field semantics and migration notes.
 
+When switching `pptx_source_dir`, use a separate `set_config` plan from owner
+decisions and attested deck updates. Include `expect_pointers` for the absolute
+talk pointers under the old root so the switch clears them in the same write.
+Review the removal entries in the dry run before applying.
+
 `python_path` is the interpreter authority for every operational command below;
 never fall back to whichever `python3` happens to be on `PATH`. Installed plugin
 bundles do not include `pyproject.toml`, so immediately probe the configured
@@ -318,8 +323,8 @@ review; the dispositions and their reason codes are in the script's module docst
 A new talk's folder often holds several revisions, and each one proves the same talk,
 so name the delivered one with `--deck`. A `refresh` replaces the stored row's
 receipt and the assessment behind the binding it already has, expecting that exact
-row; it never binds, rebinds or severs. Those decisions about rows already in the
-catalog belong to the sweep below.
+row. A live [owner decision](pptx-followup.md#owner-review) can instead bind,
+rebind or unbind during receipt renewal. Use the sweep for current rows.
 Both scripts assess every talk record. Evidence from an explicit duplicate
 `source_relation` counts toward its target regardless of talk status. An
 existing deck claim through either record holds a new binding for review.
@@ -355,7 +360,8 @@ rows without changing the counts.
 
 `--emit-mutations` builds owner plans from the whole catalog.
 `move_plan` moves a duplicate's binding when fresh proof selects its target and
-the target is available. Apply the sever and `record_pptx` together as one plan.
+the target is available. It also enacts an attested move between unrelated
+talks or a first binding on an unbound row. Apply the sever and `record_pptx` together as one plan.
 `mutation_plan` severs the remaining unproven bindings and clears a talk's
 `pptx_path` when it points to the severed deck. `proof_plan` stores confirmation
 through `record_pptx`. Moves and confirmations preserve a visual receipt when
