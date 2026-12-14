@@ -51,8 +51,8 @@ from source_identity_matching import (
 # new deck's slides, OCR and pattern observations became that talk's evidence
 # under a proof made about different bytes — the #176 failure surviving its own
 # fix. A v1 assessment cannot be upgraded in place: nothing recorded which bytes
-# it read, so it falls to `identity_assessment_schema_unsupported` and reads as
-# unproven, the same position `unassessed_legacy_binding` takes for the same
+# it read, so it lacks `source_identity`, falls to
+# `identity_assessment_incomplete` and reads as unproven, the same position `unassessed_legacy_binding` takes for the same
 # reason (a proof not witnessed cannot be manufactured).
 # v3 applies the venue sibling-edition veto. A v2 signal map can still
 # record venue agreement for a conflicting edition, so reassess the deck.

@@ -148,8 +148,9 @@ v2, and v3.
   cannot be upgraded — nothing recorded which bytes it read — so it refuses as
   `identity_assessment_incomplete` (no `source_identity`) and reads as unproven.
 - v3 applies the venue sibling-edition veto, invalidating v2 venue agreement.
-- v4 collapses duplicate-linked records to their target. Earlier assessments
-  refuse as `identity_assessment_schema_unsupported` and read as unproven.
+- v4 collapses duplicate-linked records to their target. Complete v2 and v3
+  assessments refuse as `identity_assessment_schema_unsupported` and read as
+  unproven.
   The identity sweep re-assesses them even when the deck bytes are unchanged.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
