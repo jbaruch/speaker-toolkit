@@ -8,10 +8,12 @@ same way, or a deck could be proven by one and contradicted by the other.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
-from pptx_talk_identity import SIGNAL_UNKNOWN
+from pptx_talk_identity import SIGNAL_UNKNOWN, TalkIdentityAssessment
+from tracking_database_io import TrackingDatabaseIOError
 
 DATABASE_BASENAME = "tracking-database.json"
 
@@ -44,28 +46,76 @@ def resolve_pptx_source_dir(
     return vault_root
 
 
-def candidate_talks(database: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every talk carrying a filename, in stored order.
-
-    The whole vault is the candidate set on purpose. Narrowing it first — to
-    the same year, or the same conference — would decide the question the
-    assessment exists to answer, and would hide exactly the cross-talk
-    assignment this sweep looks for.
-    """
+def talks_by_filename(database: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     talks = database.get("talks")
     if not isinstance(talks, list):
-        return []
-    candidates: list[dict[str, Any]] = []
-    seen: set[str] = set()
+        return {}
+    by_filename: dict[str, dict[str, Any]] = {}
     for talk in talks:
         if not isinstance(talk, Mapping):
             continue
         filename = talk.get("filename")
-        if not isinstance(filename, str) or not filename or filename in seen:
-            continue
-        seen.add(filename)
-        candidates.append(dict(talk))
-    return candidates
+        if isinstance(filename, str) and filename and filename not in by_filename:
+            by_filename[filename] = dict(talk)
+    return by_filename
+
+
+def resolved_talk_filenames(talks: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """Resolve every talk to its delivery record, following explicit duplicate links."""
+    resolved: dict[str, str] = {}
+    for filename in talks:
+        current = filename
+        visited: set[str] = set()
+        while current not in resolved:
+            relation = talks[current].get("source_relation")
+            if not isinstance(relation, Mapping) or relation.get("type") != "duplicate":
+                resolved[current] = current
+                break
+            visited.add(current)
+            target = relation.get("target_filename")
+            if not isinstance(target, str) or target not in talks or target in visited:
+                raise TrackingDatabaseIOError(
+                    "PPTX identity requires an existing, acyclic duplicate target",
+                    reason_code="pptx_duplicate_target_invalid",
+                )
+            current = target
+        resolved.update(dict.fromkeys(visited, resolved[current]))
+    return resolved
+
+
+def candidate_talks(database: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Use the whole vault, including duplicate records and their venue metadata."""
+    return list(talks_by_filename(database).values())
+
+
+def delivery_deck_claims(
+    catalog: Sequence[Any],
+    talks: Mapping[str, Mapping[str, Any]],
+    resolved: Mapping[str, str],
+) -> dict[str, list[Any]]:
+    """Every deck claiming each resolved delivery.
+
+    A claim is a catalog binding resolving to the delivery (it claims that
+    row's own deck) or a `pptx_path` on any record of the delivery's duplicate
+    group. Both owners ask this one question, so they cannot disagree.
+    """
+    claims: dict[str, list[Any]] = defaultdict(list)
+    for record in catalog:
+        if isinstance(record, Mapping) and isinstance(
+            name := record.get("talk_filename"), str
+        ):
+            claims[resolved.get(name, name)].append(record.get("pptx_path"))
+    for filename, talk in talks.items():
+        if pointer := talk.get("pptx_path"):
+            claims[resolved[filename]].append(pointer)
+    return claims
+
+
+def foreign_deck_claims(
+    claims: Mapping[str, Sequence[Any]], delivery: str, pptx_path: Any
+) -> bool:
+    """True when anything claiming the delivery names a deck other than this one."""
+    return any(claim != pptx_path for claim in claims.get(delivery, ()))
 
 
 def configured_speaker_name(database: Mapping[str, Any]) -> object:
@@ -74,13 +124,11 @@ def configured_speaker_name(database: Mapping[str, Any]) -> object:
     return config.get("speaker_name") if isinstance(config, Mapping) else None
 
 
-def material_assessment(assessment: Any) -> dict[str, Any]:
+def material_assessment(assessment: TalkIdentityAssessment) -> dict[str, Any]:
     """Serialize the assessment with only its material candidates.
 
-    The candidate set is every talk in the vault — 215 of them against 82 rows
-    — and a talk sharing no signal with the deck reads as six `unknown`
-    verdicts. Emitting those is not evidence, it is 215 rows of noise per deck
-    hiding the handful that decided the verdict.
+    All records are assessed and each resolved delivery contributes one row.
+    A delivery sharing no signal with the deck contributes only `unknown` verdicts.
 
     A candidate is material when any signal reads something. That keeps
     everything a reader needs to re-derive the verdict: the selected candidate
@@ -102,15 +150,24 @@ def material_assessment(assessment: Any) -> dict[str, Any]:
     ]
     serialized["candidates"] = material
     serialized["candidates_assessed"] = len(candidates)
+    evidence_sources = {
+        candidate.talk_filename: candidate.evidence_talk_filename
+        for candidate in assessment.candidates
+        if candidate.evidence_talk_filename is not None
+    }
+    if evidence_sources:
+        serialized["evidence_talk_filenames"] = evidence_sources
     return serialized
 
 
 def stored_proof(assessment: Mapping[str, Any]) -> dict[str, Any]:
     """The assessment as `record_pptx` stores it.
 
-    `candidates_assessed` is the report's own reading aid. The owner gate validates a
-    closed key set, so carrying it would fail the write.
+    The owner gate validates a closed key set. Report-only reading aids stay
+    with the report.
     """
     return {
-        key: value for key, value in assessment.items() if key != "candidates_assessed"
+        key: value
+        for key, value in assessment.items()
+        if key not in {"candidates_assessed", "evidence_talk_filenames"}
     }

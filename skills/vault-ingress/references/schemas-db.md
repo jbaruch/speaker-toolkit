@@ -146,11 +146,11 @@ v2, and v3.
   alone, so replacing the file at that path left the `matched` verdict standing
   and the new deck's contents became that talk's evidence. A v1 assessment
   cannot be upgraded — nothing recorded which bytes it read — so it refuses as
-  `identity_assessment_schema_unsupported` and reads as unproven.
-- v3 applies the venue sibling-edition veto. v2 assessments refuse as
-  `identity_assessment_schema_unsupported` and read as unproven. The identity
-  sweep re-assesses those rows from the deck and proposes v3 proof for
-  bindings it confirms, even when the deck bytes are unchanged.
+  `identity_assessment_incomplete` (no `source_identity`) and reads as unproven.
+- v3 applies the venue sibling-edition veto, invalidating v2 venue agreement.
+- v4 collapses duplicate-linked records to their target. Earlier assessments
+  refuse as `identity_assessment_schema_unsupported` and read as unproven.
+  The identity sweep re-assesses them even when the deck bytes are unchanged.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
   live deck, so a deck swapped at the same path is caught. The writer never
@@ -456,7 +456,7 @@ customization, not the owner default. See the
       }
     },
     "identity_assessment": {
-      "schema_version": 3,
+      "schema_version": 4,
       "pptx_path": "Conference/Year/Talk Name.pptx",
       "verdict": "matched",
       "artifact_role": "delivery",
@@ -621,7 +621,7 @@ Agent-owned config and catalog changes use a typed plan:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "mutations": [{
     "kind": "set_config",
     "path": ["shownotes", "enabled"],
@@ -636,7 +636,7 @@ Delete a config field with `delete: true`; never pass the missing marker as a
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "mutations": [{
     "kind": "set_config",
     "path": ["talks_source_dir"],
@@ -645,6 +645,13 @@ Delete a config field with `delete: true`; never pass the missing marker as a
   }]
 }
 ```
+
+Mutation plan v2 adds optional `clear_sibling_pptx_paths` to
+`sever_pptx_talk_binding`. Each entry names another `talk_filename` resolving
+to the same duplicate target and pins its exact `expect_pptx_path`. The writer
+clears only pointers to the severed deck. It rejects all v1 plans. Regenerate
+them from current data. For PPTX identity plans, re-run the sweep with
+`--emit-mutations` because a v1 sever can leave stale claims.
 
 Every plan is strict JSON with exactly `schema_version` and a non-empty
 `mutations` array. Every expectation is either the exact decoded value/record

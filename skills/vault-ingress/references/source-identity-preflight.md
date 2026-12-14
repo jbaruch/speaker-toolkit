@@ -89,7 +89,7 @@ expectation-bound mutation plan:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "mutations": [{
     "kind": "set_config",
     "path": ["vault_storage_path"],

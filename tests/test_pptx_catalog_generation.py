@@ -1391,15 +1391,16 @@ def test_preflight_is_silent_on_a_proven_binding(
     assert not any(code.startswith("pptx_talk_binding") for code, _ in codes)
 
 
-def test_preflight_blocks_a_v2_assessment_on_unchanged_bytes(
-    preflight_vault, pptx_catalog_selection, tmp_path
+@pytest.mark.parametrize("version", [2, 3])
+def test_preflight_blocks_an_earlier_assessment_on_unchanged_bytes(
+    preflight_vault, pptx_catalog_selection, tmp_path, version: int
 ) -> None:
     database = _database([])
     observed = _materialize_deck(pptx_catalog_selection, tmp_path, database)
     database["pptx_catalog"] = [
         _current_record(
             identity_assessment=_identity_assessment(
-                schema_version=2, source_identity=observed
+                schema_version=version, source_identity=observed
             )
         )
     ]

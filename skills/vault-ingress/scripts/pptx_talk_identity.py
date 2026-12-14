@@ -56,7 +56,9 @@ from source_identity_matching import (
 # reason (a proof not witnessed cannot be manufactured).
 # v3 applies the venue sibling-edition veto. A v2 signal map can still
 # record venue agreement for a conflicting edition, so reassess the deck.
-PPTX_TALK_IDENTITY_SCHEMA_VERSION = 3
+# v4 resolves duplicate candidates to their target. Earlier proof can select
+# a duplicate even when the deck fingerprint still matches.
+PPTX_TALK_IDENTITY_SCHEMA_VERSION = 4
 
 # Signal verdicts. `unknown` is the honest default: a fact the deck does not
 # carry is not evidence for or against any candidate.
@@ -220,6 +222,7 @@ class CandidateAssessment:
     signals: Mapping[str, str]
     agreeing: tuple[str, ...]
     conflicting: tuple[str, ...]
+    evidence_talk_filename: str | None = None
 
     @property
     def selectable(self) -> bool:
@@ -645,12 +648,27 @@ def assess_candidate(
     )
 
 
+def _delivery_evidence_rank(
+    candidate: CandidateAssessment, delivery: str
+) -> tuple[bool, ...]:
+    # Follow verdict precedence and prefer the target when standings tie.
+    return (
+        candidate.selectable,
+        bool(candidate.agreeing),
+        candidate.signals[SIGNAL_FILENAME_SIMILARITY] == SIGNAL_AGREE
+        and not candidate.conflicting,
+        any(verdict != SIGNAL_UNKNOWN for verdict in candidate.signals.values()),
+        candidate.talk_filename == delivery,
+    )
+
+
 def assess_pptx_talk_identity(
     deck: Mapping[str, Any] | DeckIdentityFacts,
     candidates: Iterable[Mapping[str, Any]],
     *,
     source_identity: Mapping[str, Any] | None = None,
     speaker_name: object = None,
+    resolved_filenames: Mapping[str, str] | None = None,
 ) -> TalkIdentityAssessment:
     """Decide which talk a deck belongs to, or refuse to decide.
 
@@ -661,6 +679,7 @@ def assess_pptx_talk_identity(
 
     `speaker_name` is `config.speaker_name`: the name as it appears on slides, which
     identifies the speaker and never the talk.
+    `resolved_filenames` maps duplicate records to their validated delivery targets.
     """
     facts = deck if isinstance(deck, DeckIdentityFacts) else deck_identity_facts(deck)
     facts = replace(facts, speaker_name_pattern=_speaker_name_pattern(speaker_name))
@@ -669,15 +688,33 @@ def assess_pptx_talk_identity(
     # The candidate set is the vault's event vocabulary. A directory naming an
     # event no talk uses is a folder, not a contradicting venue.
     known_aliases = frozenset(known_event_aliases(talks))
-    assessments = tuple(assess_candidate(facts, talk, known_aliases) for talk in talks)
-
+    resolved = resolved_filenames or {}
     seen: set[str] = set()
-    for assessment in assessments:
-        if assessment.talk_filename in seen:
-            raise PptxTalkIdentityError(
-                f"candidate talk {assessment.talk_filename!r} appears twice"
-            )
-        seen.add(assessment.talk_filename)
+    by_delivery: dict[str, CandidateAssessment] = {}
+    for talk in talks:
+        assessment = assess_candidate(facts, talk, known_aliases)
+        filename = assessment.talk_filename
+        if filename in seen:
+            raise PptxTalkIdentityError(f"candidate talk {filename!r} appears twice")
+        seen.add(filename)
+        delivery = resolved.get(filename, filename)
+        current = by_delivery.get(delivery)
+        # Keep one record's complete signal table so proof never combines
+        # agreements from different records or drops that record's conflicts.
+        if current is None or _delivery_evidence_rank(
+            assessment, delivery
+        ) > _delivery_evidence_rank(current, delivery):
+            by_delivery[delivery] = assessment
+    assessments = tuple(
+        replace(
+            assessment,
+            talk_filename=delivery,
+            evidence_talk_filename=assessment.talk_filename,
+        )
+        if assessment.talk_filename != delivery
+        else assessment
+        for delivery, assessment in by_delivery.items()
+    )
 
     def result(
         verdict: str, selected: str | None, *reasons: str

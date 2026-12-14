@@ -7,7 +7,7 @@ were bound before any assessment existed, so they are all unproven and all
 blocking, and nothing in the toolkit could say which of them are actually
 right. This is that sweep.
 
-Every catalog row is assessed against every talk in the vault, from facts both
+Every catalog row is assessed against the vault's talk records, from facts both
 sides already carry — the deck's path, document properties, and title slide
 against the catalog's title, conference, and delivery date. The result is one
 disposition per row:
@@ -21,9 +21,8 @@ disposition per row:
 * `unbound_row` — the row names no talk. Reported with its assessment so a
   catalog-only deck is visible, never as a proposal to bind it.
 
-Read-only by construction. The sweep decides nothing and writes nothing; a
-disposition is evidence for an owner decision, and severing a binding is a
-typed owner mutation made elsewhere.
+The sweep is read-only. It reports evidence for owner review and can emit
+plans to sever, confirm, or move a binding through the database writer.
 
 Signals observed: the path's venue and delivery year, the deck's document
 properties, its title slide, and filename similarity. The published-PDF signal
@@ -47,7 +46,6 @@ reporting tool, not a gate. Preflight is the gate.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import json
 from pathlib import Path
 import sys
@@ -55,11 +53,15 @@ from typing import Any, Mapping, Sequence
 
 from pptx_catalog_assessment import (
     candidate_talks,
+    delivery_deck_claims,
     configured_speaker_name,
+    foreign_deck_claims,
     material_assessment,
+    resolved_talk_filenames,
     resolve_input,
     resolve_pptx_source_dir,
     stored_proof,
+    talks_by_filename,
 )
 from pptx_deck_facts import (
     DECK_FACTS_SCHEMA_VERSION,
@@ -71,8 +73,10 @@ from pptx_talk_identity import (
     VERDICT_REVIEW_REQUIRED,
     PptxTalkIdentityError,
     assess_pptx_talk_identity,
+    binding_refusal,
 )
 from tracking_database import (
+    MUTATION_PLAN_SCHEMA_VERSION,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     TrackingDatabaseError,
     assess_tracking_database,
@@ -86,7 +90,6 @@ from tracking_database_io import (
 )
 
 REPORT_SCHEMA_VERSION = 1
-MUTATION_PLAN_SCHEMA_VERSION = 1
 # The owner writer's missing-value sentinel, restated here because the plan
 # is JSON handed to that writer rather than a Python call into it.
 MISSING_MARKER = {"$missing": True}
@@ -146,6 +149,7 @@ def sweep_catalog(
     if not isinstance(catalog, list):
         return []
     candidates = candidate_talks(database)
+    resolved = resolved_talk_filenames({talk["filename"]: talk for talk in candidates})
     speaker_name = configured_speaker_name(database)
     rows: list[dict[str, Any]] = []
     for index, record in enumerate(catalog):
@@ -175,6 +179,7 @@ def sweep_catalog(
                 candidates,
                 source_identity=observed_identity,
                 speaker_name=speaker_name,
+                resolved_filenames=resolved,
             )
         except PptxTalkIdentityError as exc:
             # The prose names the rejected value, which came out of the
@@ -275,11 +280,56 @@ def _writer_refusal(
         or pptx_path != pptx_path.strip()
     ):
         return "catalog row has no usable pptx_path"
-    if not isinstance(stored_talk, str) or not stored_talk.strip():
+    if (
+        not isinstance(stored_talk, str)
+        or not stored_talk.strip()
+        or stored_talk != stored_talk.strip()
+    ):
         return "no stored binding this plan can address"
     if stored_talk not in talks:
         return f"binds a talk no record carries ({stored_talk})"
     return None
+
+
+def _sibling_pointers(
+    talks: Mapping[str, Mapping[str, Any]],
+    resolved: Mapping[str, str],
+    stored_talk: str,
+    pptx_path: Any,
+    cleared: set[str],
+) -> list[dict[str, Any]]:
+    """Exact expectations for every OTHER group record naming this deck.
+
+    `cleared` carries records an earlier mutation in the same plan already
+    emptied, so a later one expects them gone instead of failing the apply.
+    """
+    siblings: list[dict[str, Any]] = []
+    for filename, talk in talks.items():
+        if (
+            filename == stored_talk
+            or resolved[filename] != resolved[stored_talk]
+            or talk.get("pptx_path") != pptx_path
+            or filename in cleared
+        ):
+            continue
+        siblings.append({"talk_filename": filename, "expect_pptx_path": pptx_path})
+    return siblings
+
+
+def _sever_mutation(
+    record: Mapping[str, Any],
+    expected_path: Any,
+    siblings: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    mutation: dict[str, Any] = {
+        "kind": "sever_pptx_talk_binding",
+        "pptx_path": record["pptx_path"],
+        "expect": dict(record),
+        "expect_talk_pptx_path": expected_path,
+    }
+    if siblings:
+        mutation["clear_sibling_pptx_paths"] = [dict(item) for item in siblings]
+    return mutation
 
 
 def sever_mutations(
@@ -303,11 +353,8 @@ def sever_mutations(
     is reported rather than skipped: a plan that quietly drops what it cannot
     handle reads as complete while leaving a binding in place.
     """
-    talks = {
-        talk.get("filename"): talk
-        for talk in (database.get("talks") or [])
-        if isinstance(talk, Mapping)
-    }
+    talks = talks_by_filename(database)
+    resolved = resolved_talk_filenames(talks)
     catalog = list(database.get("pptx_catalog") or [])
     mutations: list[dict[str, Any]] = []
     # Several unproven rows can name ONE talk — the live catalog has exactly
@@ -355,22 +402,43 @@ def sever_mutations(
         # Only the sever whose deck the talk actually names will clear the talk
         # side, so only that one makes the field missing for the severs after
         # it. A talk pointing at some other deck keeps pointing there.
+        siblings = _sibling_pointers(
+            talks, resolved, stored_talk, pptx_path, cleared_talks
+        )
         if expect_talk_pptx_path == pptx_path:
             cleared_talks.add(stored_talk)
-        mutations.append(
-            {
-                "kind": "sever_pptx_talk_binding",
-                "pptx_path": pptx_path,
-                "expect": dict(record),
-                "expect_talk_pptx_path": expect_talk_pptx_path,
-            }
-        )
+        cleared_talks.update(item["talk_filename"] for item in siblings)
+        mutations.append(_sever_mutation(record, expect_talk_pptx_path, siblings))
     return mutations, unseverable
+
+
+def _record_proof_mutation(
+    record: Mapping[str, Any],
+    talk: Mapping[str, Any],
+    proof: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "kind": "record_pptx",
+        "expect": dict(record),
+        "expect_talk_pptx_path": talk.get("pptx_path", MISSING_MARKER),
+        "record": {
+            "schema_version": PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+            "pptx_path": record["pptx_path"],
+            "talk_filename": talk["filename"],
+            "matched": True,
+            "slide_count": record.get("slide_count"),
+            "visual_extracted": False,
+            "visual_evidence": None,
+            "identity_assessment": dict(proof),
+        },
+    }
 
 
 def proof_mutations(
     database: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
+    *,
+    findings: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the owner plan that stores the proof behind every confirmed binding.
 
@@ -388,61 +456,126 @@ def proof_mutations(
     never current — so nothing verifiable is discarded, and the reparse
     re-extracts regardless.
     """
-    talks = {
-        talk.get("filename"): talk
-        for talk in (database.get("talks") or [])
-        if isinstance(talk, Mapping)
-    }
+    talks = talks_by_filename(database)
+    resolved = resolved_talk_filenames(talks)
     catalog = list(database.get("pptx_catalog") or [])
     confirmed = [row for row in rows if row.get("disposition") == DISPOSITION_CONFIRMED]
-    # Two decks cannot both be one talk's delivery deck, and the live catalog
-    # has exactly that pair. The per-deck assessment cannot see it — each deck
-    # is assessed alone, and each agrees — so the contradiction is only visible
-    # here, across rows. Proving either would assert something the other
-    # disproves, so neither is proven and both stay blocking for owner review.
-    claims = Counter(
-        row.get("stored_talk_filename")
-        for row in confirmed
-        if isinstance(row.get("stored_talk_filename"), str)
-    )
+    # Stored bindings and every group record's pointer claim a delivery until
+    # they are removed.
+    claims = delivery_deck_claims(catalog, talks, resolved)
     mutations: list[dict[str, Any]] = []
     for row in confirmed:
         record = _catalog_record(catalog, row)
         assessment = row.get("assessment")
         talk_filename = row.get("stored_talk_filename")
-        if record is None or not isinstance(assessment, Mapping):
+        if (
+            record is None
+            or not isinstance(assessment, Mapping)
+            or not isinstance(talk_filename, str)
+        ):
             continue
         # The same writer preconditions the sever plan checks. A proof the owner
         # writer would refuse is not a proof, and `record_pptx` reads both.
         if _writer_refusal(record, talk_filename, talks) is not None:
             continue
-        if claims[talk_filename] != 1:
+        if foreign_deck_claims(claims, resolved[talk_filename], record["pptx_path"]):
+            if findings is not None:
+                findings.append(
+                    {
+                        "index": row["index"],
+                        "plan": "proof_plan",
+                        "reason_code": "competing_delivery_claims",
+                    }
+                )
             continue
-        pptx_path = record["pptx_path"]
-        talk = talks.get(talk_filename)
-        proof = stored_proof(assessment)
         mutations.append(
-            {
-                "kind": "record_pptx",
-                "expect": dict(record),
-                "expect_talk_pptx_path": (
-                    talk["pptx_path"]
-                    if isinstance(talk, Mapping) and "pptx_path" in talk
-                    else MISSING_MARKER
-                ),
-                "record": {
-                    "schema_version": PPTX_CATALOG_RECORD_SCHEMA_VERSION,
-                    "pptx_path": pptx_path,
-                    "talk_filename": talk_filename,
-                    "matched": True,
-                    "slide_count": record.get("slide_count"),
-                    "visual_extracted": False,
-                    "visual_evidence": None,
-                    "identity_assessment": proof,
-                },
-            }
+            _record_proof_mutation(
+                record, talks[talk_filename], stored_proof(assessment)
+            )
         )
     return mutations
+
+
+def move_mutations(
+    database: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    findings: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], set[int]]:
+    """Move a duplicate's binding only when fresh proof names its available target."""
+    talks = talks_by_filename(database)
+    resolved = resolved_talk_filenames(talks)
+    catalog = list(database.get("pptx_catalog") or [])
+    claims = delivery_deck_claims(catalog, talks, resolved)
+    mutations: list[dict[str, Any]] = []
+    moved: set[int] = set()
+    for row in rows:
+        if row.get("disposition") != DISPOSITION_CONTRADICTED:
+            continue
+        source = row.get("stored_talk_filename")
+        target = row.get("selected_talk_filename")
+        if (
+            not isinstance(source, str)
+            or not isinstance(target, str)
+            or resolved.get(source) != target
+        ):
+            continue
+        record = _catalog_record(catalog, row)
+        assessment = row.get("assessment")
+        if record is None or not isinstance(assessment, Mapping):
+            continue
+        if _writer_refusal(record, source, talks) or _writer_refusal(
+            record, target, talks
+        ):
+            continue
+        pptx_path = record["pptx_path"]
+        if foreign_deck_claims(claims, target, pptx_path):
+            if findings is not None:
+                findings.append(
+                    {
+                        "index": row["index"],
+                        "plan": "move_plan",
+                        "reason_code": "delivery_points_to_another_deck",
+                    }
+                )
+            continue
+        slide_count = record.get("slide_count")
+        proof = stored_proof(assessment)
+        if (
+            type(slide_count) is not int
+            or slide_count < 0
+            or binding_refusal(
+                proof,
+                pptx_path=pptx_path,
+                talk_filename=target,
+                observed_source_identity=None,
+            )
+        ):
+            continue
+        # record_pptx must expect the exact catalog row produced by the sever.
+        # The sever also clears the source pointer when it names this deck.
+        severed = {**record, "talk_filename": None, "matched": False}
+        if "identity_assessment" in severed:
+            severed["identity_assessment"] = None
+        # The target is rewritten by the proof below, so only the other group
+        # records naming this deck are stale after the move.
+        siblings = [
+            item
+            for item in _sibling_pointers(talks, resolved, source, pptx_path, set())
+            if item["talk_filename"] != target
+        ]
+        mutations.extend(
+            [
+                _sever_mutation(
+                    record,
+                    talks[source].get("pptx_path", MISSING_MARKER),
+                    siblings,
+                ),
+                _record_proof_mutation(severed, talks[target], proof),
+            ]
+        )
+        moved.add(row["index"])
+    return mutations, moved
 
 
 def execute(
@@ -499,7 +632,11 @@ def execute(
         # Built from every row, never from the filtered view: a plan that
         # inherited `--dispositions` would silently sever only what the operator
         # happened to be reading.
-        severs, unseverable = sever_mutations(database, rows)
+        findings: list[dict[str, Any]] = []
+        moves, moved = move_mutations(database, rows, findings=findings)
+        severs, unseverable = sever_mutations(
+            database, [row for row in rows if row["index"] not in moved]
+        )
         # The plan envelopes stay exactly what `mutate-tracking-database.py`'s
         # `load_plan` accepts — `{schema_version, mutations}`, closed — so a
         # plan can be lifted out of this report and applied as-is. Anything
@@ -513,8 +650,13 @@ def execute(
         report["unseverable"] = unseverable
         report["proof_plan"] = {
             "schema_version": MUTATION_PLAN_SCHEMA_VERSION,
-            "mutations": proof_mutations(database, rows),
+            "mutations": proof_mutations(database, rows, findings=findings),
         }
+        report["move_plan"] = {
+            "schema_version": MUTATION_PLAN_SCHEMA_VERSION,
+            "mutations": moves,
+        }
+        report["mutation_findings"] = findings
     return report
 
 
@@ -525,8 +667,7 @@ def main(argv: list[str] | None = None) -> int:
         "--emit-mutations",
         action="store_true",
         help=(
-            "add a mutation_plan severing every binding this sweep could not "
-            "prove; built from the whole catalog, never the --dispositions view"
+            "add sever, proof, and duplicate binding move plans for the whole catalog"
         ),
     )
     parser.add_argument(

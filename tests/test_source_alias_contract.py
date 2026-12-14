@@ -298,7 +298,7 @@ def test_alias_apply_binds_input_and_reviewed_candidate(
     plan = tmp_path / "alias-plan.json"
     _write(path, database)
     original = path.read_bytes()
-    payload = {"schema_version": 1, "mutations": [_mutation(database, record)]}
+    payload = {"schema_version": 2, "mutations": [_mutation(database, record)]}
     _write(plan, payload)
     preview = mutate_tracking_database.execute(
         path, plan, apply=False, expected_sha256=None
@@ -568,7 +568,7 @@ def test_invalid_candidate_digest_names_its_own_flag(
     plan = tmp_path / "alias-plan.json"
     _write(path, database)
     original = path.read_bytes()
-    _write(plan, {"schema_version": 1, "mutations": [_mutation(database, _record())]})
+    _write(plan, {"schema_version": 2, "mutations": [_mutation(database, _record())]})
     with pytest.raises(
         mutate_tracking_database.TrackingDatabaseMutationError,
         match="--expected-output-sha256",

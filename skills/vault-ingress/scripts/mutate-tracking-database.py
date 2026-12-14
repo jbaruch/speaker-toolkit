@@ -21,6 +21,7 @@ import sys
 from typing import Any, Mapping, NoReturn
 
 from tracking_database import (
+    MUTATION_PLAN_SCHEMA_VERSION,
     CLARIFICATION_COUNTED_RUNS_FIELD,
     CONFIG_RECORD_SCHEMA_VERSION,
     CONFIRMED_INTENT_OPTIONAL_FIELDS,
@@ -64,6 +65,7 @@ from pptx_discovery_contract import (
     PptxDiscoveryContractError,
     validate_pptx_directory_exclusions,
 )
+from pptx_catalog_assessment import resolved_talk_filenames, talks_by_filename
 from pptx_talk_identity import binding_refusal
 from source_identity_matching import parse_catalog_date, pinned_provider_title
 from source_alias_contract import (
@@ -78,7 +80,7 @@ from source_alias_contract import (
 )
 
 
-PLAN_SCHEMA_VERSION = 1
+REPORT_SCHEMA_VERSION = 1
 OWNER_RECORD_SCHEMA_VERSION = CONFIRMED_INTENT_RECORD_SCHEMA_VERSION
 # pptx_catalog left this shared version behind at v3, where each record binds
 # its visual evidence to an extractor generation AND its talk binding to a
@@ -185,9 +187,11 @@ def load_plan(path: Path) -> dict[str, Any]:
             f"cannot read mutation plan {path}: {exc}"
         ) from exc
     plan = _strict_json_object(raw, path, "mutation plan")
-    if not json_values_equal(plan.get("schema_version"), PLAN_SCHEMA_VERSION):
+    if not json_values_equal(plan.get("schema_version"), MUTATION_PLAN_SCHEMA_VERSION):
         raise TrackingDatabaseMutationError(
-            f"mutation plan schema_version must be {PLAN_SCHEMA_VERSION}"
+            f"mutation plan schema_version must be {MUTATION_PLAN_SCHEMA_VERSION}. "
+            "Regenerate the plan from current data. For PPTX identity plans, "
+            "re-run the sweep with --emit-mutations."
         )
     if set(plan) != {"schema_version", "mutations"}:
         raise TrackingDatabaseMutationError(
@@ -1712,6 +1716,7 @@ def _apply_sever_pptx_talk_binding(
     _require_keys(
         mutation,
         required={"kind", "pptx_path", "expect", "expect_talk_pptx_path"},
+        optional={"clear_sibling_pptx_paths"},
         label=f"mutations[{index}]",
     )
     pptx_path = _nonempty(mutation["pptx_path"], f"mutations[{index}].pptx_path")
@@ -1774,15 +1779,60 @@ def _apply_sever_pptx_talk_binding(
     # catalog row wrongly claims it — severing that wrong row must not destroy
     # the right binding. The precondition above still pins whatever was there;
     # this decides whether it belongs to the deck being severed.
+    _clear_talk_pptx_path(talk, pptx_path, talk_filename, changes)
+    # Duplicate-group records pointing at this deck are claims too; each one is
+    # cleared against its own exact expectation.
+    siblings = mutation.get("clear_sibling_pptx_paths", [])
+    label = f"mutations[{index}].clear_sibling_pptx_paths"
+    if not isinstance(siblings, list):
+        raise TrackingDatabaseMutationError(f"{label} must be a list")
+    if not siblings:
+        return
+    try:
+        resolved = resolved_talk_filenames(talks_by_filename(database))
+    except TrackingDatabaseIOError as exc:
+        raise TrackingDatabaseMutationError(str(exc)) from exc
+    for position, item in enumerate(siblings):
+        item_label = f"{label}[{position}]"
+        if not isinstance(item, dict):
+            raise TrackingDatabaseMutationError(f"{item_label} must be an object")
+        _require_keys(
+            item,
+            required={"talk_filename", "expect_pptx_path"},
+            label=item_label,
+        )
+        sibling_name = _nonempty(item["talk_filename"], f"{item_label}.talk_filename")
+        sibling = _talk_by_filename(database, sibling_name)
+        if (
+            sibling_name == talk_filename
+            or resolved[sibling_name] != resolved[talk_filename]
+        ):
+            raise TrackingDatabaseMutationError(
+                f"{item_label} must name another talk in the duplicate group of {talk_filename!r}"
+            )
+        _expect_value(
+            exists="pptx_path" in sibling,
+            actual=sibling.get("pptx_path"),
+            expected=item["expect_pptx_path"],
+            label=f"talks[{sibling_name!r}].pptx_path",
+        )
+        _clear_talk_pptx_path(sibling, pptx_path, sibling_name, changes)
+
+
+def _clear_talk_pptx_path(
+    talk: dict[str, Any],
+    pptx_path: str,
+    talk_filename: str,
+    changes: list[dict[str, Any]],
+) -> None:
     if talk.get("pptx_path") != pptx_path:
         return
-    talk_before = talk.get("pptx_path", MISSING_MARKER)
-    talk.pop("pptx_path", None)
+    talk.pop("pptx_path")
     _record_change(
         changes,
         kind="clear_talk_pptx_path",
         identity=talk_filename,
-        before=talk_before,
+        before=pptx_path,
         after=MISSING_MARKER,
     )
 
@@ -2328,7 +2378,7 @@ def execute(
             warnings = []
             database_written = False
         return {
-            "schema_version": PLAN_SCHEMA_VERSION,
+            "schema_version": REPORT_SCHEMA_VERSION,
             "ok": True,
             "mode": "apply" if apply else "dry-run",
             "database": str(database_path),
@@ -2384,7 +2434,7 @@ def execute(
         durability_state = "dry_run"
         warnings = []
     return {
-        "schema_version": PLAN_SCHEMA_VERSION,
+        "schema_version": REPORT_SCHEMA_VERSION,
         "ok": True,
         "mode": "apply" if apply else "dry-run",
         "database": str(database_path),
@@ -2416,7 +2466,15 @@ def main(argv: list[str] | None = None) -> int:
             expected_output_sha256=args.expected_output_sha256,
         )
     except TrackingDatabaseMutationError as exc:
-        print(json.dumps({"schema_version": 1, "ok": False, "error": str(exc)}))
+        print(
+            json.dumps(
+                {
+                    "schema_version": REPORT_SCHEMA_VERSION,
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+        )
         print(f"tracking-database mutation failed: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))

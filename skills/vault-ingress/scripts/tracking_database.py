@@ -33,6 +33,9 @@ from source_alias_contract import SourceAliasError, validate_alias_database
 from source_identity_matching import parse_catalog_date, upload_predates_catalog
 
 
+# Plan v2 adds duplicate-group pointer clears to sever_pptx_talk_binding.
+MUTATION_PLAN_SCHEMA_VERSION = 2
+
 LEGACY_TRACKING_DATABASE_SCHEMA_VERSION = 0
 # The root shape before the `markdown_decks` collection (#318). A top-level key
 # is part of the ROOT record's shape, and a version on each nested deck record

@@ -68,7 +68,7 @@ Construct a strict JSON mutation plan using the reviewed record:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "mutations": [{
     "kind": "record_source_alias",
     "record": "replace this placeholder with the complete reviewed record",
