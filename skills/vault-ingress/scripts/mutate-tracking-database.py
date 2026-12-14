@@ -32,7 +32,7 @@ from tracking_database import (
     IMPROVEMENT_GOAL_REQUIRED_FIELDS as OWNER_IMPROVEMENT_GOAL_REQUIRED_FIELDS,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     PPTX_CATALOG_V3_REQUIRED_FIELDS,
-    validate_pptx_visual_evidence,
+    validate_pptx_visual_fields,
     RESOURCE_RECORD_SCHEMA_VERSION,
     RESOURCE_REQUIRED_FIELDS as OWNER_RESOURCE_REQUIRED_FIELDS,
     THUMBNAIL_RECORD_SCHEMA_VERSION,
@@ -67,11 +67,15 @@ from pptx_discovery_contract import (
     validate_pptx_directory_exclusions,
 )
 from pptx_catalog_assessment import (
+    pptx_identity_inputs_fingerprint,
     resolve_talk_filename,
     resolved_talk_filenames,
     talks_by_filename,
 )
-from pptx_talk_identity import binding_refusal
+from pptx_talk_identity import (
+    binding_refusal,
+    clear_pptx_identity_assessments,
+)
 from source_identity_matching import parse_catalog_date, pinned_provider_title
 from source_alias_contract import (
     PRIOR_SOURCE_FIELDS,
@@ -1946,10 +1950,8 @@ def _apply_record_pptx(
         required=PPTX_REQUIRED_FIELDS,
         label=record_label,
     )
-    # Per-kind: pptx_catalog is at v2 while the other typed owner collections
-    # remain on OWNER_RECORD_SCHEMA_VERSION. Only a v2 write can carry the
-    # extractor-generation binding, so the owner writer accepts nothing older —
-    # a new record must never reintroduce an unattributable visual claim.
+    # Require the current catalog version so every new write carries the
+    # extractor-generation binding and talk identity assessment.
     if not json_values_equal(
         record["schema_version"], PPTX_CATALOG_RECORD_SCHEMA_VERSION
     ):
@@ -1963,26 +1965,11 @@ def _apply_record_pptx(
             f"mutations[{index}].record.matched must be boolean"
         )
     _exact_integer(record["slide_count"], f"{record_label}.slide_count")
-    if type(record["visual_extracted"]) is not bool:
-        raise TrackingDatabaseMutationError(
-            f"{record_label}.visual_extracted must be boolean"
-        )
-    # The database assessment deliberately does not validate a receipt's shape
-    # — a malformed one is a per-record evidence warning for readers, never
-    # unusable owner state. The writer is where it must be fatal: a record
-    # that cannot be proven is a record that must not be persisted.
+    # Readers tolerate malformed receipts so the writer can repair those rows.
     try:
-        succeeded = validate_pptx_visual_evidence(
-            record["visual_evidence"], f"{record_label}.visual_evidence"
-        )
+        validate_pptx_visual_fields(record, record_label)
     except TrackingDatabaseError as exc:
         raise TrackingDatabaseMutationError(str(exc)) from exc
-    if record["visual_extracted"] != succeeded:
-        raise TrackingDatabaseMutationError(
-            f"{record_label}.visual_extracted must mirror whether "
-            f"visual_evidence records a succeeded extraction ({succeeded!r}), "
-            f"got {record['visual_extracted']!r}"
-        )
     talk_filename = record.get("talk_filename")
     if talk_filename is not None:
         talk_filename = _nonempty(
@@ -2233,6 +2220,7 @@ def build_candidate(
         raise TrackingDatabaseMutationError(str(exc)) from exc
     candidate = copy.deepcopy(database)
     _validate_database_shape(candidate)
+    identity_inputs_before = pptx_identity_inputs_fingerprint(database)
     if len(mutations) != 1 and any(
         mutation.get("kind") == "promote_source_alias" for mutation in mutations
     ):
@@ -2287,6 +2275,15 @@ def build_candidate(
                 f"mutations[{index}].kind {kind!r} is unsupported"
             )
     _validate_database_shape(candidate)
+    if pptx_identity_inputs_fingerprint(candidate) != identity_inputs_before:
+        for row, previous in clear_pptx_identity_assessments(candidate):
+            _record_change(
+                changes,
+                kind="clear_pptx_identity_assessment",
+                identity=row["pptx_path"],
+                before={"identity_assessment": previous},
+                after={"identity_assessment": row["identity_assessment"]},
+            )
     try:
         require_current_tracking_database(candidate)
     except TrackingDatabaseError as exc:

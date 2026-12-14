@@ -9,10 +9,19 @@ same way, or a deck could be proven by one and contradicted by the other.
 from __future__ import annotations
 
 from collections import defaultdict
+import hashlib
+import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from pptx_talk_identity import SIGNAL_UNKNOWN, TalkIdentityAssessment
+from pptx_talk_identity import (
+    SIGNAL_UNKNOWN,
+    TalkIdentityAssessment,
+    normalized_talk_title,
+    speaker_name_pattern,
+    talk_year,
+)
+from source_identity_matching import event_alias
 from tracking_database_io import TrackingDatabaseIOError
 
 DATABASE_BASENAME = "tracking-database.json"
@@ -72,6 +81,13 @@ def resolved_talk_filenames(talks: Mapping[str, Mapping[str, Any]]) -> dict[str,
     return resolved
 
 
+def duplicate_relation(talk: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    relation = talk.get("source_relation")
+    if isinstance(relation, Mapping) and relation.get("type") == "duplicate":
+        return relation
+    return None
+
+
 def resolve_talk_filename(
     talks: Mapping[str, Mapping[str, Any]],
     filename: str,
@@ -86,8 +102,8 @@ def resolve_talk_filename(
         if current not in talks or current in visited:
             return None
         visited.add(current)
-        relation = talks[current].get("source_relation")
-        if not isinstance(relation, Mapping) or relation.get("type") != "duplicate":
+        relation = duplicate_relation(talks[current])
+        if relation is None:
             resolved[current] = current
             break
         target = relation.get("target_filename")
@@ -138,6 +154,30 @@ def configured_speaker_name(database: Mapping[str, Any]) -> object:
     """The name as it appears on slides, or None when the vault records none."""
     config = database.get("config")
     return config.get("speaker_name") if isinstance(config, Mapping) else None
+
+
+def pptx_identity_inputs_fingerprint(database: Mapping[str, Any]) -> str:
+    """Fingerprint the vault inputs to candidate resolution and identity signals."""
+    candidates = talks_by_filename(database)
+    resolved: dict[str, str] = {}
+    speaker = speaker_name_pattern(configured_speaker_name(database))
+    talks = []
+    # Keep candidate order because tied duplicate evidence uses the first record.
+    for filename, talk in candidates.items():
+        # A broken chain has no delivery. Leave its validation to the owner.
+        delivery = resolve_talk_filename(candidates, filename, resolved)
+        talks.append(
+            (
+                filename,
+                normalized_talk_title(talk.get("title"), speaker),
+                event_alias(talk.get("conference")),
+                talk_year(talk),
+                delivery,
+            )
+        )
+    inputs = (speaker.pattern if speaker is not None else None, talks)
+    encoded = json.dumps(inputs, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def material_assessment(assessment: TalkIdentityAssessment) -> dict[str, Any]:

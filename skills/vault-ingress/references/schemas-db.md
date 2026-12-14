@@ -153,9 +153,15 @@ v2, and v3.
   For a matched proof, preflight and the writer verify that any alias supplying
   those signals still resolves to the selected talk. A cleared or retargeted
   relation, or a missing alias, refuses as `identity_evidence_relation_changed`
-  if the alias no longer resolves to that talk. The identity sweep re-assesses
-  unproven bindings even when deck bytes are unchanged. Complete v2 and v3
-  assessments refuse as `identity_assessment_schema_unsupported`.
+  if the alias no longer resolves to that talk.
+- v5 records vocabulary changes as `review_required` with
+  `identity_invalidated_by_vocabulary_change`. It keeps the catalog binding,
+  clears the selected talk, evidence talk, and source identity to `null`,
+  and empties `candidates`. Migration alone writes
+  `identity_unassessed_legacy_binding` for bindings that predate assessments.
+  Complete v2 through v4 assessments refuse as
+  `identity_assessment_schema_unsupported`. The identity sweep re-assesses
+  unproven bindings even when deck bytes are unchanged.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
   live deck, so a deck swapped at the same path is caught. The writer never
@@ -461,7 +467,7 @@ customization, not the owner default. See the
       }
     },
     "identity_assessment": {
-      "schema_version": 4,
+      "schema_version": 5,
       "pptx_path": "Conference/Year/Talk Name.pptx",
       "verdict": "matched",
       "artifact_role": "delivery",
@@ -908,18 +914,34 @@ transition it demands are named at the top of
 updates and human-approved conflict decisions stay separate paths; source lanes
 stay with `apply-source-repairs.py`.
 
+The tracking database mutator, shownotes scanner, and source repair writer
+compare the assessor's inputs before and after the transaction. These include
+ordered candidate filenames, normalized titles and conference aliases, delivery
+years, resolved duplicate targets, and the speaker pattern from
+`config.speaker_name`. If those inputs change, the transaction clears every
+stored proof, including any installed by `record_pptx` in the same plan.
+Equivalent edits and net-zero plans preserve proof. The mutator lists cleared
+deck paths in `changes`. Shownotes and source repair reports list them at the
+top level in `cleared_pptx_identity_assessments`.
+
+Bindings keep their links with the v5 invalidation marker. For readable decks,
+preflight reports `pptx_talk_binding_unproven` with
+`identity_invalidated_by_vocabulary_change`. The
+[PPTX identity sweep](bootstrap-and-preflight.md#scan-for-pptx-files) can
+re-prove confirmed bindings.
+
 Metadata mutations still require the current root. A standalone correction may
 use the [root-only owner migration](#root-only-owner-migration) first. Never
 recover, cancel, or restamp an active claim merely to permit a catalog edit.
 
 The command owns each operation's closed fields and record validation; do not
 reimplement those allowlists in skill prose. PPTX catalog records require exact
-integer `schema_version: 2`, since only v2 carries the visual-evidence
-generation binding; resource, thumbnail, and confirmed-intent records require
-exact integer `schema_version: 1`. A boolean or future version is
-not equivalent. Complete resource category counts must sum to `item_count`, and
-publishing scalar/identifier types are checked before patching. Run the plan without `--apply`,
-review its `changes`, then bind apply to that report's exact input hash:
+integer `schema_version: 3`, which carries the visual-evidence generation binding
+and the talk identity assessment. Resource, thumbnail, and confirmed-intent
+records require exact integer `schema_version: 1`. Complete resource category
+counts must sum to `item_count`, and publishing scalar and identifier types are
+checked before patching. Run the plan without `--apply`, review its `changes`,
+then bind apply to that report's exact input hash.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/mutate-tracking-database.py" \

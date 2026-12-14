@@ -42,6 +42,10 @@ def _load_script(module_name: str, filename: str):
 
 sweep = _load_script("sweep_pptx_talk_identity", "sweep-pptx-talk-identity.py")
 import pptx_deck_facts  # noqa: E402  (SCRIPTS joins sys.path above)
+from tracking_database import (  # noqa: E402
+    classify_pptx_visual_evidence,
+    pptx_visual_evidence_needs_extraction,
+)
 
 
 VOXXED_TALK = {
@@ -1394,6 +1398,304 @@ class TestProofPlan:
             is None
         )
 
+    @pytest.mark.parametrize(
+        "edited",
+        [
+            "selected",
+            "evidence",
+            "rival",
+            "rival_alias",
+            "omitted",
+            "noop",
+            "same_year",
+            "same_event_alias",
+            "empty_speaker",
+            "same_normalized_title",
+        ],
+    )
+    def test_reviewed_metadata_edit_clears_catalog_proofs(
+        self,
+        tmp_path: Path,
+        source_root: Path,
+        preflight_vault,
+        mutate_tracking_database,
+        edited: str,
+    ) -> None:
+        relative = deck(
+            source_root, "Voxxed Days Ticino/2025/DevOps for Developers.pptx"
+        )
+        selected = {**VOXXED_TALK, "title": ""}
+        unrelated = {"filename": "other.md"}
+        talks = [selected, DEVOXX_TALK, unrelated]
+        if edited == "evidence":
+            evidence = {
+                **selected,
+                "filename": "alias.md",
+                "source_relation": {
+                    "type": "duplicate",
+                    "target_filename": selected["filename"],
+                },
+            }
+            del selected["conference"]
+            talks.append(evidence)
+            edited_talk = evidence
+        elif edited == "rival_alias":
+            edited_talk = {
+                **VOXXED_TALK,
+                "filename": "rival-alias.md",
+                "date": "2024-01-17",
+                "source_relation": {
+                    "type": "duplicate",
+                    "target_filename": DEVOXX_TALK["filename"],
+                },
+            }
+            talks.append(edited_talk)
+        else:
+            edited_talk = {
+                "rival": DEVOXX_TALK,
+                "omitted": unrelated,
+                "noop": DEVOXX_TALK,
+            }.get(edited, selected)
+        payload = database(
+            [catalog_row(relative, selected["filename"])], talks, source_root
+        )
+        assert "speaker_name" not in payload["config"]
+        db_path = tmp_path / "tracking-database.json"
+        db_path.write_text(json.dumps(payload), encoding="utf-8")
+        initial_plan = sweep.execute(db_path, emit_mutations=True)["proof_plan"]
+        proven, _ = mutate_tracking_database.build_candidate(
+            payload, initial_plan["mutations"]
+        )
+        stored = proven["pptx_catalog"][0]["identity_assessment"]
+        candidates = {candidate["talk_filename"] for candidate in stored["candidates"]}
+        assert DEVOXX_TALK["filename"] in candidates
+        assert unrelated["filename"] not in candidates
+        if edited == "evidence":
+            assert stored["evidence_talk_filename"] == edited_talk["filename"]
+            assert edited_talk["filename"] not in candidates
+
+        if edited == "rival_alias":
+            assert edited_talk["filename"] not in candidates
+            assert stored["evidence_talk_filename"] != edited_talk["filename"]
+
+        original = json.dumps(proven)
+        db_path.write_text(original, encoding="utf-8")
+        stale_plan = sweep.execute(db_path, emit_mutations=True)["proof_plan"]
+        field, value = {
+            "rival_alias": ("date", "2025-01-17"),
+            "rival": ("title", "Microservices in Practice"),
+            "same_year": ("date", "2025-01-18"),
+            "same_event_alias": ("conference", "Voxxed Days Ticino 2025"),
+            "same_normalized_title": ("title", "DEVOPS for Developers!"),
+        }.get(edited, ("title", "DevOps for Developers"))
+        if edited == "same_normalized_title":
+            edited_talk = DEVOXX_TALK
+        mutation = {
+            "kind": "apply_reviewed_metadata",
+            "filename": edited_talk["filename"],
+            "expect": {field: edited_talk.get(field, {"$missing": True})},
+            "set": {field: value},
+        }
+        if edited == "empty_speaker":
+            mutation = {
+                "kind": "set_config",
+                "path": ["speaker_name"],
+                "expect": {"$missing": True},
+                "value": "",
+            }
+        plan = {
+            "schema_version": stale_plan["schema_version"],
+            "mutations": [mutation],
+        }
+        plan_path = tmp_path / "metadata-plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        dry_run = mutate_tracking_database.execute(
+            db_path, plan_path, apply=False, expected_sha256=None
+        )
+        cleared = [
+            change["identity"]
+            for change in dry_run["changes"]
+            if change["kind"] == "clear_pptx_identity_assessment"
+        ]
+        assert db_path.read_text(encoding="utf-8") == original
+        preserves_proof = edited in {
+            "noop",
+            "same_year",
+            "same_event_alias",
+            "empty_speaker",
+            "same_normalized_title",
+        }
+        assert cleared == ([] if preserves_proof else [relative])
+        applied = mutate_tracking_database.execute(
+            db_path, plan_path, apply=True, expected_sha256=dry_run["input_sha256"]
+        )
+        assert applied["changes"] == dry_run["changes"]
+        edited_database = json.loads(db_path.read_text(encoding="utf-8"))
+        [row] = edited_database["pptx_catalog"]
+        if not cleared:
+            if edited == "empty_speaker":
+                assert edited_database["config"]["speaker_name"] == ""
+            else:
+                edited_record = next(
+                    talk
+                    for talk in edited_database["talks"]
+                    if talk["filename"] == edited_talk["filename"]
+                )
+                assert edited_record[field] == value
+            assert row == proven["pptx_catalog"][0]
+            validator = preflight_vault.VaultPreflight(
+                edited_database, tmp_path, db_path
+            )
+            validator.config = edited_database["config"]
+            validator._check_pptx_talk_identity()
+            assert validator.findings == []
+            return
+
+        assert row == {
+            **proven["pptx_catalog"][0],
+            "identity_assessment": {
+                "schema_version": 5,
+                "pptx_path": relative,
+                "verdict": "review_required",
+                "artifact_role": "delivery",
+                "selected_talk_filename": None,
+                "evidence_talk_filename": None,
+                "reason_codes": ["identity_invalidated_by_vocabulary_change"],
+                "source_identity": None,
+                "candidates": [],
+            },
+        }
+        validator = preflight_vault.VaultPreflight(edited_database, tmp_path, db_path)
+        validator.config = edited_database["config"]
+        validator._check_pptx_talk_identity()
+        [finding] = validator.findings
+        assert finding["severity"] == "blocking"
+        assert finding["code"] == "pptx_talk_binding_unproven"
+        assert (
+            finding["actual"]["refusal"] == "identity_invalidated_by_vocabulary_change"
+        )
+        assert "Run the PPTX talk identity sweep" in finding["message"]
+        with pytest.raises(
+            mutate_tracking_database.TrackingDatabaseMutationError,
+            match=r"pptx_catalog\[.*\] precondition failed",
+        ):
+            mutate_tracking_database.build_candidate(
+                edited_database, stale_plan["mutations"]
+            )
+
+        refreshed = sweep.execute(db_path, emit_mutations=True)
+        if edited in {"rival_alias", "omitted"}:
+            [reassessed] = refreshed["rows"]
+            assert "identity_ambiguous_candidates" in reassessed["reason_codes"]
+            assert refreshed["proof_plan"]["mutations"] == []
+            return
+
+        assert refreshed["mutation_plan"]["mutations"] == []
+        [proof] = refreshed["proof_plan"]["mutations"]
+        repaired, _ = mutate_tracking_database.build_candidate(edited_database, [proof])
+        assessment = repaired["pptx_catalog"][0]["identity_assessment"]
+        assert assessment["verdict"] == "matched"
+        assert assessment["source_identity"] == stored["source_identity"]
+        assert assessment["candidates"] != stored["candidates"]
+        validator = preflight_vault.VaultPreflight(repaired, tmp_path, db_path)
+        validator.config = repaired["config"]
+        validator._check_pptx_talk_identity()
+        assert validator.findings == []
+
+    @pytest.mark.parametrize("scenario", ["record_pptx", "net_zero", "speaker_name"])
+    def test_proof_invalidation_uses_final_identity_inputs(
+        self,
+        tmp_path: Path,
+        source_root: Path,
+        mutate_tracking_database,
+        scenario: str,
+    ) -> None:
+        relative = "Voxxed Days Ticino/2025/DevOps for Developers.pptx"
+        speaker = "Art Vandelay"
+        rival = {"filename": "other.md", "title": "Unrelated Subject"}
+        if scenario == "speaker_name":
+            rival["title"] = f"The Story of {speaker}"
+        write_deck(
+            source_root,
+            relative,
+            full_deck_members(
+                slide_titles=[VOXXED_TALK["title"]],
+                runs=[VOXXED_TALK["title"], speaker],
+                slides=42,
+            ),
+        )
+        payload = database(
+            [catalog_row(relative, VOXXED_TALK["filename"])],
+            [VOXXED_TALK, rival],
+            source_root,
+        )
+        payload["config"]["speaker_name"] = speaker
+        db_path = tmp_path / "tracking-database.json"
+        db_path.write_text(json.dumps(payload), encoding="utf-8")
+        plan = sweep.execute(db_path, emit_mutations=True)["proof_plan"]
+        [record_proof] = plan["mutations"]
+        assert record_proof["record"]["identity_assessment"]["verdict"] == "matched"
+
+        metadata_edit = {
+            "kind": "apply_reviewed_metadata",
+            "filename": rival["filename"],
+            "expect": {"title": rival["title"]},
+            "set": {"title": VOXXED_TALK["title"]},
+        }
+        if scenario == "record_pptx":
+            plan["mutations"] = [metadata_edit, record_proof]
+        else:
+            payload, _ = mutate_tracking_database.build_candidate(
+                payload, [record_proof]
+            )
+            if scenario == "net_zero":
+                plan["mutations"] = [
+                    metadata_edit,
+                    {
+                        **metadata_edit,
+                        "expect": metadata_edit["set"],
+                        "set": metadata_edit["expect"],
+                    },
+                ]
+            else:
+                plan["mutations"] = [
+                    {
+                        "kind": "set_config",
+                        "path": ["speaker_name"],
+                        "expect": speaker,
+                        "delete": True,
+                    }
+                ]
+
+        db_path.write_text(json.dumps(payload), encoding="utf-8")
+        original = db_path.read_bytes()
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        dry_run = mutate_tracking_database.execute(
+            db_path, plan_path, apply=False, expected_sha256=None
+        )
+        assert db_path.read_bytes() == original
+        assert [
+            change["identity"]
+            for change in dry_run["changes"]
+            if change["kind"] == "clear_pptx_identity_assessment"
+        ] == ([] if scenario == "net_zero" else [relative])
+        applied = mutate_tracking_database.execute(
+            db_path, plan_path, apply=True, expected_sha256=dry_run["input_sha256"]
+        )
+        assert applied["changes"] == dry_run["changes"]
+        result = json.loads(db_path.read_bytes())
+        if scenario == "net_zero":
+            assert result == payload
+        else:
+            [row] = result["pptx_catalog"]
+            assert row["identity_assessment"]["reason_codes"] == [
+                "identity_invalidated_by_vocabulary_change"
+            ]
+            assert row["talk_filename"] == record_proof["record"]["talk_filename"]
+            [reassessed] = sweep.execute(db_path)["rows"]
+            assert "identity_ambiguous_candidates" in reassessed["reason_codes"]
+
     @pytest.mark.parametrize("version", [2, 3, 4])
     def test_the_sweep_reassesses_an_earlier_proof_for_unchanged_bytes(
         self, tmp_path: Path, source_root: Path, mutate_tracking_database, version: int
@@ -1402,7 +1704,8 @@ class TestProofPlan:
         row = catalog_row(good, VOXXED_TALK["filename"])
         original = sweep_rows([row], [VOXXED_TALK], source_root)[0]["assessment"]
         old_proof = sweep.stored_proof(original) | {"schema_version": version}
-        del old_proof["evidence_talk_filename"]
+        if version < 4:
+            del old_proof["evidence_talk_filename"]
         row.update(
             schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
             visual_evidence=None,
@@ -1416,13 +1719,96 @@ class TestProofPlan:
         (mutation,) = proof["mutations"]
         assert mutation["expect"] == row
         new_proof = mutation["record"]["identity_assessment"]
-        assert new_proof["schema_version"] == 4
+        assert new_proof["schema_version"] == 5
         assert new_proof["source_identity"] == old_proof["source_identity"]
         assert new_proof["candidates"] != old_proof["candidates"]
         candidate, _ = mutate_tracking_database.build_candidate(
             database([row], talks, source_root), proof["mutations"]
         )
         assert candidate["pptx_catalog"][0]["identity_assessment"] == new_proof
+
+    @pytest.mark.parametrize(
+        "change", ["none", "bytes", "delivery", "malformed", "mirror"]
+    )
+    def test_reproof_preserves_receipt_only_for_same_delivery_and_bytes(
+        self, tmp_path: Path, source_root: Path, mutate_tracking_database, change: str
+    ) -> None:
+        relative = deck(
+            source_root, "Voxxed Days Ticino/2025/DevOps for Developers.pptx"
+        )
+        row = catalog_row(relative, VOXXED_TALK["filename"])
+        talks = [VOXXED_TALK, DEVOXX_TALK]
+        [assessed] = sweep_rows([row], talks, source_root)
+        old_proof = sweep.stored_proof(assessed["assessment"]) | {"schema_version": 4}
+        artifact = tmp_path / "extraction.json"
+        artifact.write_bytes(b"{}")
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        receipt = {
+            "outcome": "succeeded",
+            "extractor_schema_version": 4,
+            "pipeline_version": "1.5.0",
+            "source_fingerprint": old_proof["source_identity"],
+            "artifact": {"path": artifact.name, "sha256": digest},
+        }
+        row.update(
+            schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+            identity_assessment=old_proof,
+            visual_extracted=True,
+            visual_evidence=receipt,
+        )
+
+        def classify(record):
+            return classify_pptx_visual_evidence(
+                record,
+                extractor_schema_version=4,
+                pipeline_version="1.5.0",
+                observed_source_fingerprint=sweep.read_deck_identity_facts(
+                    relative, source_root
+                ).source_identity,
+                observed_artifact_digest=digest,
+            )
+
+        assert classify(row) == "current"
+        if change == "malformed":
+            receipt["artifact"] = None
+        if change == "mirror":
+            row["visual_extracted"] = False
+        if change == "bytes":
+            deck(source_root, relative, slides=43)
+        _, proof = self._plans(tmp_path, source_root, [row], talks)
+        payload = database([row], talks, source_root)
+        (mutation,) = proof["mutations"]
+        if change == "delivery":
+            # The sweep severs unrelated bindings. Exercise its proof-record
+            # builder directly for a replacement that names a different delivery.
+            row.update(talk_filename=DEVOXX_TALK["filename"])
+            mutation = sweep._record_proof_mutation(
+                row,
+                VOXXED_TALK,
+                mutation["record"]["identity_assessment"],
+                sweep.resolved_talk_filenames(sweep.talks_by_filename(payload)),
+            )
+
+        assert mutation["expect"] == row
+        plan_path = tmp_path / "proof.json"
+        plan_path.write_text(json.dumps({**proof, "mutations": [mutation]}))
+        db_path = tmp_path / "tracking-database.json"
+        db_path.write_text(json.dumps(payload))
+        dry_run = mutate_tracking_database.execute(
+            db_path, plan_path, apply=False, expected_sha256=None
+        )
+        mutate_tracking_database.execute(
+            db_path, plan_path, apply=True, expected_sha256=dry_run["input_sha256"]
+        )
+        [updated] = json.loads(db_path.read_bytes())["pptx_catalog"]
+        assert updated["talk_filename"] == VOXXED_TALK["filename"]
+        assert updated["identity_assessment"]["schema_version"] == 5
+        preserved = change == "none"
+        classification = classify(updated)
+        assert classification == ("current" if preserved else "pending")
+        assert pptx_visual_evidence_needs_extraction(classification) == (not preserved)
+        assert updated["visual_evidence"] == (receipt if preserved else None)
+        assert updated["visual_extracted"] is preserved
 
     def test_two_decks_confirming_one_talk_prove_neither(
         self, tmp_path: Path, source_root: Path

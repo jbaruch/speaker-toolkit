@@ -487,7 +487,8 @@ def _refresh_disposition(
 
     A refresh replaces the receipt and keeps the binding. An unbound row needs only a
     readable deck the extraction still describes. A bound row also needs the fresh
-    assessment to prove the talk it already names, since the writer refuses a binding
+    assessment to prove the talk it already names, even if its stored assessment
+    was invalidated or uses an earlier schema. The writer refuses a binding
     whose assessment read different bytes than the receipt names, and that talk must
     not be claimed by another deck: the writer points the talk at this deck, which
     would silently move a binding nobody decided to move.

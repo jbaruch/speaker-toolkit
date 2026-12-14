@@ -547,11 +547,30 @@ def _needs_extraction_fixture(
     return database, _result(source_root, relative)
 
 
-@pytest.mark.parametrize("evidence", ["stale", "unknown_legacy", "pending"])
+@pytest.mark.parametrize(
+    ("evidence", "stored_proof"),
+    [
+        ("stale", "current"),
+        ("stale", "v4"),
+        ("stale", "invalidated"),
+        ("unknown_legacy", None),
+        ("pending", None),
+    ],
+)
 def test_a_cataloged_row_needing_extraction_gets_a_fresh_receipt(
-    tmp_path: Path, vault: Path, source_root: Path, evidence: str
+    tmp_path: Path,
+    vault: Path,
+    source_root: Path,
+    pptx_talk_identity,
+    evidence: str,
+    stored_proof: str | None,
 ) -> None:
     database, result = _needs_extraction_fixture(tmp_path, vault, source_root, evidence)
+    if stored_proof == "v4":
+        database["pptx_catalog"][0]["identity_assessment"]["schema_version"] = 4
+    elif stored_proof == "invalidated":
+        assert pptx_talk_identity.clear_pptx_identity_assessments(database)
+    _store(vault, database)
     extraction = _write_extraction(tmp_path, result)
 
     report = catalog_deck.execute(vault, extraction=extraction)
@@ -574,6 +593,7 @@ def test_a_cataloged_row_needing_extraction_gets_a_fresh_receipt(
         record["visual_evidence"]["source_fingerprint"] == result["input_fingerprint"]
     )
     assert record["identity_assessment"]["verdict"] == "matched"
+    assert record["identity_assessment"]["schema_version"] == 5
     assert (
         record["identity_assessment"]["source_identity"] == result["input_fingerprint"]
     )

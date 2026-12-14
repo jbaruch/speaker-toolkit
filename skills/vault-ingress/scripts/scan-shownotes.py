@@ -39,6 +39,8 @@ from ingress_contract import (
     parse_youtube_id,
     validate_talk_record_schemas,
 )
+from pptx_catalog_assessment import pptx_identity_inputs_fingerprint
+from pptx_talk_identity import clear_pptx_identity_assessments
 from shownotes_checkout import (
     filename_identity,
     CheckoutDecision,
@@ -852,10 +854,10 @@ def _existing_entry(
                 issues.append(rejection)
                 continue
         current = talk.get(field)
+        if current == candidate:
+            continue
         if current is None or current == "":
             patch[field] = candidate
-            continue
-        if current == candidate:
             continue
         if _catalog_values_agree(
             field,
@@ -952,6 +954,7 @@ def build_scan_report(
             "review_required": 0,
         },
         "entries": [],
+        "cleared_pptx_identity_assessments": [],
     }
     candidate_database = copy.deepcopy(database)
     if not location.enabled:
@@ -1044,10 +1047,17 @@ def build_scan_report(
             }
         )
 
+    for index, patch in updates:
+        candidate_database["talks"][index].update(copy.deepcopy(patch))
+    candidate_database["talks"].extend(copy.deepcopy(additions))
+    if pptx_identity_inputs_fingerprint(
+        candidate_database
+    ) != pptx_identity_inputs_fingerprint(database):
+        report["cleared_pptx_identity_assessments"] = [
+            row["pptx_path"]
+            for row, _ in clear_pptx_identity_assessments(candidate_database)
+        ]
     if apply_requested:
-        for index, patch in updates:
-            candidate_database["talks"][index].update(copy.deepcopy(patch))
-        candidate_database["talks"].extend(copy.deepcopy(additions))
         for entry in entries:
             if entry["disposition"] in {"add", "update"}:
                 entry["applied"] = True

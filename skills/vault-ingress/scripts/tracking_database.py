@@ -725,6 +725,22 @@ def validate_pptx_visual_evidence(value: object, label: str) -> bool:
     return succeeded
 
 
+def validate_pptx_visual_fields(record: Mapping[str, object], label: str) -> None:
+    """Validate the receipt and its success flag for a catalog write."""
+    visual_extracted = record["visual_extracted"]
+    if type(visual_extracted) is not bool:
+        raise TrackingDatabaseError(f"{label}.visual_extracted must be boolean")
+    succeeded = validate_pptx_visual_evidence(
+        record["visual_evidence"], f"{label}.visual_evidence"
+    )
+    if visual_extracted != succeeded:
+        raise TrackingDatabaseError(
+            f"{label}.visual_extracted must mirror whether "
+            f"visual_evidence records a succeeded extraction ({succeeded!r}), "
+            f"got {visual_extracted!r}"
+        )
+
+
 def classify_pptx_visual_evidence(
     record: Mapping[str, object],
     *,
