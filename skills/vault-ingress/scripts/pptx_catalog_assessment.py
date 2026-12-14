@@ -64,23 +64,39 @@ def resolved_talk_filenames(talks: Mapping[str, Mapping[str, Any]]) -> dict[str,
     """Resolve every talk to its delivery record, following explicit duplicate links."""
     resolved: dict[str, str] = {}
     for filename in talks:
-        current = filename
-        visited: set[str] = set()
-        while current not in resolved:
-            relation = talks[current].get("source_relation")
-            if not isinstance(relation, Mapping) or relation.get("type") != "duplicate":
-                resolved[current] = current
-                break
-            visited.add(current)
-            target = relation.get("target_filename")
-            if not isinstance(target, str) or target not in talks or target in visited:
-                raise TrackingDatabaseIOError(
-                    "PPTX identity requires an existing, acyclic duplicate target",
-                    reason_code="pptx_duplicate_target_invalid",
-                )
-            current = target
-        resolved.update(dict.fromkeys(visited, resolved[current]))
+        if resolve_talk_filename(talks, filename, resolved) is None:
+            raise TrackingDatabaseIOError(
+                "PPTX identity requires an existing, acyclic duplicate target",
+                reason_code="pptx_duplicate_target_invalid",
+            )
     return resolved
+
+
+def resolve_talk_filename(
+    talks: Mapping[str, Mapping[str, Any]],
+    filename: str,
+    resolved: dict[str, str] | None = None,
+) -> str | None:
+    """Follow one duplicate chain and return None for missing records or cycles."""
+    if resolved is None:
+        resolved = {}
+    current = filename
+    visited: set[str] = set()
+    while current not in resolved:
+        if current not in talks or current in visited:
+            return None
+        visited.add(current)
+        relation = talks[current].get("source_relation")
+        if not isinstance(relation, Mapping) or relation.get("type") != "duplicate":
+            resolved[current] = current
+            break
+        target = relation.get("target_filename")
+        if not isinstance(target, str):
+            return None
+        current = target
+    delivery = resolved[current]
+    resolved.update(dict.fromkeys(visited, delivery))
+    return delivery
 
 
 def candidate_talks(database: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -166,8 +182,7 @@ def stored_proof(assessment: Mapping[str, Any]) -> dict[str, Any]:
     The owner gate validates a closed key set. Report-only reading aids stay
     with the report.
     """
-    return {
-        key: value
-        for key, value in assessment.items()
-        if key not in {"candidates_assessed", "evidence_talk_filenames"}
-    }
+    proof = dict(assessment)
+    proof.pop("candidates_assessed", None)
+    proof.pop("evidence_talk_filenames", None)
+    return proof

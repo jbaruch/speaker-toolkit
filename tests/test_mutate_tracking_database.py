@@ -138,6 +138,7 @@ def _complete_plan() -> dict[str, Any]:
                         "verdict": "matched",
                         "artifact_role": "delivery",
                         "selected_talk_filename": "talk.md",
+                        "evidence_talk_filename": "talk.md",
                         "reason_codes": ["identity_matched"],
                         # The row carries no extraction evidence yet, so there
                         # is nothing to cross-check against — identity is

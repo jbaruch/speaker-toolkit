@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from datetime import date, datetime
+from functools import partial
 import json
 import math
 import os
@@ -96,6 +97,7 @@ from source_identity_matching import (
     titles_agree,
     upload_predates_catalog,
 )
+from pptx_catalog_assessment import resolve_talk_filename, talks_by_filename
 from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
 from pptx_talk_identity import (
     VERDICT_MATCHED,
@@ -432,6 +434,9 @@ class VaultPreflight:
         records = self.database.get("pptx_catalog")
         if not isinstance(records, list):
             return
+        resolve_evidence_talk = partial(
+            resolve_talk_filename, talks_by_filename(self.database)
+        )
         for index, record in enumerate(records):
             if not isinstance(record, dict):
                 continue
@@ -497,6 +502,7 @@ class VaultPreflight:
                     pptx_path=pptx_path,
                     talk_filename=talk_filename,
                     observed_source_identity=observed,
+                    resolve_evidence_talk=resolve_evidence_talk,
                 )
             if refusal is None:
                 continue

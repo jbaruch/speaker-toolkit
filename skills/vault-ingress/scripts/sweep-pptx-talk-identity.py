@@ -549,6 +549,7 @@ def move_mutations(
                 pptx_path=pptx_path,
                 talk_filename=target,
                 observed_source_identity=None,
+                resolve_evidence_talk=resolved.get,
             )
         ):
             continue

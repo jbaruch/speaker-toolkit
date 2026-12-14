@@ -558,6 +558,7 @@ class TestSerialization:
             "verdict",
             "artifact_role",
             "selected_talk_filename",
+            "evidence_talk_filename",
             "reason_codes",
             "source_identity",
             "candidates",

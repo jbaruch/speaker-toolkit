@@ -462,6 +462,7 @@ def _assess_deck(
             pptx_path=pptx_path,
             talk_filename=selected,
             observed_source_identity=observed,
+            resolve_evidence_talk=resolved_filenames.get,
         )
         if refusal is not None:
             return {

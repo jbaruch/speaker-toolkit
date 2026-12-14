@@ -31,7 +31,7 @@ from __future__ import annotations
 import posixpath
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping, Sequence, TypeGuard
+from typing import Any, Callable, Iterable, Mapping, Sequence, TypeGuard
 
 from source_identity_matching import (
     AMBIGUOUS_EVENT_ALIASES,
@@ -287,12 +287,21 @@ class TalkIdentityAssessment:
         return self.verdict == VERDICT_REVIEW_REQUIRED
 
     def as_json(self) -> dict[str, Any]:
+        evidence_filename = next(
+            (
+                candidate.evidence_talk_filename or candidate.talk_filename
+                for candidate in self.candidates
+                if candidate.talk_filename == self.selected_talk_filename
+            ),
+            None,
+        )
         return {
             "schema_version": PPTX_TALK_IDENTITY_SCHEMA_VERSION,
             "pptx_path": self.pptx_path,
             "verdict": self.verdict,
             "artifact_role": self.artifact_role,
             "selected_talk_filename": self.selected_talk_filename,
+            "evidence_talk_filename": evidence_filename,
             "reason_codes": list(self.reason_codes),
             "source_identity": (
                 dict(self.source_identity) if self.source_identity is not None else None
@@ -779,6 +788,7 @@ def unassessed_legacy_binding(pptx_path: str) -> dict[str, Any]:
         "verdict": VERDICT_REVIEW_REQUIRED,
         "artifact_role": ROLE_DELIVERY,
         "selected_talk_filename": None,
+        "evidence_talk_filename": None,
         "reason_codes": [REASON_UNASSESSED_LEGACY_BINDING],
         # Null rather than absent, for the same reason the candidates list is
         # empty rather than absent: migration read no bytes, and saying so is a
@@ -852,6 +862,7 @@ def binding_refusal(
     pptx_path: str,
     talk_filename: str,
     observed_source_identity: Mapping[str, Any] | None,
+    resolve_evidence_talk: Callable[[str], str | None] | None = None,
 ) -> str | None:
     """Say why an assessment fails to authorize a binding, or None if it does.
 
@@ -887,10 +898,12 @@ def binding_refusal(
     comparison — that is the fail-open shape the observation gate was made
     required to avoid. Preflight treats an unobservable deck as its own finding
     rather than as an absent observation.
+
+    Alias evidence requires a resolver backed by the current talk records.
     """
     if not isinstance(assessment, Mapping):
         return "identity_assessment_missing"
-    missing = {
+    required = {
         "schema_version",
         "pptx_path",
         "verdict",
@@ -899,11 +912,16 @@ def binding_refusal(
         "reason_codes",
         "source_identity",
         "candidates",
-    } - set(assessment)
-    if missing:
+    }
+    if required - set(assessment):
         return "identity_assessment_incomplete"
     if assessment["schema_version"] != PPTX_TALK_IDENTITY_SCHEMA_VERSION:
         return "identity_assessment_schema_unsupported"
+    required.add("evidence_talk_filename")
+    if required - set(assessment):
+        return "identity_assessment_incomplete"
+    if set(assessment) - required:
+        return "identity_assessment_unknown_fields"
     if assessment["verdict"] != VERDICT_MATCHED:
         return "identity_verdict_not_matched"
     if assessment["pptx_path"] != pptx_path:
@@ -920,6 +938,14 @@ def binding_refusal(
     table_refusal = _candidate_table_refusal(assessment["candidates"], talk_filename)
     if table_refusal is not None:
         return table_refusal
+    evidence_filename = assessment["evidence_talk_filename"]
+    if not isinstance(evidence_filename, str) or not evidence_filename.strip():
+        return "identity_evidence_talk_invalid"
+    if evidence_filename != talk_filename and (
+        resolve_evidence_talk is None
+        or resolve_evidence_talk(evidence_filename) != talk_filename
+    ):
+        return "identity_evidence_relation_changed"
     # Last, deliberately. Everything above asks whether the assessment is a
     # coherent proof at all; this asks whether it is a proof about the bytes
     # that are there now. Running it earlier would mask a malformed assessment

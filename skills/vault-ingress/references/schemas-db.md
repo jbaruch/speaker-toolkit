@@ -148,10 +148,14 @@ v2, and v3.
   cannot be upgraded — nothing recorded which bytes it read — so it refuses as
   `identity_assessment_incomplete` (no `source_identity`) and reads as unproven.
 - v3 applies the venue sibling-edition veto, invalidating v2 venue agreement.
-- v4 collapses duplicate-linked records to their target. Complete v2 and v3
-  assessments refuse as `identity_assessment_schema_unsupported` and read as
-  unproven.
-  The identity sweep re-assesses them even when the deck bytes are unchanged.
+- v4 collapses duplicate-linked records to their target and records
+  `evidence_talk_filename`, the talk whose signals supported the selection.
+  For a matched proof, preflight and the writer verify that any alias supplying
+  those signals still resolves to the selected talk. A cleared or retargeted
+  relation, or a missing alias, refuses as `identity_evidence_relation_changed`
+  if the alias no longer resolves to that talk. The identity sweep re-assesses
+  unproven bindings even when deck bytes are unchanged. Complete v2 and v3
+  assessments refuse as `identity_assessment_schema_unsupported`.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
   live deck, so a deck swapped at the same path is caught. The writer never
@@ -462,6 +466,7 @@ customization, not the owner default. See the
       "verdict": "matched",
       "artifact_role": "delivery",
       "selected_talk_filename": "2024-04-10-talk-slug.md",
+      "evidence_talk_filename": "2024-04-10-talk-slug.md",
       "reason_codes": ["identity_matched"],
       "source_identity": {
         "algorithm": "sha256",

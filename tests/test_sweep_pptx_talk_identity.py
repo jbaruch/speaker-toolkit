@@ -729,6 +729,81 @@ class TestCli:
 
 
 class TestDuplicateDeliveries:
+    @pytest.mark.parametrize(
+        ("repair", "selected_after_repair"),
+        [("clear", "alias.md"), ("retarget", "other.md"), ("remove", None)],
+    )
+    def test_preflight_and_writer_recheck_alias_evidence_before_sweep(
+        self,
+        tmp_path: Path,
+        source_root: Path,
+        preflight_vault,
+        mutate_tracking_database,
+        repair: str,
+        selected_after_repair: str | None,
+    ) -> None:
+        relative = deck(source_root, "JCON/Europe/2024/DevOps for Developers.pptx")
+        relation = {"type": "duplicate", "target_filename": "target.md"}
+        target = {"filename": "target.md", "date": "2024-05-16"}
+        alias = {
+            **target,
+            "filename": "alias.md",
+            "conference": "JCON",
+            "source_relation": relation,
+        }
+        other = {**target, "filename": "other.md"}
+        initial = database(
+            [catalog_row(relative, target["filename"])],
+            [target, alias, other],
+            source_root,
+        )
+        db_path = tmp_path / "tracking-database.json"
+        db_path.write_text(json.dumps(initial), encoding="utf-8")
+        report = sweep.execute(db_path, emit_mutations=True)
+        proof_mutations = report["proof_plan"]["mutations"]
+        proven, _ = mutate_tracking_database.build_candidate(initial, proof_mutations)
+        stored = proven["pptx_catalog"][0]["identity_assessment"]
+        assert stored["evidence_talk_filename"] == "alias.md"
+
+        def binding_findings():
+            validator = preflight_vault.VaultPreflight(proven, tmp_path, db_path)
+            validator.config = proven["config"]
+            validator._check_pptx_talk_identity()
+            return validator.findings
+
+        assert binding_findings() == []
+        for db in (initial, proven):
+            if repair == "clear":
+                del db["talks"][1]["source_relation"]
+            elif repair == "retarget":
+                db["talks"][1]["source_relation"] = relation | {
+                    "target_filename": "other.md"
+                }
+            else:
+                del db["talks"][1]
+
+        [finding] = binding_findings()
+        assert finding["code"] == "pptx_talk_binding_unproven"
+        assert finding["severity"] == "blocking"
+        assert finding["actual"]["refusal"] == "identity_evidence_relation_changed"
+        with pytest.raises(
+            mutate_tracking_database.TrackingDatabaseMutationError,
+            match="identity_evidence_relation_changed",
+        ):
+            mutate_tracking_database.build_candidate(initial, proof_mutations)
+
+        db_path.write_text(json.dumps(proven), encoding="utf-8")
+        reassessed = sweep.execute(db_path, emit_mutations=True)
+        [row] = reassessed["rows"]
+        assert row["assessment"]["source_identity"] == stored["source_identity"]
+        assert row["selected_talk_filename"] == selected_after_repair
+        assert reassessed["proof_plan"]["mutations"] == []
+        [sever] = reassessed["mutation_plan"]["mutations"]
+        assert sever["kind"] == "sever_pptx_talk_binding"
+        recovered, _ = mutate_tracking_database.build_candidate(proven, [sever])
+        assert recovered["pptx_catalog"][0]["talk_filename"] is None
+        assert recovered["pptx_catalog"][0]["identity_assessment"] is None
+
     @pytest.mark.parametrize("with_rival", [False, True])
     @pytest.mark.parametrize("target_date", ["2024-05-16", "2025-05-16"])
     def test_duplicate_only_venue_proves_the_target(
@@ -769,12 +844,16 @@ class TestDuplicateDeliveries:
             assert candidates[DEVOXX_TALK["filename"]]["signals"]["venue"] == "conflict"
         proof = sweep.stored_proof(row["assessment"])
         assert "evidence_talk_filenames" not in proof
+        assert proof["evidence_talk_filename"] == alias["filename"]
         assert (
             sweep.binding_refusal(
                 proof,
                 pptx_path=relative,
                 talk_filename=target["filename"],
                 observed_source_identity=None,
+                resolve_evidence_talk=sweep.resolved_talk_filenames(
+                    sweep.talks_by_filename({"talks": talks})
+                ).get,
             )
             is None
         )
@@ -1315,7 +1394,7 @@ class TestProofPlan:
             is None
         )
 
-    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("version", [2, 3, 4])
     def test_the_sweep_reassesses_an_earlier_proof_for_unchanged_bytes(
         self, tmp_path: Path, source_root: Path, mutate_tracking_database, version: int
     ) -> None:
@@ -1323,6 +1402,7 @@ class TestProofPlan:
         row = catalog_row(good, VOXXED_TALK["filename"])
         original = sweep_rows([row], [VOXXED_TALK], source_root)[0]["assessment"]
         old_proof = sweep.stored_proof(original) | {"schema_version": version}
+        del old_proof["evidence_talk_filename"]
         row.update(
             schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
             visual_evidence=None,

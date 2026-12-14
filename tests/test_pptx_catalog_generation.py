@@ -101,6 +101,7 @@ def _identity_assessment(**overrides) -> dict:
         "verdict": "matched",
         "artifact_role": "delivery",
         "selected_talk_filename": "2024-04-10-talk.md",
+        "evidence_talk_filename": "2024-04-10-talk.md",
         "reason_codes": ["identity_matched"],
         # v2 binds the verdict to the bytes it read, so a deck swapped at the
         # same path no longer inherits the proof (#176).

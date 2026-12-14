@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import copy
 from datetime import date
+from functools import partial
 import hashlib
 import json
 import os
@@ -65,7 +66,11 @@ from pptx_discovery_contract import (
     PptxDiscoveryContractError,
     validate_pptx_directory_exclusions,
 )
-from pptx_catalog_assessment import resolved_talk_filenames, talks_by_filename
+from pptx_catalog_assessment import (
+    resolve_talk_filename,
+    resolved_talk_filenames,
+    talks_by_filename,
+)
 from pptx_talk_identity import binding_refusal
 from source_identity_matching import parse_catalog_date, pinned_provider_title
 from source_alias_contract import (
@@ -1857,6 +1862,7 @@ def _record_source_fingerprint(record: Mapping[str, Any]) -> Mapping[str, Any] |
 def _require_bound_identity_assessment(
     assessment: object,
     *,
+    database: Mapping[str, Any],
     pptx_path: str,
     talk_filename: str | None,
     observed_source_identity: Mapping[str, Any] | None,
@@ -1904,6 +1910,9 @@ def _require_bound_identity_assessment(
         pptx_path=pptx_path,
         talk_filename=talk_filename,
         observed_source_identity=observed_source_identity,
+        resolve_evidence_talk=partial(
+            resolve_talk_filename, talks_by_filename(database)
+        ),
     )
     if refusal is not None:
         raise TrackingDatabaseMutationError(
@@ -1985,6 +1994,7 @@ def _apply_record_pptx(
         )
     _require_bound_identity_assessment(
         record.get("identity_assessment"),
+        database=database,
         pptx_path=pptx_path,
         talk_filename=talk_filename,
         observed_source_identity=_record_source_fingerprint(record),
