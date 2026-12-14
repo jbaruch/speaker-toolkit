@@ -40,8 +40,9 @@ from source_identity_matching import (
     event_alias,
     event_aliases_compatible,
     known_event_aliases,
+    normalized_expected_title,
+    normalized_title_agrees,
     normalized_words,
-    titles_agree,
 )
 
 
@@ -394,7 +395,7 @@ def classify_artifact_role(facts: DeckIdentityFacts) -> str:
     return ROLE_DELIVERY
 
 
-def _talk_year(talk: Mapping[str, Any]) -> str | None:
+def talk_year(talk: Mapping[str, Any]) -> str | None:
     """Resolve a talk's delivery year from its date, else its filename prefix.
 
     Both are recorded values. Neither consults the clock, so an assessment made
@@ -451,7 +452,7 @@ def _deck_venue_aliases(
     return aliases
 
 
-def _speaker_name_pattern(speaker_name: object) -> re.Pattern[str] | None:
+def speaker_name_pattern(speaker_name: object) -> re.Pattern[str] | None:
     """Match each word of the speaker's name; None when the vault records none."""
     if not isinstance(speaker_name, str):
         return None
@@ -468,19 +469,25 @@ def _without_speaker_name(text: str, pattern: re.Pattern[str] | None) -> str:
     return " ".join(pattern.sub(" ", text).split()).strip(" :,|-\u2013\u2014")
 
 
+def normalized_talk_title(
+    talk_title: object, pattern: re.Pattern[str] | None
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the title matcher inputs after stripping the speaker's name."""
+    if not isinstance(talk_title, str) or not talk_title.strip():
+        return (), ()
+    # A footer saying "Baruch Sadogursky" shares two significant words with every
+    # title naming the speaker, so it reads as agreement with a talk it says nothing
+    # about, and an undated rival then has nothing to contradict it.
+    return normalized_expected_title(_without_speaker_name(talk_title, pattern))
+
+
 def _title_signal(
     facts: DeckIdentityFacts,
     talk: Mapping[str, Any],
     _known_aliases: frozenset[EventAlias],
 ) -> str:
-    talk_title = talk.get("title")
-    if not isinstance(talk_title, str) or not talk_title.strip():
-        return SIGNAL_UNKNOWN
-    # A footer saying "Baruch Sadogursky" shares two significant words with every
-    # title naming the speaker, so it reads as agreement with a talk it says nothing
-    # about, and an undated rival then has nothing to contradict it.
-    talk_title = _without_speaker_name(talk_title, facts.speaker_name_pattern)
-    if not talk_title:
+    talk_title = normalized_talk_title(talk.get("title"), facts.speaker_name_pattern)
+    if not talk_title[0]:
         return SIGNAL_UNKNOWN
     observed = [
         text
@@ -497,7 +504,7 @@ def _title_signal(
     ]
     if not observed:
         return SIGNAL_UNKNOWN
-    if any(titles_agree(talk_title, text) for text in observed):
+    if any(normalized_title_agrees(talk_title, text) for text in observed):
         return SIGNAL_AGREE
     # A deck legitimately carries a punchier title than its catalog entry, so a
     # non-agreeing title is missing corroboration rather than contradiction.
@@ -543,16 +550,16 @@ def _delivery_year_signal(
     talk: Mapping[str, Any],
     _known_aliases: frozenset[EventAlias],
 ) -> str:
-    talk_year = _talk_year(talk)
-    if talk_year is None:
+    year = talk_year(talk)
+    if year is None:
         return SIGNAL_UNKNOWN
     path_years = _deck_path_years(facts)
     if path_years:
-        if talk_year in path_years:
+        if year in path_years:
             return SIGNAL_AGREE
         return SIGNAL_CONFLICT
     if facts.document_created_year is not None:
-        if facts.document_created_year == talk_year:
+        if facts.document_created_year == year:
             return SIGNAL_AGREE
         # A master edited or re-saved years later is normal, so a document
         # timestamp corroborates but never contradicts.
@@ -691,7 +698,7 @@ def assess_pptx_talk_identity(
     `resolved_filenames` maps duplicate records to their validated delivery targets.
     """
     facts = deck if isinstance(deck, DeckIdentityFacts) else deck_identity_facts(deck)
-    facts = replace(facts, speaker_name_pattern=_speaker_name_pattern(speaker_name))
+    facts = replace(facts, speaker_name_pattern=speaker_name_pattern(speaker_name))
     artifact_role = classify_artifact_role(facts)
     talks = list(candidates)
     # The candidate set is the vault's event vocabulary. A directory naming an
@@ -798,6 +805,26 @@ def unassessed_legacy_binding(pptx_path: str) -> dict[str, Any]:
         # a different statement from having assessed some and reported none.
         "candidates": [],
     }
+
+
+def clear_pptx_identity_assessments(
+    database: Mapping[str, Any],
+) -> list[tuple[dict[str, Any], Mapping[str, Any]]]:
+    """Mark stored proofs unassessed and return the changed rows and old proofs.
+
+    An edit can change any deck's candidate set, including candidates omitted
+    from its stored proof. Keep the binding so the sweep can re-prove it.
+    """
+    cleared = []
+    for record in database.get("pptx_catalog", []):
+        assessment = record.get("identity_assessment")
+        if not isinstance(assessment, Mapping):
+            continue
+        unassessed = unassessed_legacy_binding(record["pptx_path"])
+        if assessment != unassessed:
+            record["identity_assessment"] = unassessed
+            cleared.append((record, assessment))
+    return cleared
 
 
 _SOURCE_IDENTITY_FIELDS = ("algorithm", "digest", "size_bytes")

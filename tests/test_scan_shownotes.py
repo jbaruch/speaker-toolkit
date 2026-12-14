@@ -152,6 +152,7 @@ def test_dry_run_parses_jekyll_links_and_derives_exact_source_ids(
     }
     entry = report["entries"][0]
     assert entry["disposition"] == "add"
+    assert report["cleared_pptx_identity_assessments"] == []
     assert entry["proposal"] == {
         "filename": "2026-08-01-deterministic-ingress.md",
         "title": "Deterministic Ingress",
@@ -215,6 +216,8 @@ def test_apply_adds_only_complete_proposal_and_preserves_file_mode(
     )
     assert report["durability_state"] == "durable"
     assert report["entries"][0]["applied"] is True
+    assert report["cleared_pptx_identity_assessments"] == []
+    assert database["pptx_catalog"] == []
     assert database_path.stat().st_mode & 0o777 == 0o640
     assert not list(tmp_path.glob(".*.shownotes.tmp"))
 
@@ -248,6 +251,99 @@ def test_exact_filename_update_fills_only_empty_fields(tmp_path: Path) -> None:
         "video_url": video_url,
         "youtube_id": YOUTUBE_ID,
     }
+
+
+@pytest.mark.parametrize("change", ["video_backfill", "title_backfill", "add"])
+def test_scan_clears_proof_only_for_identity_changes(
+    tmp_path: Path, change: str
+) -> None:
+    identity = importlib.import_module("pptx_talk_identity")
+    site, talks_directory = _shownotes_site(tmp_path)
+    shownotes = _write_jekyll_talk(
+        talks_directory, video_url=f"https://www.youtube.com/watch?v={YOUTUBE_ID}"
+    )
+    talk: dict[str, object] = {
+        "filename": shownotes.name,
+        "title": "" if change == "title_backfill" else "Deterministic Ingress",
+        "conference": "TestConf",
+        "date": "2026-08-01",
+        "status": "pending",
+    }
+    other_talk = {**talk, "filename": "other.md", "title": "Other Delivery"}
+    if change == "add":
+        _write_jekyll_talk(
+            talks_directory,
+            filename="2026-08-02-new-delivery.md",
+            title="New Delivery",
+            date="2026-08-02",
+        )
+    path = _database_path(tmp_path, _local_config(site), talks=[talk, other_talk])
+    db = json.loads(path.read_text(encoding="utf-8"))
+    deck_path = "TestConf/2026/Deterministic Ingress.pptx"
+    proof = identity.assess_pptx_talk_identity(
+        {"pptx_path": deck_path, "document_title": "Deterministic Ingress"},
+        [talk],
+        source_identity={"algorithm": "sha256", "digest": "a" * 64, "size_bytes": 1},
+    ).as_json()
+    assert proof["verdict"] == "matched"
+    row = {
+        "schema_version": 3,
+        "pptx_path": deck_path,
+        "talk_filename": talk["filename"],
+        "matched": True,
+        "slide_count": 1,
+        "visual_extracted": False,
+        "visual_evidence": None,
+        "identity_assessment": proof,
+    }
+    other_path = "TestConf/2026/Other Delivery.pptx"
+    other_proof = identity.assess_pptx_talk_identity(
+        {"pptx_path": other_path, "document_title": "Other Delivery"},
+        [other_talk],
+        source_identity={"algorithm": "sha256", "digest": "b" * 64, "size_bytes": 1},
+    ).as_json()
+    assert other_proof["verdict"] == "matched"
+    other_row = {
+        **row,
+        "pptx_path": other_path,
+        "talk_filename": other_talk["filename"],
+        "identity_assessment": other_proof,
+    }
+    db["pptx_catalog"] = [row, other_row]
+    _write_json(path, db)
+    original = path.read_bytes()
+
+    dry_run = scan_shownotes.execute(path, apply_requested=False)
+    entries = dry_run["entries"]
+    assert [entry["disposition"] for entry in entries] == (
+        ["update", "add"] if change == "add" else ["update"]
+    )
+    assert all(
+        "cleared_pptx_identity_assessments" not in entry["changes"] for entry in entries
+    )
+    clears_proofs = change != "video_backfill"
+    assert dry_run["cleared_pptx_identity_assessments"] == (
+        [deck_path, other_path] if clears_proofs else []
+    )
+    assert path.read_bytes() == original
+    applied = scan_shownotes.execute(path, apply_requested=True)
+    assert [entry["changes"] for entry in applied["entries"]] == [
+        entry["changes"] for entry in entries
+    ]
+    assert (
+        applied["cleared_pptx_identity_assessments"]
+        == dry_run["cleared_pptx_identity_assessments"]
+    )
+    result = json.loads(path.read_text(encoding="utf-8"))
+    imported = next(t for t in result["talks"] if t["filename"] == shownotes.name)
+    assert imported["title"] == "Deterministic Ingress"
+    assert imported["youtube_id"] == YOUTUBE_ID
+    if clears_proofs:
+        row["identity_assessment"] = identity.unassessed_legacy_binding(deck_path)
+        other_row["identity_assessment"] = identity.unassessed_legacy_binding(
+            other_path
+        )
+    assert result["pptx_catalog"] == [row, other_row]
 
 
 def test_existing_metadata_conflict_stays_a_non_mutating_review_proposal(

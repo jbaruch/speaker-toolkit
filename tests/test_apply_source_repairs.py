@@ -85,6 +85,7 @@ def test_dry_run_reports_changes_without_writing(
     assert report["database_written"] is False
     assert report["durability_state"] == "dry_run"
     assert report["warnings"] == []
+    assert report["cleared_pptx_identity_assessments"] == []
     assert database_path.read_bytes() == before
 
 
@@ -109,6 +110,84 @@ def test_legacy_database_rejects_repair_dry_run_without_writing(
         apply_source_repairs.execute(database_path, plan_path, apply=False)
 
     assert database_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("retarget", [False, True])
+def test_duplicate_link_changes_clear_identity_proof(
+    apply_source_repairs, pptx_talk_identity, tmp_path, retarget
+):
+    database_path = tmp_path / "tracking-database.json"
+    plan_path = tmp_path / "plan.json"
+    database = base_database()
+    talk = database["talks"][0]
+    talk.update(title="Deterministic Ingress", conference="TestConf", date="2026-08-01")
+    other = {**talk, "filename": "other.md", "status": "pending"}
+    relation = {"type": "duplicate", "target_filename": "talk.md", "reason": "old"}
+    other["source_relation"] = relation
+    database["talks"].extend([other, {**talk, "filename": "rival.md"}])
+    deck_path = "TestConf/2026/Deterministic Ingress.pptx"
+    proof = pptx_talk_identity.assess_pptx_talk_identity(
+        {"pptx_path": deck_path, "document_title": talk["title"]},
+        [talk],
+        source_identity={"algorithm": "sha256", "digest": "a" * 64, "size_bytes": 1},
+    ).as_json()
+    assert proof["verdict"] == "matched"
+    row = {
+        "schema_version": 3,
+        "pptx_path": deck_path,
+        "talk_filename": "talk.md",
+        "matched": True,
+        "slide_count": 1,
+        "visual_extracted": False,
+        "visual_evidence": None,
+        "identity_assessment": proof,
+    }
+    database["pptx_catalog"] = [row]
+    write_json(database_path, database)
+    plan = {
+        "schema_version": 1,
+        "repairs": [
+            *repair_plan()["repairs"],
+            {
+                "filename": "other.md",
+                "reason": "reviewed duplicate evidence",
+                "expect": {"source_relation": relation},
+                "set": {
+                    "source_relation": {
+                        **relation,
+                        "target_filename": "rival.md" if retarget else "talk.md",
+                        "reason": "updated evidence",
+                    }
+                },
+            },
+        ],
+    }
+    write_json(plan_path, plan)
+    before = database_path.read_bytes()
+    dry_run = apply_source_repairs.execute(database_path, plan_path, apply=False)
+    assert [change["filename"] for change in dry_run["changes"]] == [
+        "talk.md",
+        "other.md",
+    ]
+    assert all(
+        "cleared_pptx_identity_assessments" not in change
+        for change in dry_run["changes"]
+    )
+    assert dry_run["cleared_pptx_identity_assessments"] == (
+        [deck_path] if retarget else []
+    )
+    assert database_path.read_bytes() == before
+    applied = apply_source_repairs.execute(database_path, plan_path, apply=True)
+    assert applied["changes"] == dry_run["changes"]
+    assert (
+        applied["cleared_pptx_identity_assessments"]
+        == dry_run["cleared_pptx_identity_assessments"]
+    )
+    if retarget:
+        row["identity_assessment"] = pptx_talk_identity.unassessed_legacy_binding(
+            deck_path
+        )
+    assert json.loads(database_path.read_bytes())["pptx_catalog"] == [row]
 
 
 def test_repair_cannot_create_unversioned_source_rejection(

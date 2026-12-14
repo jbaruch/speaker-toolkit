@@ -908,18 +908,34 @@ transition it demands are named at the top of
 updates and human-approved conflict decisions stay separate paths; source lanes
 stay with `apply-source-repairs.py`.
 
+The tracking database mutator, shownotes scanner, and source repair writer
+compare the assessor's inputs before and after the transaction. These include
+ordered candidate filenames, normalized titles and conference aliases, delivery
+years, resolved duplicate targets, and the speaker pattern from
+`config.speaker_name`. If those inputs change, the transaction clears every
+stored proof, including any installed by `record_pptx` in the same plan.
+Equivalent edits and net-zero plans preserve proof. The mutator lists cleared
+deck paths in `changes`. Shownotes and source repair reports list them at the
+top level in `cleared_pptx_identity_assessments`.
+
+Bindings keep their links with the unassessed marker, so preflight reports
+`pptx_talk_binding_unproven` with
+`identity_verdict_not_matched` for readable decks. The
+[PPTX identity sweep](bootstrap-and-preflight.md#scan-for-pptx-files) can
+re-prove confirmed bindings.
+
 Metadata mutations still require the current root. A standalone correction may
 use the [root-only owner migration](#root-only-owner-migration) first. Never
 recover, cancel, or restamp an active claim merely to permit a catalog edit.
 
 The command owns each operation's closed fields and record validation; do not
 reimplement those allowlists in skill prose. PPTX catalog records require exact
-integer `schema_version: 2`, since only v2 carries the visual-evidence
-generation binding; resource, thumbnail, and confirmed-intent records require
-exact integer `schema_version: 1`. A boolean or future version is
-not equivalent. Complete resource category counts must sum to `item_count`, and
-publishing scalar/identifier types are checked before patching. Run the plan without `--apply`,
-review its `changes`, then bind apply to that report's exact input hash:
+integer `schema_version: 3`, which carries the visual-evidence generation binding
+and the talk identity assessment. Resource, thumbnail, and confirmed-intent
+records require exact integer `schema_version: 1`. Complete resource category
+counts must sum to `item_count`, and publishing scalar and identifier types are
+checked before patching. Run the plan without `--apply`, review its `changes`,
+then bind apply to that report's exact input hash.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/mutate-tracking-database.py" \
