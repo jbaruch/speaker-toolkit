@@ -2687,10 +2687,10 @@ The owner performs no root stat, type probe, or recursive enumeration: an
 authenticated worker with fixed input, output, memory, process, and wall limits
 validates and scans the root, then returns a private schema-v2 root-relative
 manifest. Its authenticated request carries the validated exact-component
-directory-exclusion list and, when the supplied vault root is nested, the
-exact root-relative vault subtree. The response echoes the ordered component
-list and carries `complete` and `incomplete_reason_codes`. The owner checks
-the subtree against both returned files and skip receipts. It rejects a
+directory-exclusion list. The response echoes that exact ordered list and
+carries `complete` and `incomplete_reason_codes`. When the supplied vault root
+is nested, the request also carries the exact root-relative vault subtree.
+The owner checks the subtree against both returned files and skip receipts. It rejects a
 response whose policy differs, fabricates an exclusion receipt, returns
 evidence below an excluded directory, or nests a skip below another non-root
 skip. It independently recomputes completeness from `skipped[]`. Symlink and
