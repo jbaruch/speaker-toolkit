@@ -69,7 +69,7 @@ from pptx_catalog_assessment import (
     unbound_pptx_record,
     candidate_talks,
     catalog_source_digests,
-    source_sha256,
+    matches_catalog_original,
     delivery_deck_claims,
     configured_speaker_name,
     foreign_deck_claims,
@@ -187,7 +187,14 @@ def sweep_catalog(
     }
     if not isinstance(catalog, list):
         return []
-    stored_digests = catalog_source_digests(catalog, pptx_source_dir)
+    originals = catalog_source_digests(
+        catalog, pptx_source_dir, active_attestations(database)
+    )
+    bound_keys = {
+        deck_locator_key(row.get("pptx_path"), pptx_source_dir)
+        for row in catalog
+        if isinstance(row, Mapping) and row.get("talk_filename") is not None
+    }
     speaker_name = configured_speaker_name(database)
     rows: list[dict[str, Any]] = []
     for index, record in enumerate(catalog):
@@ -225,7 +232,6 @@ def sweep_catalog(
         # defeats any before/after comparison built on them.
         observed_identity = reading.source_identity
         decision = decisions.get(key)
-        digest = source_sha256(observed_identity)
         try:
             assessment = assess_pptx_talk_identity(
                 reading.facts,
@@ -235,8 +241,9 @@ def sweep_catalog(
                 source_identity=observed_identity,
                 speaker_name=speaker_name,
                 resolved_filenames=resolved,
-                identical_copy=digest is not None
-                and bool(stored_digests.get(digest, set()) - {key}),
+                identical_copy=matches_catalog_original(
+                    originals, observed_identity, key, bound=key in bound_keys
+                ),
             )
         except PptxTalkIdentityError as exc:
             # The prose names the rejected value, which came out of the

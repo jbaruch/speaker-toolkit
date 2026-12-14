@@ -1865,6 +1865,26 @@ def _entry_is_real_excluded_directory(entry, excluded):
         return False
 
 
+def _same_directory(path, other):
+    if os.fspath(path) == os.fspath(other):
+        return True
+    if os.fspath(path).casefold() != os.fspath(other).casefold():
+        return False
+    # Let the filesystem distinguish an alias from a distinct directory.
+    try:
+        return path.samefile(other)
+    except OSError:
+        return False
+
+
+def _matches_vault_subtree(root, relative, vault_subtree):
+    return relative == vault_subtree or (
+        root is not None
+        and vault_subtree is not None
+        and _same_directory(root / relative, root / vault_subtree)
+    )
+
+
 def _discover_pptx_files(
     directory, skip_patterns, directory_exclusions=(), *, vault_subtree=None
 ):
@@ -1902,9 +1922,9 @@ def _discover_pptx_files(
 
     def is_excluded(name, parent):
         relative = f"{parent}/{name}" if parent else name
-        return relative == vault_subtree or directory_component_is_excluded(
-            name, exclusions
-        )
+        return _matches_vault_subtree(
+            root, relative, vault_subtree
+        ) or directory_component_is_excluded(name, exclusions)
 
     def record_skip(path, reason):
         """Keep the worker's own closed manifest self-compatible."""
@@ -2152,7 +2172,7 @@ def _validated_relative_manifest_path(value, *, allow_root=False):
 
 
 def _decode_directory_manifest(
-    value, *, expected_directory_exclusions=(), vault_subtree=None
+    value, *, expected_directory_exclusions=(), vault_subtree=None, root=None
 ):
     """Decode only the closed, authenticated directory-worker body."""
     try:
@@ -2205,7 +2225,13 @@ def _decode_directory_manifest(
             reason_code="pptx_batch_manifest_invalid",
         )
     exclusion_identities = {component.casefold() for component in expected_exclusions}
-    vault_prefix = f"{vault_subtree}/" if vault_subtree is not None else None
+    vault_depth = len(vault_subtree.split("/")) if vault_subtree is not None else 0
+
+    def has_vault_prefix(components):
+        return vault_depth > 0 and _matches_vault_subtree(
+            root, "/".join(components[:vault_depth]), vault_subtree
+        )
+
     raw_files = value.get("files")
     raw_skipped = value.get("skipped")
     if (
@@ -2280,7 +2306,7 @@ def _decode_directory_manifest(
         if path == ".":
             continue
         components = path.split("/")
-        if (vault_prefix is not None and path.startswith(vault_prefix)) or any(
+        if has_vault_prefix(components[:-1]) or any(
             component.casefold() in exclusion_identities
             for component in components[:-1]
         ):
@@ -2291,7 +2317,7 @@ def _decode_directory_manifest(
         if (
             item["reason"] == "pptx_batch_directory_excluded"
             and components[-1].casefold() not in exclusion_identities
-            and path != vault_subtree
+            and not has_vault_prefix(components)
         ):
             raise PptxEvidenceError(
                 "directory worker fabricated an exclusion receipt",
@@ -2300,10 +2326,7 @@ def _decode_directory_manifest(
     for relative in files:
         components = relative.split("/")
         if (
-            (
-                vault_prefix is not None
-                and (relative == vault_subtree or relative.startswith(vault_prefix))
-            )
+            has_vault_prefix(components)
             or any(
                 component.casefold() in exclusion_identities
                 for component in components[:-1]
@@ -2419,6 +2442,7 @@ def _run_supervised_directory_discovery(
         result.payload,
         expected_directory_exclusions=exclusions,
         vault_subtree=vault_subtree,
+        root=Path(root),
     )
 
 
@@ -2582,19 +2606,18 @@ def batch_extract(
     root = Path(_validated_directory_root(directory))
     vault_subtree = None
     if vault_root is not None:
-        try:
-            # Both roots are supplied by the vault workflow. Keep the owner
-            # filesystem-free until it has an authenticated manifest.
-            relative_vault = Path(os.path.abspath(vault_root)).relative_to(
-                Path(os.path.abspath(root))
-            )
-        except ValueError:
-            pass
-        else:
+        resolved_root = Path(os.path.realpath(root))
+        resolved_vault = Path(os.path.realpath(vault_root))
+        for ancestor in (resolved_vault, *resolved_vault.parents):
+            # Compare actual identity when the source prefix differs in case.
+            if not _same_directory(ancestor, resolved_root):
+                continue
+            relative_vault = resolved_vault.relative_to(ancestor)
             if relative_vault.parts:
                 vault_subtree = _validated_relative_manifest_path(
                     relative_vault.as_posix()
                 )
+            break
     (
         relative_files,
         skipped,

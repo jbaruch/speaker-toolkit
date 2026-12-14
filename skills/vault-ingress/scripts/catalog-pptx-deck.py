@@ -87,6 +87,7 @@ from pptx_catalog_assessment import (
     plan_binding_sever,
     candidate_talks,
     catalog_source_digests,
+    matches_catalog_original,
     source_sha256,
     delivery_deck_claims,
     configured_speaker_name,
@@ -415,7 +416,7 @@ def _assess_deck(
     resolved_filenames: Mapping[str, str],
     attestation: Mapping[str, Any] | None,
     speaker_name: object,
-    stored_digests: Mapping[str, set[DeckKey]],
+    identical_copy: bool,
     identical_peers: Sequence[str],
 ) -> dict[str, Any]:
     """Assess one deck. The caller still applies the cross-deck rules."""
@@ -437,11 +438,6 @@ def _assess_deck(
             "disposition": DISPOSITION_STALE,
             "reason_codes": ["extraction_source_fingerprint_differs"],
         }
-    digest = source_sha256(observed)
-    key = deck_locator_key(pptx_path, source_root)
-    identical_copy = digest is not None and bool(
-        stored_digests.get(digest, set()) - {key}
-    )
     try:
         assessment = assess_pptx_talk_identity(
             reading.facts,
@@ -666,18 +662,35 @@ def plan_decks(
         if relative is not None:
             by_path[deck_locator_key(relative, source_root)] = (relative, result)
     refresh_keys = {deck_locator_key(path, source_root) for path in needs_refresh}
-    stored_digests = catalog_source_digests(catalog, source_root)
-    for key, (_, result) in by_path.items():
+    active = active_attestations(database)
+    originals = catalog_source_digests(catalog, source_root, active)
+    bound_keys = {
+        deck_locator_key(row.get("pptx_path"), source_root)
+        for row in catalog
+        if isinstance(row, Mapping) and row.get("talk_filename") is not None
+    }
+    identical_copies = {
+        key
+        for key, (_, result) in by_path.items()
+        if matches_catalog_original(
+            originals, result.get("input_fingerprint"), key, bound=key in bound_keys
+        )
+    }
+    for key in by_path:
         row = cataloged.get(key)
         if row is None:
             continue
         decision = decisions.get(key)
-        digest = source_sha256(result.get("input_fingerprint"))
+        is_copy = row.get("artifact_role") == ROLE_COPY
         if decision and decision["role"] == ROLE_COPY:
-            if row.get("artifact_role") != ROLE_COPY:
+            if not is_copy:
                 refresh_keys.add(key)
-        elif row.get("artifact_role") == ROLE_COPY and (
-            digest is None or not stored_digests.get(digest, set()) - {key}
+        elif is_copy and key not in identical_copies:
+            refresh_keys.add(key)
+        elif (
+            not is_copy
+            and key in identical_copies
+            and (decision is None or decision["role"] == ROLE_DELIVERY)
         ):
             refresh_keys.add(key)
     wanted = (
@@ -781,7 +794,7 @@ def plan_decks(
                 resolved_filenames=resolved,
                 attestation=decisions.get(key),
                 speaker_name=configured_speaker_name(database),
-                stored_digests=stored_digests,
+                identical_copy=key in identical_copies,
                 identical_peers=identical_paths.get(key, ()),
             )
             decks.append(entry)
@@ -789,7 +802,7 @@ def plan_decks(
         catalog,
         talks,
         resolved,
-        active_attestations(database),
+        active,
         source=source_root,
         copy_keys={
             deck_locator_key(deck["pptx_path"], source_root)
@@ -808,7 +821,23 @@ def plan_decks(
     mutations: list[dict[str, Any]] = []
     artifacts: dict[str, bytes] = {}
     cleared: set[str] = set()
-    for deck in decks:
+    # A reviewed copy can release the pointer needed by a new delivery in
+    # this batch. Apply that owner decision first, regardless of input order.
+    pointer_keys = {
+        deck_locator_key(talk["pptx_path"], source_root)
+        for talk in talks.values()
+        if talk.get("pptx_path")
+    }
+    for deck in sorted(
+        decks,
+        key=lambda deck: (
+            not (
+                deck.get("artifact_role") == ROLE_COPY
+                and REASON_OWNER in deck["reason_codes"]
+                and deck_locator_key(deck["pptx_path"], source_root) in pointer_keys
+            )
+        ),
+    ):
         disposition = deck["disposition"]
         if disposition not in {
             DISPOSITION_BIND,

@@ -80,6 +80,7 @@ from pptx_catalog_assessment import (
     attestation_conflicts,
     deck_claim_conflicts,
     catalog_source_digests,
+    matches_catalog_original,
     source_sha256,
     linked_source,
     readable_deck_pointer,
@@ -2138,6 +2139,15 @@ def _apply_record_pptx(
     decisions = latest_attestations(database, source)
     key = deck_locator_key(pptx_path, source)
     decision = decisions.get(key)
+    records = _collection(database, "pptx_catalog")
+    record_index, current = _find_unique_record(
+        records,
+        "pptx_path",
+        pptx_path,
+        label="pptx_catalog",
+        matches_identity=partial(refers_to, source_root=source),
+    )
+    bound = current is not None and current.get("talk_filename") is not None
     if is_copy:
         if record["artifact_role"] != ROLE_COPY or talk_filename is not None:
             raise TrackingDatabaseMutationError(
@@ -2155,8 +2165,10 @@ def _apply_record_pptx(
         else:
             if observed_source_fingerprint(pptx_path, source) != fingerprint:
                 raise TrackingDatabaseMutationError("copy source fingerprint changed")
-            originals = catalog_source_digests(database.get("pptx_catalog", []), source)
-            if not originals.get(digest, set()) - {key}:
+            originals = catalog_source_digests(
+                records, source, active_attestations(database)
+            )
+            if not matches_catalog_original(originals, fingerprint, key, bound=bound):
                 raise TrackingDatabaseMutationError(
                     "copy no longer matches a cataloged source"
                 )
@@ -2225,19 +2237,23 @@ def _apply_record_pptx(
         source=source,
         label=f"{record_label}.identity_assessment",
     )
-    if talk_filename is not None:
-        digest = source_sha256(record["identity_assessment"]["source_identity"])
-        originals = catalog_source_digests(database.get("pptx_catalog", []), source)
-        if digest is not None and originals.get(digest, set()) - {key}:
+    if talk_filename is not None and not bound:
+        originals = catalog_source_digests(
+            records, source, active_attestations(database)
+        )
+        # A binding move severs the same deck earlier in this atomic plan.
+        # Keep that transition under the existing binding and owner checks.
+        if matches_catalog_original(
+            originals,
+            record["identity_assessment"]["source_identity"],
+            key,
+            bound=bound,
+        ) and not any(
+            change["kind"] == "sever_pptx_talk_binding"
+            and refers_to(change["identity"], pptx_path, source)
+            for change in changes
+        ):
             raise TrackingDatabaseMutationError("cannot bind a byte-identical copy")
-    records = _collection(database, "pptx_catalog")
-    record_index, current = _find_unique_record(
-        records,
-        "pptx_path",
-        pptx_path,
-        label="pptx_catalog",
-        matches_identity=partial(refers_to, source_root=source),
-    )
     _expect_value(
         exists=current is not None,
         actual=current,

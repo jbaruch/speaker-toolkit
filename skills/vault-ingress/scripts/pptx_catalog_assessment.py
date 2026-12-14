@@ -18,6 +18,7 @@ from typing import AbstractSet, Any, Callable, Collection, Iterable, Mapping, Se
 from pptx_talk_identity import (
     SIGNAL_UNKNOWN,
     ROLE_COPY,
+    ROLE_DELIVERY,
     TalkIdentityAssessment,
     normalized_talk_title,
     speaker_name_pattern,
@@ -152,26 +153,59 @@ def source_sha256(fingerprint: object) -> str | None:
 
 
 def catalog_source_digests(
-    catalog: Sequence[Any], source: object
+    catalog: Sequence[Any],
+    source: object,
+    attestations: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, set[DeckKey]]:
-    """Index stored source bytes, including originals that cannot be opened."""
+    """Index stored fingerprints of bound deliveries, including placeholders."""
+    non_delivery = {
+        deck_locator_key(decision["pptx_path"], source)
+        for decision in attestations
+        if decision["role"] != ROLE_DELIVERY
+    }
     digests: dict[str, set[DeckKey]] = defaultdict(set)
     for row in catalog:
-        if not isinstance(row, Mapping) or row.get("artifact_role") == ROLE_COPY:
+        if (
+            not isinstance(row, Mapping)
+            or row.get("talk_filename") is None
+            or row.get("artifact_role", ROLE_DELIVERY) != ROLE_DELIVERY
+        ):
             continue
         path = row.get("pptx_path")
         if not isinstance(path, str) or not path:
             continue
+        key = deck_locator_key(path, source)
+        if key in non_delivery:
+            continue
         evidence = row.get("visual_evidence")
         proof = row.get("identity_assessment")
+        if (
+            isinstance(proof, Mapping)
+            and proof.get("artifact_role", ROLE_DELIVERY) != ROLE_DELIVERY
+        ):
+            continue
         digest = None
         if isinstance(evidence, Mapping):
             digest = source_sha256(evidence.get("source_fingerprint"))
         if digest is None and isinstance(proof, Mapping):
             digest = source_sha256(proof.get("source_identity"))
         if digest is not None:
-            digests[digest].add(deck_locator_key(path, source))
+            digests[digest].add(key)
     return digests
+
+
+def matches_catalog_original(
+    originals: Mapping[str, set[DeckKey]],
+    fingerprint: object,
+    key: DeckKey,
+    *,
+    bound: bool,
+) -> bool:
+    """Match an unbound deck against a distinct original by stored digest."""
+    digest = source_sha256(fingerprint)
+    return (
+        not bound and digest is not None and bool(originals.get(digest, set()) - {key})
+    )
 
 
 def delivery_deck_claims(

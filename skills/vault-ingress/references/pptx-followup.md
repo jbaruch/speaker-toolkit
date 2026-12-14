@@ -121,7 +121,9 @@ patterns (colors, fonts, footers).
 3. Dry-run and apply `"$decision_plan"` through `mutate-tracking-database.py`
    using the dry-run hashes. Run `rm -- "$decision_plan"` when finished or
    abandoning the plan. Regenerate on changed expectations. Rerun
-   catalog for new decks or refreshes. For current rows rerun
+   `catalog-pptx-deck.py` after every copy decision, including when the
+   extraction receipt is current. Use catalog for new decks or refreshes
+   as well. For other decisions on current rows, rerun
    `sweep-pptx-talk-identity.py --emit-mutations` and review the applicable
    move, proof or sever plan before dry-run and apply. If preflight reports
    changed bytes, review the live deck again. If the deck is missing, use

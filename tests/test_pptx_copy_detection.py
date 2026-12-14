@@ -10,6 +10,7 @@ import pytest
 
 from test_catalog_pptx_deck import (
     DECK,
+    OTHER_TALK,
     SCRIPTS,
     TALK,
     _deck,
@@ -19,7 +20,7 @@ from test_catalog_pptx_deck import (
     catalog_deck,
     mutate,
 )
-from test_pptx_attestation import apply
+from test_pptx_attestation import apply, attest
 from test_sweep_pptx_talk_identity import sweep
 
 COPY = "Voxxed Days Ticino/2025/DevOps for Developers v2.pptx"
@@ -53,9 +54,14 @@ def test_stored_digest_uses_canonical_deck_identity_and_excludes_copies(tmp_path
     make_copy(tmp_path)
     identity = _result(tmp_path, original)["input_fingerprint"]
     rows = [
-        {"pptx_path": original, "identity_assessment": {"source_identity": identity}},
+        {
+            "pptx_path": original,
+            "talk_filename": TALK["filename"],
+            "identity_assessment": {"source_identity": identity},
+        },
         {
             "pptx_path": str(alias),
+            "talk_filename": TALK["filename"],
             "visual_evidence": {"source_fingerprint": identity},
         },
         {
@@ -233,3 +239,195 @@ def test_previously_cataloged_copy_is_reassessed_when_original_row_is_removed(tm
     db = apply(tmp_path, report["mutation_plan"])
     assert db["pptx_catalog"][0]["schema_version"] == 3
     assert db["talks"][0]["pptx_path"] == COPY
+
+
+def prepare_legacy_pair(root: Path, *, bound=False):
+    db = prepare_bound(root)
+    make_copy(root)
+    original = db["pptx_catalog"][0]
+    if not bound:
+        original = mutate.unbound_pptx_record(original)
+    db["pptx_catalog"].append({**original, "pptx_path": COPY})
+    (root / "tracking-database.json").write_text(json.dumps(db))
+    return db
+
+
+def test_unbound_v3_backup_does_not_unseat_bound_original(tmp_path):
+    prepare_legacy_pair(tmp_path)
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=COPY,
+            talk=None,
+            role="backup",
+            evidence="Verified the archived backup",
+        ),
+    )
+
+    report = sweep.execute(tmp_path, emit_mutations=True)
+    assert report["rows"][0]["disposition"] == "binding_confirmed"
+    assert report["mutation_plan"]["mutations"] == []
+
+
+def test_bound_legacy_duplicates_stay_in_rival_review(tmp_path):
+    db = prepare_legacy_pair(tmp_path, bound=True)
+
+    report = sweep.execute(tmp_path, emit_mutations=True)
+    assert [row["artifact_role"] for row in report["rows"]] == ["delivery", "delivery"]
+    assert report["mutation_plan"]["mutations"] == []
+    assert report["move_plan"]["mutations"] == []
+
+    extraction = _write_extraction(
+        tmp_path, _result(tmp_path, DECK), _result(tmp_path, COPY)
+    )
+    rows, mutations, _ = catalog_deck.plan_decks(
+        db,
+        json.loads(extraction.read_text())["results"],
+        source_root=tmp_path,
+        selected_decks=[],
+        artifact_dir=Path("artifacts"),
+        needs_refresh=[DECK, COPY],
+    )
+    assert [row["reason_codes"] for row in rows] == [
+        [catalog_deck.REASON_TALK_ALREADY_BOUND],
+        [catalog_deck.REASON_TALK_ALREADY_BOUND],
+    ]
+    assert mutations == []
+
+    # The apply-time copy check also allows a valid record for an already
+    # bound deck. Existing rival checks in the planners still control changes.
+    original = db["pptx_catalog"][0]
+    assert (
+        apply(
+            tmp_path,
+            {
+                "schema_version": report["proof_plan"]["schema_version"],
+                "mutations": [
+                    {
+                        "kind": "record_pptx",
+                        "expect": original,
+                        "record": original,
+                        "expect_talk_pptx_path": DECK,
+                    }
+                ],
+            },
+        )
+        == db
+    )
+
+
+@pytest.mark.parametrize("paths", [(DECK, COPY), (COPY, DECK)])
+def test_pending_copy_decision_allows_new_original_to_bind(tmp_path, paths):
+    prepare_bound(tmp_path)
+    make_copy(tmp_path)
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=DECK,
+            talk=None,
+            role="copy",
+            evidence="Reviewed which deck was delivered",
+        ),
+    )
+
+    report = catalog_deck.execute(
+        tmp_path,
+        extraction=_write_extraction(tmp_path, *(_result(tmp_path, p) for p in paths)),
+    )
+    assert {row["pptx_path"]: row["disposition"] for row in report["decks"]} == {
+        DECK: "catalog_unbound",
+        COPY: "bind",
+    }
+    db = apply(tmp_path, report["mutation_plan"])
+    copied, original = db["pptx_catalog"]
+    assert (
+        copied["schema_version"],
+        copied["artifact_role"],
+        copied["talk_filename"],
+    ) == (4, "copy", None)
+    assert original["talk_filename"] == TALK["filename"]
+    assert db["talks"][0]["pptx_path"] == COPY
+
+
+def test_default_catalog_upgrades_current_unbound_v3_match(tmp_path):
+    prepare_legacy_pair(tmp_path)
+
+    report = catalog_copy(tmp_path)
+    assert report["decks"][0]["artifact_role"] == "copy"
+    db = apply(tmp_path, report["mutation_plan"])
+    assert db["pptx_catalog"][0]["talk_filename"] == TALK["filename"]
+    assert db["pptx_catalog"][1]["schema_version"] == 4
+    assert db["pptx_catalog"][1]["artifact_role"] == "copy"
+
+
+def test_writer_can_restore_binding_after_both_legacy_rows_were_unbound(tmp_path):
+    db = prepare_legacy_pair(tmp_path, bound=True)
+    original = db["pptx_catalog"][0]
+    db["pptx_catalog"] = [mutate.unbound_pptx_record(row) for row in db["pptx_catalog"]]
+    db["talks"][0].pop("pptx_path")
+    (tmp_path / "tracking-database.json").write_text(json.dumps(db))
+
+    restored = apply(
+        tmp_path,
+        {
+            "schema_version": mutate.MUTATION_PLAN_SCHEMA_VERSION,
+            "mutations": [
+                {
+                    "kind": "record_pptx",
+                    "expect": db["pptx_catalog"][0],
+                    "record": original,
+                    "expect_talk_pptx_path": {"$missing": True},
+                }
+            ],
+        },
+    )
+    assert restored["talks"][0]["pptx_path"] == DECK
+    assert restored["pptx_catalog"][1]["talk_filename"] is None
+
+
+def test_writer_accepts_original_while_copy_attestation_is_pending(tmp_path):
+    prepare_bound(tmp_path)
+    make_copy(tmp_path)
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=DECK,
+            talk=None,
+            role="copy",
+            evidence="Verified the original was delivered from another path",
+        ),
+    )
+
+    report = catalog_copy(tmp_path)
+    db = apply(tmp_path, report["mutation_plan"])
+    assert db["pptx_catalog"][0]["schema_version"] == 3
+    assert db["pptx_catalog"][1]["talk_filename"] == TALK["filename"]
+    assert db["talks"][0]["pptx_path"] == COPY
+
+
+def test_owner_move_of_bound_legacy_duplicate_can_be_applied(tmp_path):
+    prepare_legacy_pair(tmp_path, bound=True)
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=DECK,
+            talk=OTHER_TALK["filename"],
+            role=None,
+            evidence="Reviewed which delivery this deck belongs to",
+        ),
+    )
+
+    report = sweep.execute(tmp_path, emit_mutations=True)
+    assert [mutation["kind"] for mutation in report["move_plan"]["mutations"]] == [
+        "sever_pptx_talk_binding",
+        "record_pptx",
+    ]
+    db = apply(tmp_path, report["move_plan"])
+    assert [row["talk_filename"] for row in db["pptx_catalog"]] == [
+        OTHER_TALK["filename"],
+        TALK["filename"],
+    ]

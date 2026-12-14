@@ -125,8 +125,12 @@ v2, v3, and v4.
   Other rows continue to use v3. Readers classify the v4 receipt through the same
   generation checks as v3. The writer verifies the copy's live fingerprint and
   requires a matching stored original or a current owner copy decision. Catalog
-  and sweep can use a stored fingerprint even while the original is unavailable.
-  Copy rows cannot supply an original's fingerprint for another copy.
+  and sweep match against the stored fingerprints of bound deliveries without an
+  active non-delivery owner decision. Only unbound decks can be classified as
+  copies automatically. Matching against stored fingerprints keeps copies
+  classified while the original is a placeholder or otherwise unavailable.
+  Changes to the original's file only affect the match when its catalog row is
+  refreshed or removed.
 - One predicate decides whether an assessment authorizes a binding —
   `binding_refusal` in `skills/vault-ingress/scripts/pptx_talk_identity.py`.
   The owner writer raises on it so an unproven binding is never persisted, and

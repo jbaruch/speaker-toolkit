@@ -3587,8 +3587,9 @@ def test_directory_worker_main_preserves_success_output_contract(
     assert captured.err == ""
 
 
+@pytest.mark.parametrize("vault_locator", ["direct", "symlink", "case_variant"])
 def test_directory_cli_prunes_the_nested_vault_and_keeps_siblings(
-    pptx_extraction, tmp_path, capsys
+    pptx_extraction, tmp_path, capsys, vault_locator
 ):
     vault = tmp_path / "client" / "vault"
     for relative in (
@@ -3600,9 +3601,24 @@ def test_directory_cli_prunes_the_nested_vault_and_keeps_siblings(
         path.parent.mkdir(parents=True, exist_ok=True)
         make_deck(1).save(path)
 
+    configured_vault = vault
+    if vault_locator == "symlink":
+        configured_vault = tmp_path / "vault-link"
+        configured_vault.symlink_to(vault, target_is_directory=True)
+    elif vault_locator == "case_variant":
+        configured_vault = tmp_path / "CLIENT" / "VAULT"
+        if not configured_vault.is_dir():
+            pytest.skip("requires a case-insensitive filesystem")
+
     assert (
         pptx_extraction.main(
-            ["--directory", str(tmp_path), "--vault-root", str(vault), "--no-ocr"]
+            [
+                "--directory",
+                str(tmp_path),
+                "--vault-root",
+                str(configured_vault),
+                "--no-ocr",
+            ]
         )
         == 0
     )
@@ -3612,6 +3628,11 @@ def test_directory_cli_prunes_the_nested_vault_and_keeps_siblings(
         "client/delivered.pptx",
         "another/vault/delivered.pptx",
     }
-    assert report["skipped"] == [
+    expected_skips = [
         {"path": "client/vault", "reason": "pptx_batch_directory_excluded"}
     ]
+    if vault_locator == "symlink":
+        expected_skips.insert(
+            0, {"path": "vault-link", "reason": "pptx_batch_symlink_rejected"}
+        )
+    assert report["skipped"] == expected_skips

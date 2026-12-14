@@ -230,9 +230,11 @@ accepts a single-deck extraction result.
 For directory extraction, use the bounded discovery entrypoint. It owns
 symlink/reparse-point rejection and aggregate file/input/output/wall budgets.
 Pass the resolved vault root with `--vault-root`. When the vault is a strict
-descendant of `pptx_source_dir`, discovery prunes that exact subtree before
-descending into it. Sibling directories remain eligible even if they share
-the vault directory's name.
+descendant of `pptx_source_dir` after resolving symlinks and filesystem case
+aliases, discovery prunes that exact subtree before descending into it. If
+the vault and source roots resolve to the same directory, the vault option
+does not prune it. Sibling directories remain eligible even if they share the
+vault directory's name.
 
 Read the exact `config.template_skip_patterns` and
 `config.pptx_directory_exclusions` arrays from the strict owner-read result.
@@ -282,9 +284,11 @@ Directory intent must remain explicit:
 do not omit `--directory` or
 pre-probe the root with `find`, a recursive glob, or a per-file loop. The bounded
 authenticated discovery worker owns root validation and enumeration. Report counts,
-then persist each reviewed result with a `record_pptx`
-mutation and `schema_version: 3`, including the exact prior catalog record and, for
-a match, the talk's exact prior `pptx_path` expectation. A record whose deck has
+then use `catalog-pptx-deck.py` to plan the reviewed writes. The owner catalog
+command emits `record_pptx` mutations with schema version 3 for ordinary
+records and version 4 for copies. Never hand-build either shape. The command
+includes the exact prior catalog record and, for a match, the talk's exact
+prior `pptx_path` expectation. A record whose deck has
 had no extraction attempt carries `visual_evidence: null`; a record claiming
 visual evidence carries the receipt binding extractor schema, pipeline version,
 exact source fingerprint, and artifact identity.
