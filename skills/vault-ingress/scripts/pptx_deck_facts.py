@@ -62,7 +62,8 @@ from artifact_locator import (
 )
 from pptx_catalog_selection import open_contained_descriptor
 
-DECK_FACTS_SCHEMA_VERSION = 1
+# v2 preserves the exact locator, including repeated spaces.
+DECK_FACTS_SCHEMA_VERSION = 2
 
 # Reason codes are closed. They report why a fact is absent, never what the
 # host filesystem or the archive's bytes look like (`no-secrets` -> Logging).
@@ -331,13 +332,15 @@ def read_deck_identity_facts(
     Returns a reading whose `facts` always at least names the deck, so a caller
     can hand it straight to `assess_pptx_talk_identity` regardless of outcome.
     """
-    path_text = _text(pptx_path)
-    if path_text is None:
+    # A locator is an exact catalog key. Collapsing whitespace or truncating
+    # it like slide prose can read a different file at decision time.
+    if not isinstance(pptx_path, str) or not pptx_path.strip():
         return DeckFactsReading(
             pptx_path="",
             facts={"pptx_path": ""},
             reason_code=DECK_FACTS_LOCATOR_INVALID,
         )
+    path_text = pptx_path
     facts: dict[str, Any] = {"pptx_path": path_text}
     descriptor = _resolve_descriptor(path_text, pptx_source_dir)
     if descriptor is None:

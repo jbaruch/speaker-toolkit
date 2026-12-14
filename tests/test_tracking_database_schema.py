@@ -2946,15 +2946,19 @@ def test_a_talk_declares_one_audio_recording(tracking_database):
         )
 
 
-def test_a_root_v4_database_is_legacy_and_migrates_to_v5(tracking_database):
+@pytest.mark.parametrize("version", [4, 5])
+def test_previous_roots_migrate_without_inventing_deck_decisions(
+    tracking_database, version
+):
     """The collection is a new top-level key, so it moves the root generation."""
     current = tracking_database.migrate_tracking_database(_legacy_database()).database
-    v4 = {**current, "schema_version": 4}
-    assessment = tracking_database.assess_tracking_database(v4)
+    previous = {**current, "schema_version": version}
+    assessment = tracking_database.assess_tracking_database(previous)
     assert assessment.usable is True
     assert assessment.state != "current"
-    migrated = tracking_database.migrate_tracking_database(v4)
-    assert migrated.database["schema_version"] == 5
+    migrated = tracking_database.migrate_tracking_database(previous)
+    assert migrated.database == current
+    assert "pptx_attestations" not in migrated.database
     assert tracking_database.assess_tracking_database(migrated.database).state == (
         "current"
     )

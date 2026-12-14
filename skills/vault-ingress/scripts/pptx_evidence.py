@@ -23,6 +23,7 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, cast
 from zlib import error as ZlibError
@@ -417,6 +418,55 @@ _PPTX_NATIVE_AUDIT_CACHE: dict[
     _PptxCacheKey,
     dict[str, object] | tuple[str, str, dict[str, object]],
 ] = {}
+
+
+@lru_cache(maxsize=128)
+def _case_insensitive_root(root: Path) -> bool:
+    """Probe the source volume once, even when the deck itself is gone."""
+    try:
+        root = root.resolve(strict=True)
+        swapped = root.name.swapcase()
+        if swapped != root.name:
+            return root.samefile(root.with_name(swapped))
+        # A numeric directory has no case variant. Probe an existing child.
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name.swapcase() != entry.name and not entry.is_symlink():
+                    return os.path.samefile(entry.path, root / entry.name.swapcase())
+    except (OSError, RuntimeError):
+        pass
+    return False
+
+
+def deck_locator_key(value: object, source: object) -> tuple[int, int] | str | None:
+    """Identify a deck without changing the policy for reading its bytes."""
+    try:
+        path = materialize_artifact_locator(value, source)
+    except ArtifactLocatorError:
+        # Preserve invalid text as a distinct claim, including foreign locators.
+        return value if isinstance(value, str) else None
+    try:
+        info = path.stat()
+    except OSError:
+        fallback = os.path.normcase(os.path.realpath(path))
+        root = materialize_native_root(source) if source is not None else path.parent
+        return fallback.casefold() if _case_insensitive_root(root) else fallback
+    return info.st_dev, info.st_ino
+
+
+def refers_to(pointer_or_locator: object, deck: object, source_root: object) -> bool:
+    """Compare a stored locator with a deck under the configured source root.
+
+    The key uses file identity for live paths and a normalized path for missing
+    paths. A missing path key cannot match the identity of a different live file.
+    """
+    if not isinstance(pointer_or_locator, str) or not pointer_or_locator:
+        return False
+    if not isinstance(deck, (str, Path)) or not deck:
+        return False
+    return deck_locator_key(pointer_or_locator, source_root) == deck_locator_key(
+        deck, source_root
+    )
 
 
 def sha256_bytes(blob: bytes) -> str:
@@ -1694,6 +1744,11 @@ def _run_bounded_private_worker(
     except (TypeError, ValueError, UnicodeError) as exc:
         raise _probe_failure("pptx_probe_malformed_result") from exc
     return decoder(raw)
+
+
+def validate_pptx_pointer_root(path: Path, trusted_root: Path) -> None:
+    """Apply the native evidence reader's bounded path checks without parsing slides."""
+    _run_bounded_metadata_worker(path, trusted_root=trusted_root)
 
 
 def _supervised_file_generation(

@@ -1204,15 +1204,14 @@ class TestDuplicateDeliveries:
                 "reason_code": "delivery_points_to_another_deck",
             }
         ]
+        assert report["mutation_plan"]["mutations"][0]["expect_pointers"] == {
+            conflicting_filename: second
+        }
         candidate, _ = mutate.build_candidate(
             payload, report["mutation_plan"]["mutations"]
         )
         assert candidate["pptx_catalog"][0]["talk_filename"] is None
-        assert {
-            talk["filename"]: talk["pptx_path"]
-            for talk in candidate["talks"]
-            if "pptx_path" in talk
-        } == {conflicting_filename: second}
+        assert all("pptx_path" not in talk for talk in candidate["talks"])
 
 
 class TestSeverPlan:
@@ -1554,7 +1553,7 @@ class TestProofPlan:
         assert row == {
             **proven["pptx_catalog"][0],
             "identity_assessment": {
-                "schema_version": 5,
+                "schema_version": 6,
                 "pptx_path": relative,
                 "verdict": "review_required",
                 "artifact_role": "delivery",
@@ -1696,7 +1695,7 @@ class TestProofPlan:
             [reassessed] = sweep.execute(db_path)["rows"]
             assert "identity_ambiguous_candidates" in reassessed["reason_codes"]
 
-    @pytest.mark.parametrize("version", [2, 3, 4])
+    @pytest.mark.parametrize("version", [2, 3, 4, 5])
     def test_the_sweep_reassesses_an_earlier_proof_for_unchanged_bytes(
         self, tmp_path: Path, source_root: Path, mutate_tracking_database, version: int
     ) -> None:
@@ -1719,7 +1718,7 @@ class TestProofPlan:
         (mutation,) = proof["mutations"]
         assert mutation["expect"] == row
         new_proof = mutation["record"]["identity_assessment"]
-        assert new_proof["schema_version"] == 5
+        assert new_proof["schema_version"] == 6
         assert new_proof["source_identity"] == old_proof["source_identity"]
         assert new_proof["candidates"] != old_proof["candidates"]
         candidate, _ = mutate_tracking_database.build_candidate(
@@ -1802,7 +1801,7 @@ class TestProofPlan:
         )
         [updated] = json.loads(db_path.read_bytes())["pptx_catalog"]
         assert updated["talk_filename"] == VOXXED_TALK["filename"]
-        assert updated["identity_assessment"]["schema_version"] == 5
+        assert updated["identity_assessment"]["schema_version"] == 6
         preserved = change == "none"
         classification = classify(updated)
         assert classification == ("current" if preserved else "pending")

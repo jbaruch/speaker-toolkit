@@ -28,7 +28,7 @@ from pptx_discovery_contract import (
     PptxDiscoveryContractError,
     validate_pptx_directory_exclusions,
 )
-from pptx_talk_identity import unassessed_legacy_binding
+from pptx_talk_identity import ARTIFACT_ROLES, ROLE_DELIVERY, unassessed_legacy_binding
 from source_alias_contract import SourceAliasError, validate_alias_database
 from source_identity_matching import parse_catalog_date, upload_predates_catalog
 
@@ -51,7 +51,9 @@ PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION = 3
 # The root shape before the `local_audio` collection (#485), for the same reason
 # as the three above: a top-level key is part of the ROOT record's shape.
 PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION = 4
-TRACKING_DATABASE_SCHEMA_VERSION = 5
+PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION = 5
+TRACKING_DATABASE_SCHEMA_VERSION = 6
+PPTX_ATTESTATION_RECORD_SCHEMA_VERSION = 1
 LEGACY_TALK_RECORD_SCHEMA_VERSION = 1
 FLAT_SCORE_TALK_RECORD_SCHEMA_VERSION = 5
 # The generation before the owner-reviewed title-equivalence ledger (#333).
@@ -155,6 +157,7 @@ READABLE_TRACKING_DATABASE_SCHEMA_VERSIONS = frozenset(
         PRE_SOURCE_ALIASES_TRACKING_DATABASE_SCHEMA_VERSION,
         PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION,
         PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION,
+        PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION,
         TRACKING_DATABASE_SCHEMA_VERSION,
     }
 )
@@ -1427,6 +1430,72 @@ def validate_markdown_deck(
         )
 
 
+def replaced_attestation_indices(value: Any) -> list[int]:
+    """Read superseded indices from current and earlier v1 decisions."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def validate_pptx_attestation(record: object, *, label: str) -> None:
+    if not isinstance(record, Mapping):
+        raise TrackingDatabaseError(f"{label} must be an object")
+    version = record.get("schema_version")
+    if type(version) is not int or version != PPTX_ATTESTATION_RECORD_SCHEMA_VERSION:
+        raise TrackingDatabaseError(f"{label} unsupported attestation schema_version")
+    kind = record.get("kind")
+    if kind not in ("decision", "retirement"):
+        raise TrackingDatabaseError(f"{label}.kind must be decision or retirement")
+    required = frozenset({"kind", "pptx_path", "decided_at", "evidence"})
+    if kind == "decision":
+        required |= {"source_identity", "talk_filename", "role", "replaces"}
+    _require_closed_shape(record, required=required, label=label)
+    path = _require_nonempty_string(record["pptx_path"], f"{label}.pptx_path")
+    try:
+        locator_kind = classify_artifact_locator(path)
+    except ArtifactLocatorError as exc:
+        raise TrackingDatabaseError(
+            f"{label}.pptx_path is invalid ({exc.reason_code})"
+        ) from exc
+    if (
+        locator_kind != "relative"
+        or PurePosixPath(path).as_posix() != path
+        or PurePosixPath(path).suffix.lower() != ".pptx"
+    ):
+        raise TrackingDatabaseError(f"{label}.pptx_path must be a relative deck path")
+    _require_nonempty_string(record["evidence"], f"{label}.evidence")
+    timestamp = _require_nonempty_string(record["decided_at"], f"{label}.decided_at")
+    try:
+        if dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is None:
+            raise ValueError
+    except ValueError as exc:
+        raise TrackingDatabaseError(
+            f"{label}.decided_at requires a timezone-aware timestamp"
+        ) from exc
+    if kind == "retirement":
+        return
+    _validate_pptx_source_fingerprint(
+        record["source_identity"], f"{label}.source_identity"
+    )
+    if "schema_version" in record["source_identity"]:
+        raise TrackingDatabaseError(f"{label}.source_identity has unknown fields")
+    filename = record["talk_filename"]
+    if filename is not None:
+        _require_nonempty_string(filename, f"{label}.talk_filename")
+    role = _require_nonempty_string(record["role"], f"{label}.role")
+    if role not in ARTIFACT_ROLES or (role == ROLE_DELIVERY) != (filename is not None):
+        raise TrackingDatabaseError(f"{label}.role conflicts with talk_filename")
+    replaces = replaced_attestation_indices(record["replaces"])
+    if (
+        any(type(index) is not int or index < 0 for index in replaces)
+        or len(set(replaces)) != len(replaces)
+        or (replaces and filename is None)
+    ):
+        raise TrackingDatabaseError(
+            f"{label}.replaces must contain distinct nonnegative delivery decision indices"
+        )
+
+
 def validate_local_audio_declaration(
     record: Mapping[str, object],
     *,
@@ -2008,6 +2077,38 @@ def assess_tracking_database(database: object) -> TrackingDatabaseAssessment:
         if isinstance(talk, Mapping)
     }
     known_filenames = set(talks_by_filename)
+    attestations = database.get("pptx_attestations", [])
+    if not isinstance(attestations, list):
+        raise TrackingDatabaseError("pptx_attestations must be an array")
+    active_attestation_indices: dict[str, int] = {}
+    for index, decision in enumerate(attestations):
+        label = f"pptx_attestations[{index}]"
+        validate_pptx_attestation(decision, label=label)
+        if (filename := decision.get("talk_filename")) is not None and (
+            filename not in known_filenames
+        ):
+            raise TrackingDatabaseError(f"{label}.talk_filename names no talk")
+        path = decision["pptx_path"]
+        if decision["kind"] == "retirement":
+            active_attestation_indices.pop(path, None)
+            continue
+        for replaces in replaced_attestation_indices(decision["replaces"]):
+            if replaces >= index:
+                raise TrackingDatabaseError(
+                    f"{label}.replaces must refer to an earlier decision"
+                )
+            displaced = attestations[replaces]
+            displaced_path = displaced["pptx_path"]
+            if (
+                active_attestation_indices.get(displaced_path) != replaces
+                or displaced_path == path
+                or displaced.get("talk_filename") is None
+            ):
+                raise TrackingDatabaseError(
+                    f"{label}.replaces must refer to an active delivery decision on another deck"
+                )
+            del active_attestation_indices[displaced_path]
+        active_attestation_indices[path] = index
     for index, equivalence in enumerate(equivalences):
         if not isinstance(equivalence, Mapping):
             raise TrackingDatabaseError(
@@ -2427,6 +2528,7 @@ def repair_missing_qr_schema_versions(database: object) -> TrackingDatabaseMigra
             PRE_SOURCE_ALIASES_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION,
+            PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION,
             TRACKING_DATABASE_SCHEMA_VERSION,
         }
         or (
@@ -2505,6 +2607,7 @@ def migrate_tracking_database_root(database: object) -> TrackingDatabaseMigratio
             PRE_SOURCE_ALIASES_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION,
+            PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION,
             TRACKING_DATABASE_SCHEMA_VERSION,
         }
         or database["config"]["schema_version"] != CONFIG_RECORD_SCHEMA_VERSION

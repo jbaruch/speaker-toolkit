@@ -593,7 +593,7 @@ def test_a_cataloged_row_needing_extraction_gets_a_fresh_receipt(
         record["visual_evidence"]["source_fingerprint"] == result["input_fingerprint"]
     )
     assert record["identity_assessment"]["verdict"] == "matched"
-    assert record["identity_assessment"]["schema_version"] == 5
+    assert record["identity_assessment"]["schema_version"] == 6
     assert (
         record["identity_assessment"]["source_identity"] == result["input_fingerprint"]
     )

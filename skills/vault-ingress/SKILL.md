@@ -221,13 +221,8 @@ to Step 7.
 ## Step 7 — Extract Remaining PPTX Visual Data
 
 Follow [PPTX Follow-up](references/pptx-followup.md). Run one bounded directory
-extraction — that invocation walks every eligible deck and takes no include
-list. `classify-pptx-evidence.py` decides what to do with the results: persist a
-new receipt only for the records it reports `needs_extraction`, and leave a
-`current` record's receipt untouched. Never decide from `visual_extracted`
-alone; a stale, legacy, or unverifiable record can carry `visual_extracted:
-true` and still need one. See
-[Bootstrap and Preflight](references/bootstrap-and-preflight.md).
+extraction with both config-derived argument sets from the
+[PPTX scan contract](references/bootstrap-and-preflight.md#scan-for-pptx-files).
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/pptx-extraction.py" \
@@ -235,13 +230,13 @@ true` and still need one. See
   {directory_exclusion_arguments}
 ```
 
-Use both exact config-derived argument sets from the
-[PPTX scan contract](references/bootstrap-and-preflight.md#scan-for-pptx-files).
-Safely extracted deck
-results in a partial schema-v1 directory envelope remain usable, but only
-`complete: true` authorizes a full-catalog or missing-deck conclusion. Use only
-current schema-v4, artifact-bound deck evidence and the reference's matching,
-rendered-page, OCR, and cross-talk rules. Proceed to Step 8.
+Use `classify-pptx-evidence.py` to refresh only `needs_extraction` receipts.
+Leave `current` receipts untouched. Require `complete: true` for full-catalog
+or missing-deck conclusions and schema-v4, artifact-bound deck evidence.
+
+For each `review_required` deck, use AskUserQuestion to offer the material
+candidates and “none of these”. Record the owner's decision as described in
+[PPTX Follow-up](references/pptx-followup.md#owner-review). Proceed to Step 8.
 
 ## Step 8 — Regenerate Speaker Profile
 

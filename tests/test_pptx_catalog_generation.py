@@ -1100,7 +1100,7 @@ def test_migration_upgrades_a_matched_v2_record_to_review_required(
 
     assert record["schema_version"] == 3
     assessment = record["identity_assessment"]
-    assert assessment["schema_version"] == 5
+    assert assessment["schema_version"] == 6
     assert assessment["verdict"] == "review_required"
     assert assessment["selected_talk_filename"] is None
     assert assessment["reason_codes"] == ["identity_unassessed_legacy_binding"]
@@ -1412,7 +1412,7 @@ def test_preflight_is_silent_on_a_proven_binding(
     assert not any(code.startswith("pptx_talk_binding") for code, _ in codes)
 
 
-@pytest.mark.parametrize("version", [2, 3, 4])
+@pytest.mark.parametrize("version", [2, 3, 4, 5])
 def test_preflight_blocks_an_earlier_assessment_on_unchanged_bytes(
     preflight_vault, pptx_catalog_selection, tmp_path, version: int
 ) -> None:

@@ -13,13 +13,13 @@ contracts below; illustrations may write current thumbnail records and their
 authorized talk fields. vault-profile and the remaining presentation consumers
 are read-only. Non-owner dual readers in the table below accept every readable
 database generation during rollout — legacy 0, pre-`markdown_decks` 1, pre-`source_aliases` 2,
-pre-`date_provenance` 3, pre-`local_audio` 4, and current 5. They never rewrite
+pre-`date_provenance` 3, pre-`local_audio` 4, pre-`pptx_attestations` 5, and current 6. They never rewrite
 legacy state. A current reader requires the current generation and hands any
 older one to the owner migration. An unsupported future database or record
 version is no usable prior state.
 
 The independently versioned records are the database root, `config`, each
-`talks[]`, `pptx_catalog[]`, `qr_codes[]`, `resources[]`, `thumbnails[]`,
+`talks[]`, `pptx_catalog[]`, `pptx_attestations[]`, `qr_codes[]`, `resources[]`, `thumbnails[]`,
 `confirmed_intents[]`, `improvement_goals[]`, and
 `talks[].source_rejections[]`. Queue claims, source identities, adherence
 baselines, and evidence ledgers retain their existing domain schema fields.
@@ -159,13 +159,20 @@ v2, and v3.
   clears the selected talk, evidence talk, and source identity to `null`,
   and empties `candidates`. Migration alone writes
   `identity_unassessed_legacy_binding` for bindings that predate assessments.
-  Complete v2 through v4 assessments refuse as
-  `identity_assessment_schema_unsupported`. The identity sweep re-assesses
-  unproven bindings even when deck bytes are unchanged.
+- Assessment v6 adds the selecting signal `owner_attestation: agree` only
+  on the selected delivery and reason `identity_owner_attested`. It retains
+  the automatic signals, including conflicts and rivals. The writer and
+  preflight still verify candidate summaries and the latest ledger entry.
+  The gate rejects complete v2 through v5 assessments with
+  `identity_assessment_schema_unsupported`. Run the sweep to reassess those
+  bindings even when deck bytes are unchanged. Migration cannot infer a decision
+  or restamp an old verdict. Catalog record v3 still stores null on unbound rows.
+- Deck facts v2 preserves the exact path when opening and reporting a deck.
+  Regenerate v1 facts because whitespace normalization could select another file.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
-  live deck, so a deck swapped at the same path is caught. The writer never
-  touches the vault, so it supplies the record's own
+  live deck, so a deck swapped at the same path is caught. The writer separately
+  checks live bytes for owner decisions and supplies the record's own
   `visual_evidence.source_fingerprint` when the record has one and `None` when
   it does not — see `_record_source_fingerprint` and the
   `_require_bound_identity_assessment` docstring in
@@ -228,9 +235,9 @@ v1 and v2 for the rollout window.
 
 ### Schema versioning
 
-A schema-v5 database with current child records is an idempotent no-op.
-Earlier roots advance to v5; config v1 and v2 advance to v3 in the same pass.
-The root-only transition to v5 preserves every child value and does not
+A schema-v6 database with current child records is an idempotent no-op.
+Earlier roots advance to v6; config v1 and v2 advance to v3 in the same pass.
+The root-only transition to v6 preserves every child value and does not
 create or infer any source alias, date provenance, or local audio declaration. Before migration, queue `inspect` may read
 schema 0 and queue `recover` may close an active schema-0 lease in place.
 Recovery changes only queue lease/status state and never stamps database or talk
@@ -238,7 +245,7 @@ schema fields; the established queue transition may advance a recovered claim
 receipt from v1 to v2 while adding its release fields.
 
 The owner migration is a preservation migration. Its only allowed semantic
-changes are advancing the root to schema v5, adding the validated historical
+changes are advancing the root to schema v6, adding the validated historical
 version to an unversioned owner record, creating absent owned arrays as empty
 arrays, upgrading config v1 or v2 to v3, restamping talk v5-v7 records to v8,
 and restamping date provenance v1 records to v2. A v1 config missing its
@@ -254,9 +261,10 @@ or root state; the standalone root-only mode below preserves their contracts.
 
 | Independent record | Current schema |
 |---|---:|
-| database root | 5 (schemas 0-4 remain readable migration inputs) |
+| database root | 6 (schemas 0-5 remain readable migration inputs) |
 | config | 3 (schemas 1 and 2 remain readable owner-migration input; v3 adds the optional `clarification_counted_runs`) |
 | talk | 8 (schemas 1-7 remain readable historical state; v5-v7 restamp) |
+| PPTX owner attestation | 1 (decision and retirement variants). Optional ledger, never inferred. |
 | PPTX catalog | 3 (schemas 1 and 2 remain readable legacy state) |
 | QR code | 2 (schema 1 remains readable legacy state) |
 | resource summary | 1 |
@@ -271,21 +279,21 @@ or root state; the standalone root-only mode below preserves their contracts.
 
 | Component | Access | Contract |
 |---|---|---|
-| vault-ingress migration | owner read/write | Accept root schema 0/1/2/3/4/5 and config schema 1/2/3; migrate to root v5/config v3; never downgrade future state |
-| vault-ingress queue inspection/recovery | owner compatibility transition | Inspect schema 0-5; recover active leases in readable roots; never stamp artifact or talk schema versions |
-| vault-ingress queue normalization/claim, persistence, shownotes apply, source repair | current read/write | Require database schema 5, config schema 3, and supported explicit owner-record versions; targeted writers emit their current record generation and never migrate the root implicitly |
-| vault-ingress preflight, source audit, analysis rendering, shownotes dry-run | dual reader | Parse schemas 0-5; gate through existing finding/error channels; never rewrite |
+| vault-ingress migration | owner read/write | Accept root schema 0/1/2/3/4/5/6 and config schema 1/2/3; migrate to root v6/config v3; never downgrade future state |
+| vault-ingress queue inspection/recovery | owner compatibility transition | Inspect schema 0-6; recover active leases in readable roots; never stamp artifact or talk schema versions |
+| vault-ingress queue normalization/claim, persistence, shownotes apply, source repair | current read/write | Require database schema 6, config schema 3, and supported explicit owner-record versions; targeted writers emit their current record generation and never migrate the root implicitly |
+| vault-ingress preflight, source audit, analysis rendering, shownotes dry-run | dual reader | Parse schemas 0-6; gate through existing finding/error channels; never rewrite |
 | vault-clarification | current read/write | Route schema migration to vault-ingress; preserve config v3 and stamp confirmed intent v1/improvement goal v2 |
-| presentation-publisher QR workflow (`generate-qr.py`) | dual reader/current writer | Read schemas 0-5; require schema 5 before URL creation or QR metadata persistence; stamp QR v2 |
-| presentation-publisher resources/publishing/recording workflow | authorized current writer | Require schema 5 before tracking writes; stamp resource v1 and preserve talk v8 |
-| illustrations thumbnail workflow | authorized current writer | Require schema 5 before tracking writes; stamp thumbnail v1 and preserve talk v8 |
-| vault-profile | dual reader | Parse schemas 0-5; treat unsupported generations as unavailable; never migrate |
+| presentation-publisher QR workflow (`generate-qr.py`) | dual reader/current writer | Read schemas 0-6; require schema 6 before URL creation or QR metadata persistence; stamp QR v2 |
+| presentation-publisher resources/publishing/recording workflow | authorized current writer | Require schema 6 before tracking writes; stamp resource v1 and preserve talk v8 |
+| illustrations thumbnail workflow | authorized current writer | Require schema 6 before tracking writes; stamp thumbnail v1 and preserve talk v8 |
+| vault-profile | dual reader | Parse schemas 0-6; treat unsupported generations as unavailable; never migrate |
 | shownotes-publisher runtime resolution (`resolve-runtime.py`, default mode) | current reader | Require the generation `assess_tracking_database` reports `current` before reading `config.python_path`; a readable older generation refuses as `database_not_current` and hands off to vault-ingress Step 1 for the owner migration; an unsupported future generation fails the owner read as `owner_read_failed`; never rewrite |
 | focused presentation/CFP runtime resolution (`resolve-runtime.py --read-only`) | compatibility reader | Use owner-readable generations under the [shared runtime contract](../../presentation-creator/references/runtime-and-context.md); never migrate or gain tracking-write authority |
 | shownotes-publisher analysis lookup (`find-talk-analysis.py`) | current reader | Require the generation `assess_tracking_database` reports `current` before selecting a talk record; a readable older generation refuses as `database_not_current` and hands off to vault-ingress Step 1 for the owner migration; an unsupported or future generation refuses as `database_unsupported`; reads `analyses/{filename}.md` beside the database and never rewrites either |
 
-Current database schema 5 with config schema 3 requires all eight top-level
-state fields shown below. `source_title_equivalences`, `source_aliases`,
+Current database schema 6 with config schema 3 requires all eight top-level
+state fields shown below. `pptx_attestations`, `source_title_equivalences`, `source_aliases`,
 `markdown_decks`, `date_provenance`, and `local_audio` are optional owner
 collections. For
 `markdown_decks`, absent means no talk has a registered markdown deck, which is
@@ -316,7 +324,7 @@ customization, not the owner default. See the
 
 ```json
 {
-  "schema_version": 5,
+  "schema_version": 6,
   "config": {
     "schema_version": 3,
     "vault_root": "~/.claude/rhetoric-knowledge-vault",
@@ -443,7 +451,7 @@ customization, not the owner default. See the
       "not_evaluable": []
     }
   }],
-  "_comment_schema_version": "Database root schema v5 is owner-migrated by vault-ingress and introduces the optional top-level local_audio collection. Root v4 introduced date_provenance. Root v3 introduced source_aliases. Root v2 introduced markdown_decks. Root migration infers neither deck registrations nor aliases. A missing talk record version is the historical implicit-v1 lineage. Talk v2 makes transcript_source optional. Two incompatible v3 lineages were emitted; v4 is their source-located union and remains archival with evidence ledger v1. V5 adds applicability assessments, exhaustive outcomes, opportunity-coverage identity, and evidence ledger v2. V6 adds pattern_score_basis and a possibly-fractional pattern_score at the weighted scoring generation. V7 was introduced for the owner-reviewed title-equivalence ledger, which now lives in the top-level source_title_equivalences collection at record v2, so v7 adds no field a v6 record lacks. V8 adds provider_auto to the transcript-source enum. Migration restamps v5-v7 records to v8 without rescoring or relabeling their source and lifts a nested v1 title ledger into the top-level collection. It preserves historical evidence and never synthesizes v5 outcomes.",
+  "_comment_schema_version": "Database root schema v6 introduces optional pptx_attestations. Root v5 introduced local_audio. Root v4 introduced date_provenance. Root v3 introduced source_aliases. Root v2 introduced markdown_decks. Root migration infers neither deck registrations nor aliases. A missing talk record version is the historical implicit-v1 lineage. Talk v2 makes transcript_source optional. Two incompatible v3 lineages were emitted; v4 is their source-located union and remains archival with evidence ledger v1. V5 adds applicability assessments, exhaustive outcomes, opportunity-coverage identity, and evidence ledger v2. V6 adds pattern_score_basis and a possibly-fractional pattern_score at the weighted scoring generation. V7 was introduced for the owner-reviewed title-equivalence ledger, which now lives in the top-level source_title_equivalences collection at record v2, so v7 adds no field a v6 record lacks. V8 adds provider_auto to the transcript-source enum. Migration restamps v5-v7 records to v8 without rescoring or relabeling their source and lifts a nested v1 title ledger into the top-level collection. It preserves historical evidence and never synthesizes v5 outcomes.",
   "_comment_absent_transcript_source": "Absent transcript_source: the key may be MISSING on a talk, and missing is meaningful — it means provenance is unknown, not that no transcript exists (that is the explicit value `none`). It arises on one path: fetch-transcript.py returning method `existing`, where a valid transcript was already on disk and no fetch ran, so nothing was learned about where it came from. Writers MUST NOT backfill a guess; `manual` in particular asserts a human produced it. Readers gauging transcript reliability MUST treat absent as unknown and MUST NOT default it to any value.",
   "pptx_catalog": [{
     "schema_version": 3,
@@ -467,7 +475,7 @@ customization, not the owner default. See the
       }
     },
     "identity_assessment": {
-      "schema_version": 5,
+      "schema_version": 6,
       "pptx_path": "Conference/Year/Talk Name.pptx",
       "verdict": "matched",
       "artifact_role": "delivery",
@@ -694,6 +702,9 @@ exact-type rule. The supported mutation kinds are:
 |---|---|
 | `initialize_database` | Sole mutation for a missing database; carries initial `config` |
 | `set_config` | Set or delete one nested config path against its exact prior value |
+| `record_pptx_attestation` | Append a byte-bound decision or retire an active decision for a missing deck or an unchanged competing deck |
+| `clear_conflicting_pptx_pointers` | Clear exact pointers contradicting a catalog binding or active decision |
+| `sever_attested_pptx_claims` | Apply an active decision to the exact catalog row and pointers outside the selected delivery group |
 | `record_pptx` | Replace/add one complete schema-v3 PPTX catalog record — generation binding included, plus the identity assessment proving the deck belongs to the talk it names — and, when matched, bind the talk's expected `pptx_path` |
 | `upsert_confirmed_intent` | Replace/add one complete schema-v1 record identified by `pattern`; refuses any change while a queue claim is active, since claim replays reread the collection |
 | `upsert_improvement_goal` | Replace/add one complete record identified by `id` |
@@ -710,6 +721,87 @@ exact-type rule. The supported mutation kinds are:
 | `declare_local_audio` | Declare (or re-point) the local audio file one exact talk's transcript was Whisper'd from, with `expect` naming the currently declared `audio_local_path` or the missing marker; the path must be `.mp3`, `.m4a` or `.wav`; `declared_at` comes from the plan; requeues an analyzed talk, or a `skipped_no_sources` talk whose queue claim completed, as `source_added`, and makes any other `skipped_no_sources` talk `pending`; refuses an active queue claim; upsert, one declaration per talk |
 | `update_talk_publishing` | Set supported publishing fields on one exact talk filename, with `expect` covering exactly the same fields |
 | `update_talk_clarification` | Set complete object/array `blind_spot_observations` or `humor_postmortem` values on one exact talk, with matching field expectations |
+
+### Deck owner decisions
+
+Root v6 admits optional `pptx_attestations`. Absence means no decisions.
+Both closed record variants have `schema_version: 1`, `kind`, a
+source-root-relative `pptx_path`, timezone-aware ISO `decided_at`, and
+nonempty `evidence`.
+A record with `kind: decision` also has `source_identity` (the same SHA-256
+fingerprint as above), `talk_filename`
+(the resolved delivery with `role: delivery`, or null with `role` set to
+`backup`, `master` or `static_export`), and `replaces`. New plans write
+`replaces` as a list of distinct zero-based ledger indices, empty when
+the decision supersedes none. Earlier v1 records can use a single index or
+null. Each index must name an active decision on another deck for the same
+resolved delivery at write time. A record with `kind: retirement` has only
+the common fields.
+
+The latest record at each path wins. A referenced decision stays inactive
+even if the replacement is later retired or its delivery resolves differently.
+If a duplicate link makes active decisions converge on one delivery, preflight
+blocks with `pptx_attestation_conflict`. Catalog and sweep hold the affected decks
+for review and report the competing paths. Preflight checks every active decision
+for `pptx_attestation_lapsed` when the bytes differ or are unavailable.
+
+The v2 plan envelope carries `record_pptx_attestation` with `record`, exact
+`expect` (latest decision), `expect_catalog` (deck row), and for deliveries
+`expect_pointers` (every target-group filename and its current pointer).
+Explicitly displacing active decisions also requires their complete records in
+`replace_attestation` and their indices in `record.replaces`, even before
+cataloging. The plan carries an object for one displaced decision and a list
+for multiple decisions.
+Use the missing marker for absent values. A single foreign binding requires
+`replace` containing the complete displaced catalog row. For a pointer-only
+claim, `replace.pointer_rows` pins the full claiming talk records. A replacement
+that resolves an active decision conflict can include multiple foreign catalog
+bindings under `replace.catalog_rows` alongside `replace.pointer_rows`. The
+writer checks these expectations and live bytes before appending the decision
+and clearing displaced bindings and pointers in one transaction. In other
+cases, repair claims to multiple decks first. Catalog or sweep then applies
+the new decision.
+
+When multiple catalog locators identify the reviewed deck, `sever_catalog_rows`
+pins every binding the writer must remove. For decisions, `sever_pointers`
+pins the pointers to clear outside the selected delivery, or all claims for
+`--no-talk`. Both are applied in the same transaction as the owner record.
+
+Retirement uses the same operation with a v1 retirement record, exact
+`expect`, `expect_catalog`, and `expect_pointers` for every talk naming the
+deck. The writer requires a readable source root and a missing deck. During
+a conflict, `expect_conflict` pins the other active decisions for that delivery
+and the deck may still be present if its bytes match the retiring decision.
+Retirement unbinds the catalog rows and clears the pointers atomically.
+
+Preflight blocks pointers contradicting either a bound catalog delivery or
+an active decision, including no-talk. Sweep counts each conflicting pointer
+and emits a sever plan when the binding or decision identifies the delivery.
+If unrelated deliveries claim one deck through pointers alone, preflight
+and sweep name all claimants and hold both pointers for owner review. Use
+`attest-pptx-deck.py` to select the right talk or explicitly choose `--no-talk`.
+For pointer corrections, `clear_conflicting_pptx_pointers`
+pins the complete catalog row in `expect`, the decision in `expect_attestation`
+(using the missing marker for either absent record), and the conflicting
+pointers in `expect_pointers`. The writer recomputes conflicts before clearing.
+
+Catalog and sweep emit `sever_attested_pptx_claims` to clear pointers naming
+the deck outside the selected duplicate group. Absolute and source-root-relative
+pointers use the evidence reader's locator rules, and expectations pin their
+stored values. For a no-talk decision the mutation clears all such pointers
+and unbinds any catalog row. The mutation
+carries the decision's `source_identity`, the exact catalog row in `expect`
+(or the missing marker), and the full set of pointers to clear in
+`expect_pointers`. The writer checks the active decision and live bytes
+before clearing those claims. Active owner selections reserve their resolved
+delivery while the binding is pending. Change `pptx_source_dir` in a separate
+plan from owner decisions, attested catalog writes and dedicated pointer-cleanup mutations.
+The root-switch `set_config` mutation clears absolute talk pointers to decks
+under the old root in the same write. Include the complete `expect_pointers`
+map from talk filename to exact stored pointer. The writer recomputes the set
+and refuses a mismatch. Omit the map when there are no pointers to clear.
+
+### Source title equivalences
 
 `source_title_equivalences` is a top-level collection, not a talk field:
 
@@ -924,7 +1016,14 @@ Equivalent edits and net-zero plans preserve proof. The mutator lists cleared
 deck paths in `changes`. Shownotes and source repair reports list them at the
 top level in `cleared_pptx_identity_assessments`.
 
-Bindings keep their links with the v5 invalidation marker. For readable decks,
+Owner-attested proofs also clear because the identity of the selected talk
+can change. The ledger retains the owner decision. The sweep checks it against
+the current deck bytes and talk relationships before rebuilding proof. As for
+automatic matches, re-proof preserves a valid visual receipt only for the same
+resolved delivery and deck fingerprint.
+
+Bindings keep their links with the invalidation marker introduced in v5.
+For readable decks,
 preflight reports `pptx_talk_binding_unproven` with
 `identity_invalidated_by_vocabulary_change`. The
 [PPTX identity sweep](bootstrap-and-preflight.md#scan-for-pptx-files) can

@@ -35,7 +35,7 @@ DEFAULT_PPTX_DIRECTORY_EXCLUSIONS = [
 # The owner-current root generation, in one place. A fixture that pins it by
 # literal has to be hunted down on every root bump, and the ones that were
 # missed failed as "assert 2 == 1" with nothing naming the generation.
-CURRENT_ROOT_SCHEMA_VERSION = 5
+CURRENT_ROOT_SCHEMA_VERSION = 6
 
 # The outline root generation every non-owner reader requires
 # (`OUTLINE_SCHEMA_VERSION` in presentation-creator's outline_schema.py). Fixtures
