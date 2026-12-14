@@ -1727,7 +1727,9 @@ class TestProofPlan:
         )
         assert candidate["pptx_catalog"][0]["identity_assessment"] == new_proof
 
-    @pytest.mark.parametrize("change", ["none", "bytes", "delivery"])
+    @pytest.mark.parametrize(
+        "change", ["none", "bytes", "delivery", "malformed", "mirror"]
+    )
     def test_reproof_preserves_receipt_only_for_same_delivery_and_bytes(
         self, tmp_path: Path, source_root: Path, mutate_tracking_database, change: str
     ) -> None:
@@ -1767,6 +1769,10 @@ class TestProofPlan:
             )
 
         assert classify(row) == "current"
+        if change == "malformed":
+            receipt["artifact"] = None
+        if change == "mirror":
+            row["visual_extracted"] = False
         if change == "bytes":
             deck(source_root, relative, slides=43)
         _, proof = self._plans(tmp_path, source_root, [row], talks)

@@ -80,6 +80,7 @@ from tracking_database import (
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     TrackingDatabaseError,
     assess_tracking_database,
+    validate_pptx_visual_fields,
 )
 from tracking_database_io import (
     DATABASE_READ_DIAGNOSTICS,
@@ -428,6 +429,11 @@ def _record_proof_mutation(
         and isinstance(evidence, Mapping)
         and evidence.get("source_fingerprint") == proof["source_identity"]
     )
+    if keep_receipt:
+        try:
+            validate_pptx_visual_fields(record, "record")
+        except TrackingDatabaseError:
+            keep_receipt = False
     return {
         "kind": "record_pptx",
         "expect": dict(record),
@@ -461,10 +467,9 @@ def proof_mutations(
     are different owner decisions, and a single file carrying both invites
     applying half of what was reviewed.
 
-    The proof preserves the visual receipt and its mirror flag when both the
-    resolved delivery and the source fingerprint match. Older rows without a
-    receipt and rows with a different delivery or deck generation get null
-    visual evidence.
+    The proof preserves the visual receipt and its mirror flag when they pass
+    writer validation and the resolved delivery and source fingerprint match.
+    Other rows get null visual evidence.
     """
     talks = talks_by_filename(database)
     resolved = resolved_talk_filenames(talks)
