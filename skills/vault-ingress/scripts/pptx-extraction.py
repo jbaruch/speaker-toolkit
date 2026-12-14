@@ -19,7 +19,7 @@ Usage:
     pptx-extraction.py <file.pptx> [--no-ocr]
         [--rendered-pdf <path>] [--inspected-pages <PAGE|START-END>]
     pptx-extraction.py --directory <directory> [--skip pattern ...]
-        [--exclude-directory component ...] [--no-ocr]
+        [--exclude-directory component ...] [--vault-root <path>] [--no-ocr]
     pptx-extraction.py --version
 
     <path>       Path to one .pptx, or a root when --directory is explicit
@@ -1850,9 +1850,9 @@ def _usable_directory_identity(stat_result):
     return (device, inode)
 
 
-def _entry_is_real_excluded_directory(entry, exclusions):
+def _entry_is_real_excluded_directory(entry, excluded):
     """Identify one policy-prunable dirent without trusting its name alone."""
-    if not directory_component_is_excluded(entry.name, exclusions):
+    if not excluded:
         return False
     try:
         entry_stat = entry.stat(follow_symlinks=False)
@@ -1865,7 +1865,9 @@ def _entry_is_real_excluded_directory(entry, exclusions):
         return False
 
 
-def _discover_pptx_files(directory, skip_patterns, directory_exclusions=()):
+def _discover_pptx_files(
+    directory, skip_patterns, directory_exclusions=(), *, vault_subtree=None
+):
     """Discover a deterministic, bounded set inside the contained worker."""
     root = Path(_validated_directory_root(directory))
     try:
@@ -1897,6 +1899,12 @@ def _discover_pptx_files(directory, skip_patterns, directory_exclusions=()):
     discovered = []
     skipped = []
     skip_receipts = set()
+
+    def is_excluded(name, parent):
+        relative = f"{parent}/{name}" if parent else name
+        return relative == vault_subtree or directory_component_is_excluded(
+            name, exclusions
+        )
 
     def record_skip(path, reason):
         """Keep the worker's own closed manifest self-compatible."""
@@ -1957,7 +1965,9 @@ def _discover_pptx_files(directory, skip_patterns, directory_exclusions=()):
             entry_limit_hit = False
             with os.scandir(current) as iterator:
                 for entry in iterator:
-                    if _entry_is_real_excluded_directory(entry, exclusions):
+                    if _entry_is_real_excluded_directory(
+                        entry, is_excluded(entry.name, relative_directory)
+                    ):
                         if (
                             policy_excluded_entry_count
                             >= _BATCH_MAX_POLICY_EXCLUDED_ENTRIES
@@ -2020,7 +2030,7 @@ def _discover_pptx_files(directory, skip_patterns, directory_exclusions=()):
                     )
                     continue
                 if entry_is_directory:
-                    if directory_component_is_excluded(entry.name, exclusions):
+                    if is_excluded(entry.name, relative_directory):
                         record_skip(relative, "pptx_batch_directory_excluded")
                     elif depth >= _BATCH_MAX_DEPTH:
                         record_skip(relative, "pptx_batch_depth_limit")
@@ -2141,7 +2151,9 @@ def _validated_relative_manifest_path(value, *, allow_root=False):
     return value
 
 
-def _decode_directory_manifest(value, *, expected_directory_exclusions=()):
+def _decode_directory_manifest(
+    value, *, expected_directory_exclusions=(), vault_subtree=None
+):
     """Decode only the closed, authenticated directory-worker body."""
     try:
         expected_exclusions = validate_pptx_directory_exclusions(
@@ -2193,6 +2205,7 @@ def _decode_directory_manifest(value, *, expected_directory_exclusions=()):
             reason_code="pptx_batch_manifest_invalid",
         )
     exclusion_identities = {component.casefold() for component in expected_exclusions}
+    vault_prefix = f"{vault_subtree}/" if vault_subtree is not None else None
     raw_files = value.get("files")
     raw_skipped = value.get("skipped")
     if (
@@ -2267,7 +2280,7 @@ def _decode_directory_manifest(value, *, expected_directory_exclusions=()):
         if path == ".":
             continue
         components = path.split("/")
-        if any(
+        if (vault_prefix is not None and path.startswith(vault_prefix)) or any(
             component.casefold() in exclusion_identities
             for component in components[:-1]
         ):
@@ -2278,6 +2291,7 @@ def _decode_directory_manifest(value, *, expected_directory_exclusions=()):
         if (
             item["reason"] == "pptx_batch_directory_excluded"
             and components[-1].casefold() not in exclusion_identities
+            and path != vault_subtree
         ):
             raise PptxEvidenceError(
                 "directory worker fabricated an exclusion receipt",
@@ -2285,12 +2299,19 @@ def _decode_directory_manifest(value, *, expected_directory_exclusions=()):
             )
     for relative in files:
         components = relative.split("/")
-        if any(
-            component.casefold() in exclusion_identities
-            for component in components[:-1]
-        ) or any(
-            relative.startswith(f"{skipped_path}/")
-            for skipped_path in skipped_nonroot_paths
+        if (
+            (
+                vault_prefix is not None
+                and (relative == vault_subtree or relative.startswith(vault_prefix))
+            )
+            or any(
+                component.casefold() in exclusion_identities
+                for component in components[:-1]
+            )
+            or any(
+                relative.startswith(f"{skipped_path}/")
+                for skipped_path in skipped_nonroot_paths
+            )
         ):
             raise PptxEvidenceError(
                 "directory worker returned a file beneath a skipped directory",
@@ -2343,6 +2364,7 @@ def _run_supervised_directory_discovery(
     directory_exclusions=(),
     *,
     deadline,
+    vault_subtree=None,
 ):
     """Resolve one directory only through the authenticated bounded worker."""
     root = _validated_directory_root(directory)
@@ -2355,6 +2377,8 @@ def _run_supervised_directory_discovery(
         "skip_patterns": cast(JsonValue, patterns),
         "directory_exclusions": cast(JsonValue, exclusions),
     }
+    if vault_subtree is not None:
+        payload["vault_subtree"] = vault_subtree
     try:
         result = run_authenticated_worker(
             command,
@@ -2394,6 +2418,7 @@ def _run_supervised_directory_discovery(
     return _decode_directory_manifest(
         result.payload,
         expected_directory_exclusions=exclusions,
+        vault_subtree=vault_subtree,
     )
 
 
@@ -2405,7 +2430,7 @@ def _dispatch_directory_worker(request: WorkerRequest):
         or request.pipeline_generation != PIPELINE_VERSION
         or request.expected_generations
         or not isinstance(request.payload, dict)
-        or set(request.payload)
+        or set(request.payload) - {"vault_subtree"}
         != {"root_path", "skip_patterns", "directory_exclusions"}
     ):
         raise SupervisorError("invalid_worker_request")
@@ -2415,10 +2440,16 @@ def _dispatch_directory_worker(request: WorkerRequest):
         exclusions = _validated_directory_exclusions(
             request.payload.get("directory_exclusions")
         )
+        vault_subtree = (
+            _validated_relative_manifest_path(request.payload["vault_subtree"])
+            if "vault_subtree" in request.payload
+            else None
+        )
         discovered, skipped, _started = _discover_pptx_files(
             root,
             patterns,
             exclusions,
+            vault_subtree=vault_subtree,
         )
     except PptxEvidenceError as exc:
         locator_failure = exc.details.get("locator_failure")
@@ -2542,12 +2573,28 @@ def batch_extract(
     directory_exclusions=(),
     *,
     ocr=True,
+    vault_root=None,
 ):
     """Extract a bounded deterministic directory batch through the supervisor."""
     results = []
     started = time.monotonic()
     deadline = started + _BATCH_MAX_WALL_SECONDS
     root = Path(_validated_directory_root(directory))
+    vault_subtree = None
+    if vault_root is not None:
+        try:
+            # Both roots are supplied by the vault workflow. Keep the owner
+            # filesystem-free until it has an authenticated manifest.
+            relative_vault = Path(os.path.abspath(vault_root)).relative_to(
+                Path(os.path.abspath(root))
+            )
+        except ValueError:
+            pass
+        else:
+            if relative_vault.parts:
+                vault_subtree = _validated_relative_manifest_path(
+                    relative_vault.as_posix()
+                )
     (
         relative_files,
         skipped,
@@ -2558,6 +2605,7 @@ def batch_extract(
         skip_patterns,
         directory_exclusions,
         deadline=deadline,
+        **({"vault_subtree": vault_subtree} if vault_subtree is not None else {}),
     )
     discovered = [
         (root.joinpath(*relative.split("/")), relative) for relative in relative_files
@@ -2715,6 +2763,10 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--vault-root",
+        help="Prune this vault's working subtree when it is inside the directory root",
+    )
+    parser.add_argument(
         "--no-ocr",
         action="store_true",
         help="Skip OCR on low-confidence slides (shape walk only)",
@@ -2763,6 +2815,7 @@ def main(argv=None):
                 args.skip or [],
                 args.exclude_directory or [],
                 ocr=ocr,
+                vault_root=args.vault_root,
             )
         except PptxEvidenceError as exc:
             if exc.reason_code in _DIRECTORY_BATCH_FAILURE_REASONS:
@@ -2771,6 +2824,8 @@ def main(argv=None):
             return 1
         sys.stdout.write(_encode_batch_output(batch).decode("utf-8") + "\n")
     else:
+        if args.vault_root is not None:
+            parser.error("--vault-root requires --directory")
         try:
             result = extract_pptx(
                 args.path,

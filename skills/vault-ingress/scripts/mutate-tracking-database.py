@@ -32,6 +32,8 @@ from tracking_database import (
     IMPROVEMENT_GOAL_REQUIRED_FIELDS as OWNER_IMPROVEMENT_GOAL_REQUIRED_FIELDS,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     PPTX_CATALOG_V3_REQUIRED_FIELDS,
+    PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION,
+    PPTX_COPY_CATALOG_REQUIRED_FIELDS,
     validate_pptx_visual_fields,
     validate_pptx_attestation,
     replaced_attestation_indices,
@@ -77,6 +79,8 @@ from pptx_catalog_assessment import (
     active_attestations,
     attestation_conflicts,
     deck_claim_conflicts,
+    catalog_source_digests,
+    source_sha256,
     linked_source,
     readable_deck_pointer,
     latest_attestations,
@@ -92,6 +96,7 @@ from pptx_catalog_assessment import (
     unbound_pptx_record,
 )
 from pptx_talk_identity import (
+    ROLE_COPY,
     binding_refusal,
     clear_pptx_identity_assessments,
 )
@@ -2092,19 +2097,22 @@ def _apply_record_pptx(
             f"mutations[{index}].record must be an object"
         )
     record_label = f"mutations[{index}].record"
+    is_copy = json_values_equal(
+        record.get("schema_version"), PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION
+    )
     _require_keys(
         record,
-        required=PPTX_REQUIRED_FIELDS,
+        required=(PPTX_COPY_CATALOG_REQUIRED_FIELDS | {"schema_version"})
+        if is_copy
+        else PPTX_REQUIRED_FIELDS,
         label=record_label,
     )
-    # Require the current catalog version so every new write carries the
-    # extractor-generation binding and talk identity assessment.
-    if not json_values_equal(
+    if not is_copy and not json_values_equal(
         record["schema_version"], PPTX_CATALOG_RECORD_SCHEMA_VERSION
     ):
         raise TrackingDatabaseMutationError(
             f"{record_label}.schema_version must be exact integer "
-            f"{PPTX_CATALOG_RECORD_SCHEMA_VERSION}"
+            f"{PPTX_CATALOG_RECORD_SCHEMA_VERSION} or {PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION}"
         )
     pptx_path = _nonempty(record["pptx_path"], f"{record_label}.pptx_path")
     if type(record["matched"]) is not bool:
@@ -2128,8 +2136,35 @@ def _apply_record_pptx(
         )
     source = resolve_pptx_source_dir(database, vault_root=root)
     decisions = latest_attestations(database, source)
-    decision = decisions.get(deck_locator_key(pptx_path, source))
+    key = deck_locator_key(pptx_path, source)
+    decision = decisions.get(key)
+    if is_copy:
+        if record["artifact_role"] != ROLE_COPY or talk_filename is not None:
+            raise TrackingDatabaseMutationError(
+                f"{record_label} must be an unbound copy"
+            )
+        fingerprint = _record_source_fingerprint(record)
+        digest = source_sha256(fingerprint)
+        if digest is None:
+            raise TrackingDatabaseMutationError("copy source fingerprint is missing")
+        if decision and decision["role"] == ROLE_COPY:
+            if fingerprint != decision["source_identity"]:
+                raise TrackingDatabaseMutationError(
+                    "copy fingerprint differs from owner decision"
+                )
+        else:
+            if observed_source_fingerprint(pptx_path, source) != fingerprint:
+                raise TrackingDatabaseMutationError("copy source fingerprint changed")
+            originals = catalog_source_digests(database.get("pptx_catalog", []), source)
+            if not originals.get(digest, set()) - {key}:
+                raise TrackingDatabaseMutationError(
+                    "copy no longer matches a cataloged source"
+                )
     if decision:
+        if (decision["role"] == ROLE_COPY) != is_copy:
+            raise TrackingDatabaseMutationError(
+                "record role conflicts with latest attestation"
+            )
         _verify_attestation_source(database, decision, root)
         talks = talks_by_filename(database)
         resolve_talk = partial(resolve_talk_filename, talks)
@@ -2190,6 +2225,11 @@ def _apply_record_pptx(
         source=source,
         label=f"{record_label}.identity_assessment",
     )
+    if talk_filename is not None:
+        digest = source_sha256(record["identity_assessment"]["source_identity"])
+        originals = catalog_source_digests(database.get("pptx_catalog", []), source)
+        if digest is not None and originals.get(digest, set()) - {key}:
+            raise TrackingDatabaseMutationError("cannot bind a byte-identical copy")
     records = _collection(database, "pptx_catalog")
     record_index, current = _find_unique_record(
         records,

@@ -229,6 +229,10 @@ accepts a single-deck extraction result.
 
 For directory extraction, use the bounded discovery entrypoint. It owns
 symlink/reparse-point rejection and aggregate file/input/output/wall budgets.
+Pass the resolved vault root with `--vault-root`. When the vault is a strict
+descendant of `pptx_source_dir`, discovery prunes that exact subtree before
+descending into it. Sibling directories remain eligible even if they share
+the vault directory's name.
 
 Read the exact `config.template_skip_patterns` and
 `config.pptx_directory_exclusions` arrays from the strict owner-read result.
@@ -247,7 +251,7 @@ names without an explicit speaker-specific customization.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/pptx-extraction.py" \
-  --directory "{pptx_source_dir}" {template_skip_arguments} \
+  --directory "{pptx_source_dir}" --vault-root "{vault_root}" {template_skip_arguments} \
   {directory_exclusion_arguments}
 ```
 

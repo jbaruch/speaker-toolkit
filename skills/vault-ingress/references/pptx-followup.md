@@ -103,7 +103,13 @@ patterns (colors, fonts, footers).
    writes no files.
 
    For a non-delivery substitute `--no-talk --role backup` for the talk
-   option, using the confirmed role (`backup`, `master`, or `static_export`).
+   option, using the confirmed role (`backup`, `master`, `static_export`, or
+   `copy`). Use `--no-talk --role copy` for an owner-confirmed copy whose
+   original has no stored fingerprint. A `pptx_identical_copy_review` finding
+   on uncataloged decks names the other paths. Confirm which paths are copies
+   before applying a decision and rerunning catalog. A
+   `pptx_copy_conflicts_with_owner_delivery` finding requires reviewing the
+   earlier delivery decision for a deck whose bytes match a cataloged original.
    If a different deck already claims the delivery, show its row and ask
    for explicit replacement before adding `--replace`.
    If duplicate links create a `pptx_attestation_conflict`, show the named

@@ -68,6 +68,8 @@ from pptx_catalog_assessment import (
     plan_binding_sever,
     unbound_pptx_record,
     candidate_talks,
+    catalog_source_digests,
+    source_sha256,
     delivery_deck_claims,
     configured_speaker_name,
     foreign_deck_claims,
@@ -88,6 +90,8 @@ from pptx_talk_identity import (
     REASON_OWNER,
     REASON_LAPSED,
     PPTX_TALK_IDENTITY_SCHEMA_VERSION,
+    PPTX_COPY_IDENTITY_SCHEMA_VERSION,
+    ROLE_COPY,
     VERDICT_MATCHED,
     VERDICT_REVIEW_REQUIRED,
     VERDICT_UNMATCHED,
@@ -183,6 +187,7 @@ def sweep_catalog(
     }
     if not isinstance(catalog, list):
         return []
+    stored_digests = catalog_source_digests(catalog, pptx_source_dir)
     speaker_name = configured_speaker_name(database)
     rows: list[dict[str, Any]] = []
     for index, record in enumerate(catalog):
@@ -220,6 +225,7 @@ def sweep_catalog(
         # defeats any before/after comparison built on them.
         observed_identity = reading.source_identity
         decision = decisions.get(key)
+        digest = source_sha256(observed_identity)
         try:
             assessment = assess_pptx_talk_identity(
                 reading.facts,
@@ -229,6 +235,8 @@ def sweep_catalog(
                 source_identity=observed_identity,
                 speaker_name=speaker_name,
                 resolved_filenames=resolved,
+                identical_copy=digest is not None
+                and bool(stored_digests.get(digest, set()) - {key}),
             )
         except PptxTalkIdentityError as exc:
             # The prose names the rejected value, which came out of the
@@ -552,7 +560,16 @@ def proof_mutations(
     confirmed = [row for row in rows if row.get("disposition") == DISPOSITION_CONFIRMED]
     decisions = latest_attestations(database, pptx_source_dir)
     claims = delivery_deck_claims(
-        catalog, talks, resolved, active_attestations(database), source=pptx_source_dir
+        catalog,
+        talks,
+        resolved,
+        active_attestations(database),
+        source=pptx_source_dir,
+        copy_keys={
+            deck_locator_key(row["pptx_path"], pptx_source_dir)
+            for row in rows
+            if row.get("artifact_role") == ROLE_COPY
+        },
     )
     mutations: list[dict[str, Any]] = []
     for row in confirmed:
@@ -612,7 +629,16 @@ def move_mutations(
     catalog = list(database.get("pptx_catalog") or [])
     decisions = latest_attestations(database, pptx_source_dir)
     claims = delivery_deck_claims(
-        catalog, talks, resolved, active_attestations(database), source=pptx_source_dir
+        catalog,
+        talks,
+        resolved,
+        active_attestations(database),
+        source=pptx_source_dir,
+        copy_keys={
+            deck_locator_key(row["pptx_path"], pptx_source_dir)
+            for row in rows
+            if row.get("artifact_role") == ROLE_COPY
+        },
     )
     mutations: list[dict[str, Any]] = []
     moved: set[int] = set()
@@ -793,7 +819,11 @@ def execute(
     )
     report: dict[str, Any] = {
         "schema_version": REPORT_SCHEMA_VERSION,
-        "identity_schema_version": PPTX_TALK_IDENTITY_SCHEMA_VERSION,
+        "identity_schema_version": (
+            PPTX_COPY_IDENTITY_SCHEMA_VERSION
+            if any(row.get("artifact_role") == ROLE_COPY for row in rows)
+            else PPTX_TALK_IDENTITY_SCHEMA_VERSION
+        ),
         "deck_facts_schema_version": DECK_FACTS_SCHEMA_VERSION,
         "ok": True,
         "database_path": str(snapshot.path),

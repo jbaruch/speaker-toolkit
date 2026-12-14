@@ -331,7 +331,9 @@ def test_unknown_classification_is_rejected_rather_than_treated_as_current(
 
 def test_a_future_record_says_the_reader_is_lagging(tracking_database) -> None:
     """stateful-artifacts: newer than accepted is no usable prior state."""
-    record = _current_record(schema_version=4)
+    record = _current_record(
+        schema_version=tracking_database.PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION + 1
+    )
 
     with pytest.raises(
         tracking_database.TrackingDatabaseError, match="newer than this reader accepts"
@@ -974,7 +976,7 @@ def test_an_assessment_from_a_future_schema_is_refused(
 ) -> None:
     record = _current_record(
         identity_assessment=_identity_assessment(
-            schema_version=pptx_talk_identity.PPTX_TALK_IDENTITY_SCHEMA_VERSION + 1
+            schema_version=pptx_talk_identity.PPTX_COPY_IDENTITY_SCHEMA_VERSION + 1
         )
     )
 

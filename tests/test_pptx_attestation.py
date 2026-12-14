@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 import shlex
 import subprocess
 import sys
+import zipfile
 from typing import Any
 
 import pytest
@@ -627,6 +628,8 @@ def test_retirement_severs_bound_deck_atomically(vault, missing):
     if not missing:
         other = "KubeCon Europe/2025/Securing the Software Supply Chain.pptx"
         _write_pptx(vault / other, slide_count=42)
+        with zipfile.ZipFile(vault / other, "a") as archive:
+            archive.comment = b"Separate delivery with the same slide count"
         apply(
             vault,
             attest.plan(

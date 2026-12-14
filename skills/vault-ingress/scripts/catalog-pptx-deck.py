@@ -86,6 +86,8 @@ from pptx_catalog_assessment import (
     deck_locator_key,
     plan_binding_sever,
     candidate_talks,
+    catalog_source_digests,
+    source_sha256,
     delivery_deck_claims,
     configured_speaker_name,
     material_assessment,
@@ -97,7 +99,7 @@ from pptx_catalog_assessment import (
     stored_proof,
     unbound_pptx_record,
 )
-from pptx_catalog_selection import classify_catalog
+from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
 from pptx_deck_facts import read_deck_identity_facts
 from pptx_discovery_contract import (
     PPTX_DIRECTORY_BATCH_KIND,
@@ -110,6 +112,9 @@ from pptx_evidence import (
 )
 from pptx_talk_identity import (
     REASON_OWNER,
+    REASON_IDENTICAL_COPY_REVIEW,
+    ROLE_COPY,
+    ROLE_DELIVERY,
     REASON_LAPSED,
     VERDICT_MATCHED,
     VERDICT_UNMATCHED,
@@ -120,6 +125,7 @@ from pptx_talk_identity import (
 from tracking_database import (
     MUTATION_PLAN_SCHEMA_VERSION,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+    PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION,
     TrackingDatabaseError,
     assess_tracking_database,
 )
@@ -149,6 +155,7 @@ DISPOSITION_STALE = "extraction_stale"
 REASON_CONTESTED_IN_BATCH = "talk_contested_in_this_batch"
 REASON_TALK_ALREADY_BOUND = "talk_already_bound_to_another_deck"
 REASON_STORED_BINDING_UNPROVEN = "stored_binding_not_proven"
+REASON_COPY_OWNER_CONFLICT = "pptx_copy_conflicts_with_owner_delivery"
 
 
 class CatalogInputError(Exception):
@@ -408,6 +415,8 @@ def _assess_deck(
     resolved_filenames: Mapping[str, str],
     attestation: Mapping[str, Any] | None,
     speaker_name: object,
+    stored_digests: Mapping[str, set[DeckKey]],
+    identical_peers: Sequence[str],
 ) -> dict[str, Any]:
     """Assess one deck. The caller still applies the cross-deck rules."""
     reading = read_deck_identity_facts(pptx_path, source_root)
@@ -428,6 +437,11 @@ def _assess_deck(
             "disposition": DISPOSITION_STALE,
             "reason_codes": ["extraction_source_fingerprint_differs"],
         }
+    digest = source_sha256(observed)
+    key = deck_locator_key(pptx_path, source_root)
+    identical_copy = digest is not None and bool(
+        stored_digests.get(digest, set()) - {key}
+    )
     try:
         assessment = assess_pptx_talk_identity(
             reading.facts,
@@ -437,6 +451,8 @@ def _assess_deck(
             source_identity=observed,
             speaker_name=speaker_name,
             resolved_filenames=resolved_filenames,
+            identical_copy=identical_copy,
+            identical_copy_review=bool(identical_peers),
         )
     except PptxTalkIdentityError as exc:
         return {
@@ -456,6 +472,18 @@ def _assess_deck(
             "assessment": material,
         }
     )
+    if REASON_IDENTICAL_COPY_REVIEW in assessment.reason_codes:
+        entry["identical_pptx_paths"] = list(identical_peers)
+    if (
+        assessment.artifact_role == ROLE_COPY
+        and attestation
+        and attestation["role"] == ROLE_DELIVERY
+    ):
+        return {
+            **entry,
+            "disposition": DISPOSITION_REVIEW,
+            "reason_codes": [REASON_COPY_OWNER_CONFLICT],
+        }
     if assessment.verdict == VERDICT_MATCHED and isinstance(selected, str):
         refusal = binding_refusal(
             stored_proof(material),
@@ -498,10 +526,22 @@ def _refresh_disposition(
     """
     if entry["disposition"] in {DISPOSITION_UNREADABLE, DISPOSITION_STALE}:
         return entry
-    if REASON_OWNER in entry["reason_codes"] or REASON_LAPSED in entry["reason_codes"]:
+    if any(
+        reason in entry["reason_codes"]
+        for reason in (
+            REASON_OWNER,
+            REASON_LAPSED,
+            REASON_COPY_OWNER_CONFLICT,
+        )
+    ):
         return entry
     stored_talk = stored.get("talk_filename")
     if stored_talk is None:
+        if (
+            stored.get("artifact_role") == ROLE_COPY
+            and entry.get("artifact_role") != ROLE_COPY
+        ):
+            return entry
         return {**entry, "disposition": DISPOSITION_REFRESH}
     if entry["disposition"] == DISPOSITION_REVIEW:
         return entry
@@ -626,6 +666,20 @@ def plan_decks(
         if relative is not None:
             by_path[deck_locator_key(relative, source_root)] = (relative, result)
     refresh_keys = {deck_locator_key(path, source_root) for path in needs_refresh}
+    stored_digests = catalog_source_digests(catalog, source_root)
+    for key, (_, result) in by_path.items():
+        row = cataloged.get(key)
+        if row is None:
+            continue
+        decision = decisions.get(key)
+        digest = source_sha256(result.get("input_fingerprint"))
+        if decision and decision["role"] == ROLE_COPY:
+            if row.get("artifact_role") != ROLE_COPY:
+                refresh_keys.add(key)
+        elif row.get("artifact_role") == ROLE_COPY and (
+            digest is None or not stored_digests.get(digest, set()) - {key}
+        ):
+            refresh_keys.add(key)
     wanted = (
         {deck_locator_key(path, source_root): path for path in selected_decks}
         if selected_decks
@@ -636,12 +690,39 @@ def plan_decks(
         }
     )
 
+    batch_digests: dict[str, list[DeckKey]] = defaultdict(list)
+    for key, (_, result) in by_path.items():
+        digest = source_sha256(result.get("input_fingerprint"))
+        if key not in cataloged and digest is not None:
+            batch_digests[digest].append(key)
+    identical_paths: dict[DeckKey, list[str]] = {}
+    for keys in batch_digests.values():
+        if len(keys) < 2:
+            continue
+        # Confirm batch peers still have the extracted bytes. An owner-reviewed
+        # non-delivery no longer participates in the ambiguity.
+        live = {}
+        for key in keys:
+            path, result = by_path[key]
+            observed = observed_source_fingerprint(path, source_root)
+            if observed is None or observed != result.get("input_fingerprint"):
+                continue
+            decision = decisions.get(key)
+            if (
+                decision
+                and decision["talk_filename"] is None
+                and decision["source_identity"] == observed
+            ):
+                continue
+            live[key] = path
+        for key in live:
+            identical_paths[key] = sorted(
+                path for other, path in live.items() if other != key
+            )
+
     candidates = candidate_talks(database)
     talks = {talk["filename"]: talk for talk in candidates}
     resolved = resolved_talk_filenames(talks)
-    claims = delivery_deck_claims(
-        catalog, talks, resolved, active_attestations(database), source=source_root
-    )
     conflicts = attestation_conflicts(database, resolved.get, source_root)
     if attestation_findings is not None:
         attestation_findings.extend(conflicts.values())
@@ -700,16 +781,28 @@ def plan_decks(
                 resolved_filenames=resolved,
                 attestation=decisions.get(key),
                 speaker_name=configured_speaker_name(database),
+                stored_digests=stored_digests,
+                identical_peers=identical_paths.get(key, ()),
             )
-            if stored is not None:
-                entry = _refresh_disposition(
-                    entry,
-                    stored,
-                    resolved=resolved,
-                    claims=claims,
-                    source_root=source_root,
-                )
             decks.append(entry)
+    claims = delivery_deck_claims(
+        catalog,
+        talks,
+        resolved,
+        active_attestations(database),
+        source=source_root,
+        copy_keys={
+            deck_locator_key(deck["pptx_path"], source_root)
+            for deck in decks
+            if deck.get("artifact_role") == ROLE_COPY
+        },
+    )
+    for index, deck in enumerate(decks):
+        stored = cataloged.get(deck_locator_key(deck["pptx_path"], source_root))
+        if stored is not None and "deck_facts_reason_code" in deck:
+            decks[index] = _refresh_disposition(
+                deck, stored, resolved=resolved, claims=claims, source_root=source_root
+            )
     _hold_displacing_bindings(decks, claims=claims, source_root=source_root)
 
     mutations: list[dict[str, Any]] = []
@@ -806,7 +899,16 @@ def plan_decks(
             # refuses it if that row changed in between; a new deck expects no row.
             "expect": MISSING_MARKER if stored is None else dict(stored),
             "record": {
-                "schema_version": PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+                "schema_version": (
+                    PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION
+                    if deck["artifact_role"] == ROLE_COPY
+                    else PPTX_CATALOG_RECORD_SCHEMA_VERSION
+                ),
+                **(
+                    {"artifact_role": ROLE_COPY}
+                    if deck["artifact_role"] == ROLE_COPY
+                    else {}
+                ),
                 "pptx_path": deck["pptx_path"],
                 "talk_filename": talk_filename,
                 "matched": bound,

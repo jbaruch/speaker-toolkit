@@ -34,10 +34,11 @@ from pptx_catalog_assessment import (
     talks_by_filename,
 )
 from pptx_catalog_selection import observed_source_fingerprint
-from pptx_talk_identity import ARTIFACT_ROLES, ROLE_DELIVERY
+from pptx_talk_identity import ARTIFACT_ROLES, ROLE_COPY, ROLE_DELIVERY
 from tracking_database import (
     MUTATION_PLAN_SCHEMA_VERSION,
     PPTX_ATTESTATION_RECORD_SCHEMA_VERSION,
+    PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION,
     require_current_tracking_database,
     validate_pptx_attestation,
 )
@@ -80,7 +81,11 @@ def plan(
             "--replace to supersede the existing decision, or omit it otherwise"
         )
     record: dict[str, Any] = {
-        "schema_version": PPTX_ATTESTATION_RECORD_SCHEMA_VERSION,
+        "schema_version": (
+            PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION
+            if role == ROLE_COPY
+            else PPTX_ATTESTATION_RECORD_SCHEMA_VERSION
+        ),
         "kind": "retirement" if retire else "decision",
         "pptx_path": deck,
         "decided_at": dt.datetime.now(dt.timezone.utc).isoformat(),

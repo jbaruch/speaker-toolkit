@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+import zipfile
 
 import pytest
 
@@ -67,11 +68,15 @@ def source_root(tmp_path: Path) -> Path:
 def _deck(
     source_root: Path, relative: str = DECK, *, title: str = TALK["title"]
 ) -> str:
-    write_deck(
+    deck = write_deck(
         source_root,
         relative,
         full_deck_members(slide_titles=[title], runs=[title], slides=42),
     )
+    # Separately authored fixtures stand for different revisions even when
+    # their visible slide content is the same. Copy tests duplicate the file.
+    with zipfile.ZipFile(deck, "a") as archive:
+        archive.comment = relative.encode()
     return relative
 
 

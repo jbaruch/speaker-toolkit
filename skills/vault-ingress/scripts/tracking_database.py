@@ -28,7 +28,12 @@ from pptx_discovery_contract import (
     PptxDiscoveryContractError,
     validate_pptx_directory_exclusions,
 )
-from pptx_talk_identity import ARTIFACT_ROLES, ROLE_DELIVERY, unassessed_legacy_binding
+from pptx_talk_identity import (
+    ARTIFACT_ROLES,
+    ROLE_COPY,
+    ROLE_DELIVERY,
+    unassessed_legacy_binding,
+)
 from source_alias_contract import SourceAliasError, validate_alias_database
 from source_identity_matching import parse_catalog_date, upload_predates_catalog
 
@@ -54,6 +59,7 @@ PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION = 4
 PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION = 5
 TRACKING_DATABASE_SCHEMA_VERSION = 6
 PPTX_ATTESTATION_RECORD_SCHEMA_VERSION = 1
+PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION = 2
 LEGACY_TALK_RECORD_SCHEMA_VERSION = 1
 FLAT_SCORE_TALK_RECORD_SCHEMA_VERSION = 5
 # The generation before the owner-reviewed title-equivalence ledger (#333).
@@ -102,6 +108,7 @@ LEGACY_COUNT_STATES = frozenset(
 LEGACY_PPTX_CATALOG_RECORD_SCHEMA_VERSION = 1
 PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION = 2
 PPTX_CATALOG_RECORD_SCHEMA_VERSION = 3
+PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION = 4
 LEGACY_QR_CODE_RECORD_SCHEMA_VERSION = 1
 QR_CODE_RECORD_SCHEMA_VERSION = 2
 RESOURCE_RECORD_SCHEMA_VERSION = 1
@@ -200,6 +207,7 @@ PPTX_CATALOG_V2_REQUIRED_FIELDS = PPTX_CATALOG_REQUIRED_FIELDS | {"visual_eviden
 PPTX_CATALOG_V3_REQUIRED_FIELDS = PPTX_CATALOG_V2_REQUIRED_FIELDS | {
     "identity_assessment"
 }
+PPTX_COPY_CATALOG_REQUIRED_FIELDS = PPTX_CATALOG_V3_REQUIRED_FIELDS | {"artifact_role"}
 PPTX_IDENTITY_ASSESSMENT_REQUIRED_FIELDS = frozenset(
     {
         "schema_version",
@@ -216,13 +224,13 @@ PPTX_IDENTITY_ASSESSMENT_REQUIRED_FIELDS = frozenset(
         "candidates",
     }
 )
-# Both versions bind a visual claim to the extractor generation that produced
-# it, so both classify. They differ only in whether the talk binding is proven,
-# which is an identity question, not a currency one.
+# These versions all bind the visual claim to an extractor generation.
+# The catalog role and talk proof are checked separately from receipt currency.
 _EVIDENCE_BOUND_PPTX_CATALOG_SCHEMA_VERSIONS = frozenset(
     {
         PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION,
         PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+        PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION,
     }
 )
 PPTX_VISUAL_EVIDENCE_REQUIRED_FIELDS = frozenset(
@@ -788,8 +796,9 @@ def classify_pptx_visual_evidence(
         raise TrackingDatabaseError(
             f"pptx_catalog record schema_version {version} is newer than this "
             f"reader accepts (v{LEGACY_PPTX_CATALOG_RECORD_SCHEMA_VERSION}, "
-            f"v{PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION}, and "
-            f"v{PPTX_CATALOG_RECORD_SCHEMA_VERSION}); update speaker-toolkit"
+            f"v{PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION}, "
+            f"v{PPTX_CATALOG_RECORD_SCHEMA_VERSION}, and "
+            f"v{PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION}); update speaker-toolkit"
         )
     # Validate before trusting. A receipt is the licence to SKIP extraction, so
     # a malformed one must never classify as current: `succeeded` with a null
@@ -1103,9 +1112,12 @@ def _validate_collection_record(
         version = record.get(
             "schema_version", LEGACY_PPTX_CATALOG_RECORD_SCHEMA_VERSION
         )
+        is_copy = version == PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION
         is_v3 = version == PPTX_CATALOG_RECORD_SCHEMA_VERSION
         is_v2 = version == PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION
-        if is_v3:
+        if is_copy:
+            required = PPTX_COPY_CATALOG_REQUIRED_FIELDS
+        elif is_v3:
             required = PPTX_CATALOG_V3_REQUIRED_FIELDS
         elif is_v2:
             required = PPTX_CATALOG_V2_REQUIRED_FIELDS
@@ -1118,6 +1130,10 @@ def _validate_collection_record(
             _require_nonempty_string(talk_filename, f"{label}.talk_filename")
         if type(record["matched"]) is not bool:
             raise TrackingDatabaseError(f"{label}.matched must be a boolean")
+        if is_copy and (
+            record["artifact_role"] != ROLE_COPY or talk_filename is not None
+        ):
+            raise TrackingDatabaseError(f"{label} must be an unbound copy")
         if record["matched"] != (talk_filename is not None):
             raise TrackingDatabaseError(
                 f"{label}.matched must equal whether talk_filename is non-null"
@@ -1125,13 +1141,13 @@ def _validate_collection_record(
         _require_exact_integer(record["slide_count"], f"{label}.slide_count")
         if type(record["visual_extracted"]) is not bool:
             raise TrackingDatabaseError(f"{label}.visual_extracted must be a boolean")
-        if (is_v2 or is_v3) and not isinstance(
+        if (is_v2 or is_v3 or is_copy) and not isinstance(
             record["visual_evidence"], (Mapping, type(None))
         ):
             raise TrackingDatabaseError(
                 f"{label}.visual_evidence must be an object or null"
             )
-        if is_v3:
+        if is_v3 or is_copy:
             # Shape only, and only enough to keep a reader from mistaking an
             # unproven binding for a proven one. The binding's own semantics are
             # the writer's gate — see `_apply_record_pptx`.
@@ -1441,7 +1457,10 @@ def validate_pptx_attestation(record: object, *, label: str) -> None:
     if not isinstance(record, Mapping):
         raise TrackingDatabaseError(f"{label} must be an object")
     version = record.get("schema_version")
-    if type(version) is not int or version != PPTX_ATTESTATION_RECORD_SCHEMA_VERSION:
+    if type(version) is not int or version not in (
+        PPTX_ATTESTATION_RECORD_SCHEMA_VERSION,
+        PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION,
+    ):
         raise TrackingDatabaseError(f"{label} unsupported attestation schema_version")
     kind = record.get("kind")
     if kind not in ("decision", "retirement"):
@@ -1472,6 +1491,10 @@ def validate_pptx_attestation(record: object, *, label: str) -> None:
         raise TrackingDatabaseError(
             f"{label}.decided_at requires a timezone-aware timestamp"
         ) from exc
+    if (version == PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION) != (
+        record.get("role") == ROLE_COPY
+    ):
+        raise TrackingDatabaseError(f"{label}.role conflicts with schema_version")
     if kind == "retirement":
         return
     _validate_pptx_source_fingerprint(

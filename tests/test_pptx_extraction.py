@@ -1089,7 +1089,8 @@ def test_directory_worker_revalidates_root_before_discovery(
 
     observed = {}
 
-    def discover(root, patterns, exclusions):
+    def discover(root, patterns, exclusions, *, vault_subtree):
+        assert vault_subtree is None
         observed["root"] = root
         observed["patterns"] = patterns
         observed["exclusions"] = exclusions
@@ -3584,3 +3585,33 @@ def test_directory_worker_main_preserves_success_output_contract(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_directory_cli_prunes_the_nested_vault_and_keeps_siblings(
+    pptx_extraction, tmp_path, capsys
+):
+    vault = tmp_path / "client" / "vault"
+    for relative in (
+        "client/vault/slides/working.pptx",
+        "client/delivered.pptx",
+        "another/vault/delivered.pptx",
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        make_deck(1).save(path)
+
+    assert (
+        pptx_extraction.main(
+            ["--directory", str(tmp_path), "--vault-root", str(vault), "--no-ocr"]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["complete"] is True
+    assert {row["pptx_path"] for row in report["results"]} == {
+        "client/delivered.pptx",
+        "another/vault/delivered.pptx",
+    }
+    assert report["skipped"] == [
+        {"path": "client/vault", "reason": "pptx_batch_directory_excluded"}
+    ]
