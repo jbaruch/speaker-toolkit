@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 
 import pytest
 
@@ -139,6 +140,130 @@ def test_readable_original_keeps_binding_without_copy_rival(tmp_path):
     report = sweep.execute(tmp_path, emit_mutations=True)
     assert report["unresolved_binding_count"] == 0
     assert [row["artifact_role"] for row in report["rows"]] == ["delivery", "copy"]
+
+
+@pytest.mark.parametrize("original_first", [True, False])
+@pytest.mark.parametrize("owner_refresh", [False, True])
+def test_batch_copies_match_the_refreshed_original(
+    tmp_path, original_first, owner_refresh
+):
+    prepare_bound(tmp_path)
+    make_copy(tmp_path)
+    with zipfile.ZipFile(tmp_path / DECK, "a") as archive:
+        archive.comment = b"refreshed original"
+    if owner_refresh:
+        apply(
+            tmp_path,
+            attest.plan(
+                tmp_path,
+                deck=DECK,
+                talk=TALK["filename"],
+                role=None,
+                evidence="Reviewed the updated original",
+            ),
+        )
+    fresh_copy = "Voxxed Days Ticino/2025/Refreshed copy.pptx"
+    (tmp_path / fresh_copy).write_bytes((tmp_path / DECK).read_bytes())
+    paths = [DECK, COPY, fresh_copy]
+    if not original_first:
+        paths.reverse()
+
+    report = catalog_deck.execute(
+        tmp_path,
+        extraction=_write_extraction(tmp_path, *(_result(tmp_path, p) for p in paths)),
+    )
+    mutations = report["mutation_plan"]["mutations"]
+    assert [mutation["record"]["pptx_path"] for mutation in mutations] == [
+        DECK,
+        fresh_copy,
+    ]
+    assert {row["pptx_path"]: row["artifact_role"] for row in report["decks"]} == {
+        DECK: "delivery",
+        COPY: "delivery",
+        fresh_copy: "copy",
+    }
+    assert (
+        next(row for row in report["decks"] if row["pptx_path"] == COPY)["disposition"]
+        == "review_required"
+    )
+    apply(tmp_path, report["mutation_plan"])
+    assert sweep.execute(tmp_path)["unresolved_binding_count"] == 0
+
+
+@pytest.mark.parametrize("owner_role", ["delivery", "backup"])
+def test_owner_decision_supersedes_cataloged_copy(
+    tmp_path, preflight_vault, owner_role
+):
+    prepare_bound(tmp_path)
+    make_copy(tmp_path)
+    if owner_role == "backup":
+        apply(
+            tmp_path,
+            attest.plan(
+                tmp_path, deck=COPY, talk=None, role="copy", evidence="Reviewed copy"
+            ),
+        )
+    apply(tmp_path, catalog_copy(tmp_path)["mutation_plan"])
+    talk = OTHER_TALK["filename"] if owner_role == "delivery" else None
+    pending = apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=COPY,
+            talk=talk,
+            role=None if talk else owner_role,
+            evidence="Reviewed the correct role",
+        ),
+    )
+
+    report = catalog_copy(tmp_path)
+    assert [row["artifact_role"] for row in report["decks"]] == [owner_role]
+    assert len(report["mutation_plan"]["mutations"]) == 1
+
+    def identity_findings(database):
+        validator = preflight_vault.VaultPreflight(
+            database, tmp_path, tmp_path / "tracking-database.json"
+        )
+        validator.config = database["config"]
+        validator._check_pptx_talk_identity()
+        return [finding["code"] for finding in validator.findings]
+
+    finding = (
+        "pptx_copy_conflicts_with_owner_delivery"
+        if talk
+        else "pptx_copy_conflicts_with_owner_role"
+    )
+    pending_sweep = sweep.execute(tmp_path)
+    assert pending_sweep["unresolved_binding_count"] == 1
+    assert pending_sweep["rows"][1]["artifact_role"] == owner_role
+    assert finding in pending_sweep["rows"][1]["reason_codes"]
+    assert identity_findings(pending) == [finding]
+
+    if talk:
+        rival = _deck(
+            tmp_path,
+            "KubeCon Europe/2025/Securing the Software Supply Chain.pptx",
+            title=OTHER_TALK["title"],
+        )
+        rival_report = catalog_deck.execute(
+            tmp_path, extraction=_write_extraction(tmp_path, _result(tmp_path, rival))
+        )
+        assert rival_report["decks"][0]["reason_codes"] == [
+            catalog_deck.REASON_TALK_ALREADY_BOUND
+        ]
+        assert rival_report["mutation_plan"]["mutations"] == []
+
+    db = apply(tmp_path, report["mutation_plan"])
+    rewritten = db["pptx_catalog"][1]
+    assert rewritten["schema_version"] == 3
+    assert "artifact_role" not in rewritten
+    assert rewritten["talk_filename"] == talk
+    if talk:
+        assert db["talks"][1]["pptx_path"] == COPY
+    settled = sweep.execute(tmp_path)
+    assert settled["unresolved_binding_count"] == 0
+    assert settled["rows"][1]["artifact_role"] == owner_role
+    assert identity_findings(db) == []
 
 
 def test_removed_original_row_leaves_copy_eligible_and_invalidates_old_plan(tmp_path):

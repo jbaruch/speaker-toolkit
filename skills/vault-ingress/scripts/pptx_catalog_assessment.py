@@ -208,6 +208,21 @@ def matches_catalog_original(
     )
 
 
+REASON_COPY_OWNER_CONFLICT = "pptx_copy_conflicts_with_owner_delivery"
+
+
+def copy_owner_disagreement(
+    record: Mapping[str, Any], decision: Mapping[str, Any] | None
+) -> str | None:
+    if record.get("artifact_role") != ROLE_COPY or decision is None:
+        return None
+    if decision["role"] == ROLE_DELIVERY:
+        return REASON_COPY_OWNER_CONFLICT
+    if decision["role"] != ROLE_COPY:
+        return "pptx_copy_conflicts_with_owner_role"
+    return None
+
+
 def delivery_deck_claims(
     catalog: Sequence[Any],
     talks: Mapping[str, Mapping[str, Any]],
@@ -229,6 +244,11 @@ def delivery_deck_claims(
         for record in (*catalog, *attestations)
         if isinstance(record, Mapping)
         and ROLE_COPY in (record.get("artifact_role"), record.get("role"))
+    )
+    excluded.difference_update(
+        deck_locator_key(decision["pptx_path"], source)
+        for decision in attestations
+        if decision["role"] == ROLE_DELIVERY
     )
     claims: dict[str, list[DeckKey]] = defaultdict(list)
     for record in catalog:
@@ -682,7 +702,11 @@ def deck_claim_conflicts(
     for key in dict.fromkeys([*decisions, *records, *pointers]):
         decision = decisions.get(key)
         selected = owners[key]
-        if key in pointers and records.get(key, {}).get("artifact_role") == ROLE_COPY:
+        if (
+            key in pointers
+            and records.get(key, {}).get("artifact_role") == ROLE_COPY
+            and (decision is None or decision["role"] == ROLE_COPY)
+        ):
             corrections[key].update(pointers[key])
             continue
         targets = set(bindings[key].values())

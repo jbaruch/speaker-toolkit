@@ -53,6 +53,7 @@ import sys
 from typing import Any, Mapping, Sequence
 
 from pptx_catalog_assessment import (
+    copy_owner_disagreement,
     ATTESTATION_CONFLICT,
     DeckKey,
     MISSING,
@@ -232,6 +233,7 @@ def sweep_catalog(
         # defeats any before/after comparison built on them.
         observed_identity = reading.source_identity
         decision = decisions.get(key)
+        disagreement = copy_owner_disagreement(record, decision)
         try:
             assessment = assess_pptx_talk_identity(
                 reading.facts,
@@ -241,7 +243,8 @@ def sweep_catalog(
                 source_identity=observed_identity,
                 speaker_name=speaker_name,
                 resolved_filenames=resolved,
-                identical_copy=matches_catalog_original(
+                identical_copy=disagreement is None
+                and matches_catalog_original(
                     originals, observed_identity, key, bound=key in bound_keys
                 ),
             )
@@ -276,6 +279,8 @@ def sweep_catalog(
                 == decision["source_identity"]
             ):
                 disposition = _disposition(VERDICT_UNMATCHED, None, stored_talk)
+        if disagreement is not None:
+            disposition = DISPOSITION_REVIEW_REQUIRED
         rows.append(
             {
                 "index": index,
@@ -285,7 +290,10 @@ def sweep_catalog(
                 "verdict": assessment.verdict,
                 "artifact_role": assessment.artifact_role,
                 "selected_talk_filename": assessment.selected_talk_filename,
-                "reason_codes": list(assessment.reason_codes),
+                "reason_codes": [
+                    *assessment.reason_codes,
+                    *([disagreement] if disagreement is not None else []),
+                ],
                 "deck_facts_reason_code": reading.reason_code,
                 "deck_slide_count": reading.slide_count,
                 "stored_slide_count": record.get("slide_count"),

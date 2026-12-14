@@ -99,6 +99,7 @@ from source_identity_matching import (
     upload_predates_catalog,
 )
 from pptx_catalog_assessment import (
+    copy_owner_disagreement,
     deck_is_missing,
     active_attestations,
     attestation_conflicts,
@@ -520,6 +521,18 @@ class VaultPreflight:
         for index, record in enumerate(records if isinstance(records, list) else []):
             if not isinstance(record, dict):
                 continue
+            path = record.get("pptx_path")
+            disagreement = copy_owner_disagreement(
+                record, decisions.get(deck_locator_key(path, source))
+            )
+            if disagreement is not None:
+                self.add(
+                    "blocking",
+                    disagreement,
+                    "The cataloged copy has a different owner decision. Rerun catalog-pptx-deck.py and apply its plan.",
+                    field=f"pptx_catalog[{index}].artifact_role",
+                    actual=path,
+                )
             talk_filename = record.get("talk_filename")
             if talk_filename is None:
                 continue

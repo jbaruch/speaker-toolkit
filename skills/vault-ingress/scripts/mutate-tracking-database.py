@@ -2237,7 +2237,14 @@ def _apply_record_pptx(
         source=source,
         label=f"{record_label}.identity_assessment",
     )
-    if talk_filename is not None and not bound:
+    # A current delivery decision can supersede a row explicitly stored as a copy
+    # after the attestation and binding checks above have passed.
+    supersedes_copy = (
+        decision is not None
+        and current is not None
+        and current.get("artifact_role") == ROLE_COPY
+    )
+    if talk_filename is not None and not bound and not supersedes_copy:
         originals = catalog_source_digests(
             records, source, active_attestations(database)
         )
