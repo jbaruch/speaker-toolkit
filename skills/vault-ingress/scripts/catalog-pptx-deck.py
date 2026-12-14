@@ -3,9 +3,8 @@
 
 `vault-ingress` persists each reviewed extraction with a `record_pptx` mutation, and a
 matched record must carry an assessment made before the binding was decided. This is
-the owner path for both cases Step 7 meets: a deck that isn't in `pptx_catalog` yet,
-and a cataloged row whose visual evidence `classify-pptx-evidence.py` reports
-`needs_extraction`. It takes an extraction result, assesses the deck against every
+the owner path for cataloging a deck, renewing its evidence, or planning a copy-role
+transition. It takes an extraction result, assesses the deck against every
 talk, and emits the `record_pptx` plan with the catalog record, the visual-evidence
 receipt and the identity assessment, ready for `mutate-tracking-database.py`'s usual
 dry-run and apply.
@@ -14,10 +13,8 @@ The assessment decides the binding. One disposition per deck:
 
 * `bind`: the assessment proves one talk, and `binding_refusal` agrees.
 * `catalog_unbound`: no talk matched, so the deck joins the catalog bound to nothing.
-* `refresh`: the deck is cataloged and the classifier says its evidence needs
-  extraction. The plan replaces exactly the stored row with the fresh receipt and
-  keeps its binding: an unbound row stays unbound, and a bound row carries an
-  assessment re-derived from the bytes the new receipt describes.
+* `refresh`: a selected cataloged row gets a fresh receipt and keeps its binding.
+  A bound row carries an assessment re-derived from the bytes the receipt describes.
 * `review_required`: nothing is planned, and `reason_codes` says why. Either the
   assessment was contested or refused, or binding it would displace another deck:
   the talk already has one, or two selected decks both prove it. Replacing a binding
@@ -25,7 +22,7 @@ The assessment decides the binding. One disposition per deck:
   A refresh is held when the fresh assessment cannot prove the stored binding
   or another deck claims the delivery. An attestation can move or clear the
   binding when the deck is refreshed.
-* `already_cataloged`: the cataloged row's evidence is current, so nothing is planned.
+* `already_cataloged`: an explicitly selected current row has no planned change.
 * `not_in_extraction`: `--deck` named a deck the extraction result doesn't hold.
 * `deck_unreadable`: the deck can't be read under the source root.
 * `extraction_stale`: the deck's bytes changed after the extraction read them.
@@ -38,7 +35,14 @@ Usage:
     --extraction    pptx-extraction.py output: a schema-v1 `--directory` envelope or
                     one deck's result, each result at the current extraction schema
                     and pipeline. Without --deck, every deck in it that isn't
-                    cataloged yet or needs extraction is selected.
+                    cataloged yet or needs extraction is selected. It also selects
+                    current rows in the following cases.
+                    * The latest owner decision assigns a stored copy a non-copy role.
+                    * The latest owner decision marks a stored non-copy as a copy.
+                    * A stored copy no longer matches a cataloged original and
+                      has no owner copy decision.
+                    * A stored unbound non-copy now matches a cataloged original
+                      and has no owner decision or an owner delivery decision.
     --deck          a root-relative `pptx_path` to select; repeatable.
     --artifact-dir  where the extraction artifacts go, relative to the vault root.
     --dry-run       write no artifact; the plan still names what would be written.
@@ -75,6 +79,8 @@ from typing import Any, Collection, Mapping, Sequence
 
 from artifact_locator import ArtifactLocatorError, classify_artifact_locator
 from pptx_catalog_assessment import (
+    REASON_COPY_OWNER_CONFLICT,
+    copy_owner_disagreement,
     DeckKey,
     active_attestations,
     attestation_conflicts,
@@ -86,6 +92,9 @@ from pptx_catalog_assessment import (
     deck_locator_key,
     plan_binding_sever,
     candidate_talks,
+    catalog_source_digests,
+    matches_catalog_original,
+    source_sha256,
     delivery_deck_claims,
     configured_speaker_name,
     material_assessment,
@@ -97,7 +106,7 @@ from pptx_catalog_assessment import (
     stored_proof,
     unbound_pptx_record,
 )
-from pptx_catalog_selection import classify_catalog
+from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
 from pptx_deck_facts import read_deck_identity_facts
 from pptx_discovery_contract import (
     PPTX_DIRECTORY_BATCH_KIND,
@@ -110,6 +119,9 @@ from pptx_evidence import (
 )
 from pptx_talk_identity import (
     REASON_OWNER,
+    REASON_IDENTICAL_COPY_REVIEW,
+    ROLE_COPY,
+    ROLE_DELIVERY,
     REASON_LAPSED,
     VERDICT_MATCHED,
     VERDICT_UNMATCHED,
@@ -120,6 +132,7 @@ from pptx_talk_identity import (
 from tracking_database import (
     MUTATION_PLAN_SCHEMA_VERSION,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+    PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION,
     TrackingDatabaseError,
     assess_tracking_database,
 )
@@ -408,6 +421,8 @@ def _assess_deck(
     resolved_filenames: Mapping[str, str],
     attestation: Mapping[str, Any] | None,
     speaker_name: object,
+    identical_copy: bool,
+    identical_peers: Sequence[str],
 ) -> dict[str, Any]:
     """Assess one deck. The caller still applies the cross-deck rules."""
     reading = read_deck_identity_facts(pptx_path, source_root)
@@ -437,6 +452,8 @@ def _assess_deck(
             source_identity=observed,
             speaker_name=speaker_name,
             resolved_filenames=resolved_filenames,
+            identical_copy=identical_copy,
+            identical_copy_review=bool(identical_peers),
         )
     except PptxTalkIdentityError as exc:
         return {
@@ -456,6 +473,18 @@ def _assess_deck(
             "assessment": material,
         }
     )
+    if REASON_IDENTICAL_COPY_REVIEW in assessment.reason_codes:
+        entry["identical_pptx_paths"] = list(identical_peers)
+    if (
+        assessment.artifact_role == ROLE_COPY
+        and attestation
+        and attestation["role"] == ROLE_DELIVERY
+    ):
+        return {
+            **entry,
+            "disposition": DISPOSITION_REVIEW,
+            "reason_codes": [REASON_COPY_OWNER_CONFLICT],
+        }
     if assessment.verdict == VERDICT_MATCHED and isinstance(selected, str):
         refusal = binding_refusal(
             stored_proof(material),
@@ -498,10 +527,22 @@ def _refresh_disposition(
     """
     if entry["disposition"] in {DISPOSITION_UNREADABLE, DISPOSITION_STALE}:
         return entry
-    if REASON_OWNER in entry["reason_codes"] or REASON_LAPSED in entry["reason_codes"]:
+    if any(
+        reason in entry["reason_codes"]
+        for reason in (
+            REASON_OWNER,
+            REASON_LAPSED,
+            REASON_COPY_OWNER_CONFLICT,
+        )
+    ):
         return entry
     stored_talk = stored.get("talk_filename")
     if stored_talk is None:
+        if (
+            stored.get("artifact_role") == ROLE_COPY
+            and entry.get("artifact_role") != ROLE_COPY
+        ):
+            return entry
         return {**entry, "disposition": DISPOSITION_REFRESH}
     if entry["disposition"] == DISPOSITION_REVIEW:
         return entry
@@ -586,7 +627,7 @@ def plan_decks(
     """Return the deck report, mutations and artifact contents.
 
     `needs_refresh` is the `pptx_path` of every cataloged row the classifier reports
-    `needs_extraction`; every other cataloged row is current and is left alone.
+    `needs_extraction`. Current rows can also be selected for copy-role transitions.
     """
     catalog = database.get("pptx_catalog")
     catalog = catalog if isinstance(catalog, list) else []
@@ -626,22 +667,56 @@ def plan_decks(
         if relative is not None:
             by_path[deck_locator_key(relative, source_root)] = (relative, result)
     refresh_keys = {deck_locator_key(path, source_root) for path in needs_refresh}
+    active = active_attestations(database)
+    bound_keys = {
+        deck_locator_key(row.get("pptx_path"), source_root)
+        for row in catalog
+        if isinstance(row, Mapping) and row.get("talk_filename") is not None
+    }
     wanted = (
         {deck_locator_key(path, source_root): path for path in selected_decks}
         if selected_decks
-        else {
-            key: path
-            for key, (path, _) in by_path.items()
-            if key not in cataloged or key in refresh_keys
-        }
+        else {key: path for key, (path, _) in by_path.items()}
     )
+
+    batch_digests: dict[str, list[DeckKey]] = defaultdict(list)
+    for key, (_, result) in by_path.items():
+        digest = source_sha256(result.get("input_fingerprint"))
+        stored = cataloged.get(key)
+        # An inferred copy can become eligible to bind if its original is gone.
+        if digest is not None and (
+            stored is None
+            or (stored.get("artifact_role") == ROLE_COPY and key not in decisions)
+        ):
+            batch_digests[digest].append(key)
+    identical_paths: dict[DeckKey, list[str]] = {}
+    for keys in batch_digests.values():
+        if len(keys) < 2:
+            continue
+        # Confirm batch peers still have the extracted bytes. An owner-reviewed
+        # non-delivery no longer participates in the ambiguity.
+        live = {}
+        for key in keys:
+            path, result = by_path[key]
+            observed = observed_source_fingerprint(path, source_root)
+            if observed is None or observed != result.get("input_fingerprint"):
+                continue
+            decision = decisions.get(key)
+            if (
+                decision
+                and decision["talk_filename"] is None
+                and decision["source_identity"] == observed
+            ):
+                continue
+            live[key] = path
+        for key in live:
+            identical_paths[key] = sorted(
+                path for other, path in live.items() if other != key
+            )
 
     candidates = candidate_talks(database)
     talks = {talk["filename"]: talk for talk in candidates}
     resolved = resolved_talk_filenames(talks)
-    claims = delivery_deck_claims(
-        catalog, talks, resolved, active_attestations(database), source=source_root
-    )
     conflicts = attestation_conflicts(database, resolved.get, source_root)
     if attestation_findings is not None:
         attestation_findings.extend(conflicts.values())
@@ -651,8 +726,8 @@ def plan_decks(
         for path in finding["pptx_paths"]
     }
 
-    decks: list[dict[str, Any]] = []
-    for key, requested in wanted.items():
+    def assess(key: DeckKey, identical_copy: bool = False) -> dict[str, Any]:
+        requested = wanted[key]
         stored = cataloged.get(key)
         pptx_path = (
             stored["pptx_path"] if stored else by_path.get(key, (requested, None))[0]
@@ -666,33 +741,27 @@ def plan_decks(
         ):
             pptx_path = relative
         if (conflict := conflict_by_path.get(key)) is not None:
-            decks.append(
-                {
-                    "pptx_path": pptx_path,
-                    "disposition": DISPOSITION_REVIEW,
-                    "reason_codes": [conflict["reason_code"]],
-                }
-            )
+            return {
+                "pptx_path": pptx_path,
+                "disposition": DISPOSITION_REVIEW,
+                "reason_codes": [conflict["reason_code"]],
+            }
         elif stored is not None and key not in refresh_keys:
-            decks.append(
-                {
-                    "pptx_path": pptx_path,
-                    "disposition": DISPOSITION_CATALOGED,
-                    "reason_codes": [],
-                }
-            )
+            return {
+                "pptx_path": pptx_path,
+                "disposition": DISPOSITION_CATALOGED,
+                "reason_codes": [],
+            }
         elif key not in by_path:
-            decks.append(
-                {
-                    "pptx_path": pptx_path,
-                    "disposition": DISPOSITION_NOT_EXTRACTED,
-                    "reason_codes": ["deck_outside_source_root"]
-                    if relative is None
-                    else [],
-                }
-            )
+            return {
+                "pptx_path": pptx_path,
+                "disposition": DISPOSITION_NOT_EXTRACTED,
+                "reason_codes": ["deck_outside_source_root"]
+                if relative is None
+                else [],
+            }
         else:
-            entry = _assess_deck(
+            return _assess_deck(
                 pptx_path,
                 by_path[key][1],
                 source_root=source_root,
@@ -700,22 +769,147 @@ def plan_decks(
                 resolved_filenames=resolved,
                 attestation=decisions.get(key),
                 speaker_name=configured_speaker_name(database),
+                identical_copy=identical_copy,
+                identical_peers=identical_paths.get(key, ()),
             )
-            if stored is not None:
-                entry = _refresh_disposition(
-                    entry,
-                    stored,
-                    resolved=resolved,
-                    claims=claims,
-                    source_root=source_root,
-                )
-            decks.append(entry)
+
+    def check_pointer(deck: dict[str, Any], talk_filename: str) -> None:
+        if (
+            REASON_OWNER in deck["reason_codes"] or linked_source(source_root)
+        ) and readable_deck_pointer(
+            deck["pptx_path"],
+            talks[talk_filename].get("pptx_path"),
+            source_root,
+            vault_root or Path.cwd(),
+        ) is None:
+            deck.update(
+                disposition=DISPOSITION_REVIEW, reason_codes=["unreadable_pptx_pointer"]
+            )
+
+    disagreements = {
+        key
+        for key, row in cataloged.items()
+        if copy_owner_disagreement(row, decisions.get(key))
+    }
+    promoted = {key for key in disagreements if decisions[key]["role"] == ROLE_DELIVERY}
+    # Project eligible refreshes and owner promotions before inferring copies.
+    # Held, missing, or unselected rows keep their stored role and fingerprint.
+    original_claims = delivery_deck_claims(
+        catalog, talks, resolved, active, source=source_root
+    )
+    original_entries = {}
+    projected_originals = {}
+    refresh_originals = refresh_keys & bound_keys
+    refresh_keys.update(disagreements)
+    for key in wanted.keys() & (refresh_originals | promoted):
+        stored = cataloged[key]
+        deck = assess(key)
+        if "deck_facts_reason_code" not in deck:
+            continue
+        deck = _refresh_disposition(
+            deck,
+            stored,
+            resolved=resolved,
+            claims=original_claims,
+            source_root=source_root,
+        )
+        _hold_displacing_bindings(
+            [deck], claims=original_claims, source_root=source_root
+        )
+        if deck["disposition"] in {DISPOSITION_REFRESH, DISPOSITION_BIND} and (
+            name := deck["selected_talk_filename"]
+        ):
+            check_pointer(deck, name)
+            if deck["disposition"] != DISPOSITION_REVIEW:
+                projected_originals[id(stored)] = {
+                    "pptx_path": deck["pptx_path"],
+                    "talk_filename": name,
+                    "visual_evidence": {
+                        "source_fingerprint": by_path[key][1]["input_fingerprint"]
+                    },
+                }
+        original_entries[key] = deck
+    projected_paths = {row["pptx_path"] for row in projected_originals.values()}
+    originals = catalog_source_digests(
+        [projected_originals.get(id(row), row) for row in catalog], source_root, active
+    )
+    identical_copies = {
+        key
+        for key, (_, result) in by_path.items()
+        if matches_catalog_original(
+            originals, result.get("input_fingerprint"), key, bound=key in bound_keys
+        )
+    }
+    for key in by_path.keys() & cataloged.keys():
+        decision = decisions.get(key)
+        is_copy = cataloged[key].get("artifact_role") == ROLE_COPY
+        if decision and decision["role"] == ROLE_COPY:
+            if not is_copy:
+                refresh_keys.add(key)
+        elif is_copy and key not in identical_copies:
+            refresh_keys.add(key)
+        elif (
+            not is_copy
+            and key in identical_copies
+            and (decision is None or decision["role"] == ROLE_DELIVERY)
+        ):
+            refresh_keys.add(key)
+    decks = [
+        original_entries[key]
+        if key in original_entries
+        else assess(
+            key, identical_copy=key in identical_copies and key not in disagreements
+        )
+        for key in wanted
+        if selected_decks or key not in cataloged or key in refresh_keys
+    ]
+    claims = delivery_deck_claims(
+        catalog,
+        talks,
+        resolved,
+        active,
+        source=source_root,
+        copy_keys={
+            deck_locator_key(deck["pptx_path"], source_root)
+            for deck in decks
+            if deck.get("artifact_role") == ROLE_COPY
+        },
+    )
+    for index, deck in enumerate(decks):
+        key = deck_locator_key(deck["pptx_path"], source_root)
+        stored = cataloged.get(key)
+        if (
+            stored is not None
+            and key not in original_entries
+            and "deck_facts_reason_code" in deck
+        ):
+            decks[index] = _refresh_disposition(
+                deck, stored, resolved=resolved, claims=claims, source_root=source_root
+            )
     _hold_displacing_bindings(decks, claims=claims, source_root=source_root)
 
     mutations: list[dict[str, Any]] = []
+    copy_records: list[dict[str, Any]] = []
     artifacts: dict[str, bytes] = {}
     cleared: set[str] = set()
-    for deck in decks:
+    # Release owner-reviewed pointers before changing deliveries. Apply projected
+    # originals before their copies and before bindings that matched old bytes.
+    pointer_keys = {
+        deck_locator_key(talk["pptx_path"], source_root)
+        for talk in talks.values()
+        if talk.get("pptx_path")
+    }
+    for deck in sorted(
+        decks,
+        key=lambda deck: (
+            not (
+                deck.get("artifact_role") == ROLE_COPY
+                and REASON_OWNER in deck["reason_codes"]
+                and deck_locator_key(deck["pptx_path"], source_root) in pointer_keys
+            ),
+            deck["pptx_path"] not in projected_paths,
+        ),
+    ):
         disposition = deck["disposition"]
         if disposition not in {
             DISPOSITION_BIND,
@@ -735,21 +929,10 @@ def plan_decks(
         else:
             talk_filename = None
         owner = REASON_OWNER in deck["reason_codes"]
-        if (
-            (owner or linked_source(source_root))
-            and talk_filename is not None
-            and readable_deck_pointer(
-                pptx_path,
-                talks[talk_filename].get("pptx_path"),
-                source_root,
-                vault_root or Path.cwd(),
-            )
-            is None
-        ):
-            deck.update(
-                disposition=DISPOSITION_REVIEW, reason_codes=["unreadable_pptx_pointer"]
-            )
-            continue
+        if talk_filename is not None and pptx_path not in projected_paths:
+            check_pointer(deck, talk_filename)
+            if deck["disposition"] == DISPOSITION_REVIEW:
+                continue
         evidence, content = _visual_evidence(result, artifact_dir)
         artifacts[evidence["artifact"]["path"]] = content
         if owner and talk_filename is not None and key in relative_rows:
@@ -806,7 +989,16 @@ def plan_decks(
             # refuses it if that row changed in between; a new deck expects no row.
             "expect": MISSING_MARKER if stored is None else dict(stored),
             "record": {
-                "schema_version": PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+                "schema_version": (
+                    PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION
+                    if deck["artifact_role"] == ROLE_COPY
+                    else PPTX_CATALOG_RECORD_SCHEMA_VERSION
+                ),
+                **(
+                    {"artifact_role": ROLE_COPY}
+                    if deck["artifact_role"] == ROLE_COPY
+                    else {}
+                ),
                 "pptx_path": deck["pptx_path"],
                 "talk_filename": talk_filename,
                 "matched": bound,
@@ -825,8 +1017,12 @@ def plan_decks(
                 if talk_filename in cleared
                 else talks[talk_filename].get("pptx_path", MISSING_MARKER)
             )
-        mutations.append(mutation)
-    return decks, mutations, artifacts
+        if deck["artifact_role"] == ROLE_COPY:
+            # The writer validates copies against the refreshed catalog.
+            copy_records.append(mutation)
+        else:
+            mutations.append(mutation)
+    return decks, mutations + copy_records, artifacts
 
 
 def execute(

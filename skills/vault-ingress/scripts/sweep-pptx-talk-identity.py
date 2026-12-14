@@ -53,6 +53,7 @@ import sys
 from typing import Any, Mapping, Sequence
 
 from pptx_catalog_assessment import (
+    copy_owner_disagreement,
     ATTESTATION_CONFLICT,
     DeckKey,
     MISSING,
@@ -68,6 +69,8 @@ from pptx_catalog_assessment import (
     plan_binding_sever,
     unbound_pptx_record,
     candidate_talks,
+    catalog_source_digests,
+    matches_catalog_original,
     delivery_deck_claims,
     configured_speaker_name,
     foreign_deck_claims,
@@ -88,6 +91,8 @@ from pptx_talk_identity import (
     REASON_OWNER,
     REASON_LAPSED,
     PPTX_TALK_IDENTITY_SCHEMA_VERSION,
+    PPTX_COPY_IDENTITY_SCHEMA_VERSION,
+    ROLE_COPY,
     VERDICT_MATCHED,
     VERDICT_REVIEW_REQUIRED,
     VERDICT_UNMATCHED,
@@ -183,6 +188,14 @@ def sweep_catalog(
     }
     if not isinstance(catalog, list):
         return []
+    originals = catalog_source_digests(
+        catalog, pptx_source_dir, active_attestations(database)
+    )
+    bound_keys = {
+        deck_locator_key(row.get("pptx_path"), pptx_source_dir)
+        for row in catalog
+        if isinstance(row, Mapping) and row.get("talk_filename") is not None
+    }
     speaker_name = configured_speaker_name(database)
     rows: list[dict[str, Any]] = []
     for index, record in enumerate(catalog):
@@ -220,6 +233,7 @@ def sweep_catalog(
         # defeats any before/after comparison built on them.
         observed_identity = reading.source_identity
         decision = decisions.get(key)
+        disagreement = copy_owner_disagreement(record, decision)
         try:
             assessment = assess_pptx_talk_identity(
                 reading.facts,
@@ -229,6 +243,10 @@ def sweep_catalog(
                 source_identity=observed_identity,
                 speaker_name=speaker_name,
                 resolved_filenames=resolved,
+                identical_copy=disagreement is None
+                and matches_catalog_original(
+                    originals, observed_identity, key, bound=key in bound_keys
+                ),
             )
         except PptxTalkIdentityError as exc:
             # The prose names the rejected value, which came out of the
@@ -261,6 +279,8 @@ def sweep_catalog(
                 == decision["source_identity"]
             ):
                 disposition = _disposition(VERDICT_UNMATCHED, None, stored_talk)
+        if disagreement is not None:
+            disposition = DISPOSITION_REVIEW_REQUIRED
         rows.append(
             {
                 "index": index,
@@ -270,7 +290,10 @@ def sweep_catalog(
                 "verdict": assessment.verdict,
                 "artifact_role": assessment.artifact_role,
                 "selected_talk_filename": assessment.selected_talk_filename,
-                "reason_codes": list(assessment.reason_codes),
+                "reason_codes": [
+                    *assessment.reason_codes,
+                    *([disagreement] if disagreement is not None else []),
+                ],
                 "deck_facts_reason_code": reading.reason_code,
                 "deck_slide_count": reading.slide_count,
                 "stored_slide_count": record.get("slide_count"),
@@ -552,7 +575,16 @@ def proof_mutations(
     confirmed = [row for row in rows if row.get("disposition") == DISPOSITION_CONFIRMED]
     decisions = latest_attestations(database, pptx_source_dir)
     claims = delivery_deck_claims(
-        catalog, talks, resolved, active_attestations(database), source=pptx_source_dir
+        catalog,
+        talks,
+        resolved,
+        active_attestations(database),
+        source=pptx_source_dir,
+        copy_keys={
+            deck_locator_key(row["pptx_path"], pptx_source_dir)
+            for row in rows
+            if row.get("artifact_role") == ROLE_COPY
+        },
     )
     mutations: list[dict[str, Any]] = []
     for row in confirmed:
@@ -612,7 +644,16 @@ def move_mutations(
     catalog = list(database.get("pptx_catalog") or [])
     decisions = latest_attestations(database, pptx_source_dir)
     claims = delivery_deck_claims(
-        catalog, talks, resolved, active_attestations(database), source=pptx_source_dir
+        catalog,
+        talks,
+        resolved,
+        active_attestations(database),
+        source=pptx_source_dir,
+        copy_keys={
+            deck_locator_key(row["pptx_path"], pptx_source_dir)
+            for row in rows
+            if row.get("artifact_role") == ROLE_COPY
+        },
     )
     mutations: list[dict[str, Any]] = []
     moved: set[int] = set()
@@ -793,7 +834,11 @@ def execute(
     )
     report: dict[str, Any] = {
         "schema_version": REPORT_SCHEMA_VERSION,
-        "identity_schema_version": PPTX_TALK_IDENTITY_SCHEMA_VERSION,
+        "identity_schema_version": (
+            PPTX_COPY_IDENTITY_SCHEMA_VERSION
+            if any(row.get("artifact_role") == ROLE_COPY for row in rows)
+            else PPTX_TALK_IDENTITY_SCHEMA_VERSION
+        ),
         "deck_facts_schema_version": DECK_FACTS_SCHEMA_VERSION,
         "ok": True,
         "database_path": str(snapshot.path),

@@ -17,6 +17,8 @@ from typing import AbstractSet, Any, Callable, Collection, Iterable, Mapping, Se
 
 from pptx_talk_identity import (
     SIGNAL_UNKNOWN,
+    ROLE_COPY,
+    ROLE_DELIVERY,
     TalkIdentityAssessment,
     normalized_talk_title,
     speaker_name_pattern,
@@ -137,6 +139,90 @@ def candidate_talks(database: Mapping[str, Any]) -> list[dict[str, Any]]:
     return list(talks_by_filename(database).values())
 
 
+def source_sha256(fingerprint: object) -> str | None:
+    if not isinstance(fingerprint, Mapping) or fingerprint.get("algorithm") != "sha256":
+        return None
+    digest = fingerprint.get("digest")
+    if (
+        isinstance(digest, str)
+        and len(digest) == 64
+        and all(char in "0123456789abcdef" for char in digest)
+    ):
+        return digest
+    return None
+
+
+def catalog_source_digests(
+    catalog: Sequence[Any],
+    source: object,
+    attestations: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, set[DeckKey]]:
+    """Index stored fingerprints of bound deliveries, including placeholders."""
+    non_delivery = {
+        deck_locator_key(decision["pptx_path"], source)
+        for decision in attestations
+        if decision["role"] != ROLE_DELIVERY
+    }
+    digests: dict[str, set[DeckKey]] = defaultdict(set)
+    for row in catalog:
+        if (
+            not isinstance(row, Mapping)
+            or row.get("talk_filename") is None
+            or row.get("artifact_role", ROLE_DELIVERY) != ROLE_DELIVERY
+        ):
+            continue
+        path = row.get("pptx_path")
+        if not isinstance(path, str) or not path:
+            continue
+        key = deck_locator_key(path, source)
+        if key in non_delivery:
+            continue
+        evidence = row.get("visual_evidence")
+        proof = row.get("identity_assessment")
+        if (
+            isinstance(proof, Mapping)
+            and proof.get("artifact_role", ROLE_DELIVERY) != ROLE_DELIVERY
+        ):
+            continue
+        digest = None
+        if isinstance(evidence, Mapping):
+            digest = source_sha256(evidence.get("source_fingerprint"))
+        if digest is None and isinstance(proof, Mapping):
+            digest = source_sha256(proof.get("source_identity"))
+        if digest is not None:
+            digests[digest].add(key)
+    return digests
+
+
+def matches_catalog_original(
+    originals: Mapping[str, set[DeckKey]],
+    fingerprint: object,
+    key: DeckKey,
+    *,
+    bound: bool,
+) -> bool:
+    """Match an unbound deck against a distinct original by stored digest."""
+    digest = source_sha256(fingerprint)
+    return (
+        not bound and digest is not None and bool(originals.get(digest, set()) - {key})
+    )
+
+
+REASON_COPY_OWNER_CONFLICT = "pptx_copy_conflicts_with_owner_delivery"
+
+
+def copy_owner_disagreement(
+    record: Mapping[str, Any], decision: Mapping[str, Any] | None
+) -> str | None:
+    if record.get("artifact_role") != ROLE_COPY or decision is None:
+        return None
+    if decision["role"] == ROLE_DELIVERY:
+        return REASON_COPY_OWNER_CONFLICT
+    if decision["role"] != ROLE_COPY:
+        return "pptx_copy_conflicts_with_owner_role"
+    return None
+
+
 def delivery_deck_claims(
     catalog: Sequence[Any],
     talks: Mapping[str, Mapping[str, Any]],
@@ -144,6 +230,7 @@ def delivery_deck_claims(
     attestations: Sequence[Mapping[str, Any]] = (),
     *,
     source: object,
+    copy_keys: Collection[DeckKey] = (),
 ) -> dict[str, list[DeckKey]]:
     """Every deck claiming each resolved delivery.
 
@@ -151,22 +238,36 @@ def delivery_deck_claims(
     row's own deck), a `pptx_path` on a record of the delivery's duplicate
     group, or an active owner selection when guarding automatic bindings.
     """
+    excluded = set(copy_keys)
+    excluded.update(
+        deck_locator_key(record.get("pptx_path"), source)
+        for record in (*catalog, *attestations)
+        if isinstance(record, Mapping)
+        and ROLE_COPY in (record.get("artifact_role"), record.get("role"))
+    )
+    excluded.difference_update(
+        deck_locator_key(decision["pptx_path"], source)
+        for decision in attestations
+        if decision["role"] == ROLE_DELIVERY
+    )
     claims: dict[str, list[DeckKey]] = defaultdict(list)
     for record in catalog:
         if isinstance(record, Mapping) and isinstance(
             name := record.get("talk_filename"), str
         ):
-            claims[resolved.get(name, name)].append(
-                deck_locator_key(record.get("pptx_path"), source)
-            )
+            key = deck_locator_key(record.get("pptx_path"), source)
+            if key not in excluded:
+                claims[resolved.get(name, name)].append(key)
     for filename, talk in talks.items():
         if pointer := talk.get("pptx_path"):
-            claims[resolved[filename]].append(deck_locator_key(pointer, source))
+            key = deck_locator_key(pointer, source)
+            if key not in excluded:
+                claims[resolved[filename]].append(key)
     for decision in attestations:
         if (name := decision["talk_filename"]) is not None:
-            claims[resolved.get(name, name)].append(
-                deck_locator_key(decision["pptx_path"], source)
-            )
+            key = deck_locator_key(decision["pptx_path"], source)
+            if key not in excluded:
+                claims[resolved.get(name, name)].append(key)
     return claims
 
 
@@ -601,6 +702,13 @@ def deck_claim_conflicts(
     for key in dict.fromkeys([*decisions, *records, *pointers]):
         decision = decisions.get(key)
         selected = owners[key]
+        if (
+            key in pointers
+            and records.get(key, {}).get("artifact_role") == ROLE_COPY
+            and (decision is None or decision["role"] == ROLE_COPY)
+        ):
+            corrections[key].update(pointers[key])
+            continue
         targets = set(bindings[key].values())
         targets.update(target for target in selected if target is not None)
         if len(targets) > 1:

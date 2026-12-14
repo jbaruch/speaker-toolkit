@@ -64,6 +64,7 @@ from source_identity_matching import (
 # because their legacy reason could also have been written by an edit.
 # v6 lets a byte-bound owner decision settle conflicting evidence.
 PPTX_TALK_IDENTITY_SCHEMA_VERSION = 6
+PPTX_COPY_IDENTITY_SCHEMA_VERSION = 7
 
 # Signal verdicts. `unknown` is the honest default: a fact the deck does not
 # carry is not evidence for or against any candidate.
@@ -125,6 +126,7 @@ REASON_OWNER = "identity_owner_attested"
 REASON_LAPSED = "identity_owner_attestation_lapsed"
 REASON_MATCHED = "identity_matched"
 REASON_NON_DELIVERY_ARTIFACT = "identity_non_delivery_artifact"
+REASON_IDENTICAL_COPY_REVIEW = "pptx_identical_copy_review"
 # Stamped by migration onto a record that bound its talk before any assessment
 # existed. The binding is not declared wrong — it is declared unproven, which is
 # the honest reading and the one that routes it to review instead of trusting it.
@@ -149,6 +151,7 @@ REASON_CODES = frozenset(
         REASON_OWNER,
         REASON_LAPSED,
         REASON_NON_DELIVERY_ARTIFACT,
+        REASON_IDENTICAL_COPY_REVIEW,
         REASON_UNASSESSED_LEGACY_BINDING,
         REASON_INVALIDATED_BY_VOCABULARY_CHANGE,
     }
@@ -167,9 +170,10 @@ MATCHED_REASON_CODES = frozenset({REASON_MATCHED})
 ROLE_DELIVERY = "delivery"
 ROLE_MASTER = "master"
 ROLE_STATIC_EXPORT = "static_export"
+ROLE_COPY = "copy"
 ROLE_BACKUP = "backup"
 ARTIFACT_ROLES = frozenset(
-    {ROLE_DELIVERY, ROLE_MASTER, ROLE_STATIC_EXPORT, ROLE_BACKUP}
+    {ROLE_DELIVERY, ROLE_MASTER, ROLE_STATIC_EXPORT, ROLE_BACKUP, ROLE_COPY}
 )
 
 # Matched against whole path tokens, never substrings: `masterclass` is a talk
@@ -311,7 +315,12 @@ class TalkIdentityAssessment:
             None,
         )
         return {
-            "schema_version": PPTX_TALK_IDENTITY_SCHEMA_VERSION,
+            "schema_version": (
+                PPTX_COPY_IDENTITY_SCHEMA_VERSION
+                if self.artifact_role == ROLE_COPY
+                or REASON_IDENTICAL_COPY_REVIEW in self.reason_codes
+                else PPTX_TALK_IDENTITY_SCHEMA_VERSION
+            ),
             "pptx_path": self.pptx_path,
             "verdict": self.verdict,
             "artifact_role": self.artifact_role,
@@ -701,6 +710,8 @@ def assess_pptx_talk_identity(
     resolved_filenames: Mapping[str, str] | None = None,
     attestation: Mapping[str, Any] | None = None,
     pptx_source_dir: object = None,
+    identical_copy: bool = False,
+    identical_copy_review: bool = False,
 ) -> TalkIdentityAssessment:
     """Decide which talk a deck belongs to, or refuse to decide.
 
@@ -713,6 +724,24 @@ def assess_pptx_talk_identity(
     `resolved_filenames` maps duplicate records to their validated delivery targets.
     """
     facts = deck if isinstance(deck, DeckIdentityFacts) else deck_identity_facts(deck)
+    if identical_copy and (attestation is None or attestation["role"] == ROLE_DELIVERY):
+        return TalkIdentityAssessment(
+            facts.pptx_path,
+            VERDICT_UNMATCHED,
+            ROLE_COPY,
+            None,
+            (REASON_NON_DELIVERY_ARTIFACT,),
+            source_identity,
+        )
+    if identical_copy_review and attestation is None:
+        return TalkIdentityAssessment(
+            facts.pptx_path,
+            VERDICT_REVIEW_REQUIRED,
+            ROLE_DELIVERY,
+            None,
+            (REASON_IDENTICAL_COPY_REVIEW,),
+            source_identity,
+        )
     facts = replace(facts, speaker_name_pattern=speaker_name_pattern(speaker_name))
     artifact_role = classify_artifact_role(facts)
     talks = list(candidates)

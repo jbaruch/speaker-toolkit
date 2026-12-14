@@ -226,7 +226,7 @@ extraction with both config-derived argument sets from the
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/pptx-extraction.py" \
-  --directory "{pptx_source_dir}" {template_skip_arguments} \
+  --directory "{pptx_source_dir}" --vault-root "{vault_root}" {template_skip_arguments} \
   {directory_exclusion_arguments}
 ```
 

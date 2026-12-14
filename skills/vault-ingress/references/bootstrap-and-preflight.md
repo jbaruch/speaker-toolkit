@@ -229,6 +229,12 @@ accepts a single-deck extraction result.
 
 For directory extraction, use the bounded discovery entrypoint. It owns
 symlink/reparse-point rejection and aggregate file/input/output/wall budgets.
+Pass the resolved vault root with `--vault-root`. When the vault is a strict
+descendant of `pptx_source_dir` after resolving symlinks and filesystem case
+aliases, discovery prunes that exact subtree before descending into it. If
+the vault and source roots resolve to the same directory, the vault option
+does not prune it. Sibling directories remain eligible even if they share the
+vault directory's name.
 
 Read the exact `config.template_skip_patterns` and
 `config.pptx_directory_exclusions` arrays from the strict owner-read result.
@@ -247,7 +253,7 @@ names without an explicit speaker-specific customization.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/pptx-extraction.py" \
-  --directory "{pptx_source_dir}" {template_skip_arguments} \
+  --directory "{pptx_source_dir}" --vault-root "{vault_root}" {template_skip_arguments} \
   {directory_exclusion_arguments}
 ```
 
@@ -278,9 +284,11 @@ Directory intent must remain explicit:
 do not omit `--directory` or
 pre-probe the root with `find`, a recursive glob, or a per-file loop. The bounded
 authenticated discovery worker owns root validation and enumeration. Report counts,
-then persist each reviewed result with a `record_pptx`
-mutation and `schema_version: 3`, including the exact prior catalog record and, for
-a match, the talk's exact prior `pptx_path` expectation. A record whose deck has
+then use `catalog-pptx-deck.py` to plan the reviewed writes. The owner catalog
+command emits `record_pptx` mutations with schema version 3 for ordinary
+records and version 4 for copies. Never hand-build either shape. The command
+includes the exact prior catalog record and, for a match, the talk's exact
+prior `pptx_path` expectation. A record whose deck has
 had no extraction attempt carries `visual_evidence: null`; a record claiming
 visual evidence carries the receipt binding extractor schema, pipeline version,
 exact source fingerprint, and artifact identity.
@@ -304,8 +312,15 @@ that from the saved extraction output:
 - Input: a schema-v1 `--directory` envelope or one deck's result, every result at
   the current extraction schema and pipeline. Anything else is refused.
 - Selection: without `--deck`, every uncataloged deck in the input and every
-  cataloged one the classifier reports `needs_extraction`. A `current` row is
-  selected only by `--deck`, and reports `already_cataloged` with nothing planned.
+  cataloged one the classifier reports `needs_extraction`. The default also selects
+  current rows in the input in the following cases.
+  - The latest owner decision assigns a stored copy a non-copy role.
+  - The latest owner decision marks a stored non-copy as a copy.
+  - A stored copy no longer matches a cataloged original and has no owner copy decision.
+  - A stored unbound non-copy now matches a cataloged original and has no owner
+    decision or an owner delivery decision.
+
+  Other current rows require `--deck`.
 - Side effect: unless `--dry-run`, each planned deck's extraction result is written
   to `<artifact-dir>/<sha256>.json` under the vault (default `pptx-extractions`).
   Content addressing makes a rerun write nothing new. A symlinked component below the
@@ -324,7 +339,7 @@ A new talk's folder often holds several revisions, and each one proves the same 
 so name the delivered one with `--deck`. A `refresh` replaces the stored row's
 receipt and the assessment behind the binding it already has, expecting that exact
 row. A live [owner decision](pptx-followup.md#owner-review) can instead bind,
-rebind or unbind during receipt renewal. Use the sweep for current rows.
+rebind or unbind during receipt renewal. Use the sweep for other current rows.
 Both scripts assess every talk record. Evidence from an explicit duplicate
 `source_relation` counts toward its target regardless of talk status. An
 existing deck claim through either record holds a new binding for review.

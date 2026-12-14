@@ -97,11 +97,11 @@ to verify only the intended fields changed. Report the result and finish the
 standalone repair. This mode does not replace full bootstrap or preflight for
 processing and cannot be combined with the QR-version repair mode.
 
-### `pptx_catalog` v1 -> v2 -> v3
+### `pptx_catalog` v1 -> v2 -> v3 -> v4
 
 Writer: the `record_pptx` mutation in
 `skills/vault-ingress/scripts/mutate-tracking-database.py`. Readers accept v1,
-v2, and v3.
+v2, v3, and v4.
 
 - v1 records a bare `visual_extracted` boolean and nothing about which extractor
   produced it, so a stored `true` may refer to extractor schema v0, v1, v2, v3,
@@ -120,6 +120,17 @@ v2, and v3.
   belongs to the talk the record names. v2 bound a visual claim to the bytes it
   came from but said nothing about whose deck those bytes were, so a deck could
   carry a perfectly-attested extraction receipt for the wrong talk.
+- v4 is the unbound copy variant of v3. It adds required `artifact_role: "copy"`
+  and requires null `talk_filename` and `identity_assessment` and false `matched`.
+  Other rows continue to use v3. Readers classify the v4 receipt through the same
+  generation checks as v3. The writer verifies the copy's live fingerprint and
+  requires a matching stored original or a current owner copy decision. Catalog
+  and sweep match against the stored fingerprints of bound deliveries without an
+  active non-delivery owner decision. Only unbound decks can be classified as
+  copies automatically. Matching against stored fingerprints keeps copies
+  classified while the original is a placeholder or otherwise unavailable.
+  Changes to the original's file only affect the match when its catalog row is
+  refreshed or removed.
 - One predicate decides whether an assessment authorizes a binding —
   `binding_refusal` in `skills/vault-ingress/scripts/pptx_talk_identity.py`.
   The owner writer raises on it so an unproven binding is never persisted, and
@@ -167,6 +178,10 @@ v2, and v3.
   `identity_assessment_schema_unsupported`. Run the sweep to reassess those
   bindings even when deck bytes are unchanged. Migration cannot infer a decision
   or restamp an old verdict. Catalog record v3 still stores null on unbound rows.
+- Assessment v7 is emitted for a `copy` role or a `pptx_identical_copy_review`
+  verdict. It is report-only because a copy never authorizes a binding and
+  unbound catalog rows store null assessments. Other assessments and binding
+  proofs still use v6.
 - Deck facts v2 preserves the exact path when opening and reporting a deck.
   Regenerate v1 facts because whitespace normalization could select another file.
 - `binding_refusal` takes the caller's own observation as a required argument,
@@ -264,8 +279,8 @@ or root state; the standalone root-only mode below preserves their contracts.
 | database root | 6 (schemas 0-5 remain readable migration inputs) |
 | config | 3 (schemas 1 and 2 remain readable owner-migration input; v3 adds the optional `clarification_counted_runs`) |
 | talk | 8 (schemas 1-7 remain readable historical state; v5-v7 restamp) |
-| PPTX owner attestation | 1 (decision and retirement variants). Optional ledger, never inferred. |
-| PPTX catalog | 3 (schemas 1 and 2 remain readable legacy state) |
+| PPTX owner attestation | 1 for ordinary decisions and retirements, 2 for copy decisions. Optional ledger. |
+| PPTX catalog | 3 for ordinary records, 4 for copies (schemas 1 and 2 remain readable) |
 | QR code | 2 (schema 1 remains readable legacy state) |
 | resource summary | 1 |
 | thumbnail | 1 |
@@ -705,7 +720,7 @@ exact-type rule. The supported mutation kinds are:
 | `record_pptx_attestation` | Append a byte-bound decision or retire an active decision for a missing deck or an unchanged competing deck |
 | `clear_conflicting_pptx_pointers` | Clear exact pointers contradicting a catalog binding or active decision |
 | `sever_attested_pptx_claims` | Apply an active decision to the exact catalog row and pointers outside the selected delivery group |
-| `record_pptx` | Replace/add one complete schema-v3 PPTX catalog record — generation binding included, plus the identity assessment proving the deck belongs to the talk it names — and, when matched, bind the talk's expected `pptx_path` |
+| `record_pptx` | Replace/add one complete schema-v3 or v4 PPTX catalog record — generation binding included, plus the identity assessment proving the deck belongs to the talk it names — and, when matched, bind the talk's expected `pptx_path` |
 | `upsert_confirmed_intent` | Replace/add one complete schema-v1 record identified by `pattern`; refuses any change while a queue claim is active, since claim replays reread the collection |
 | `upsert_improvement_goal` | Replace/add one complete record identified by `id` |
 | `patch_improvement_goal_verification` | Set only verification fields, with `expect` covering exactly the same fields |
@@ -725,7 +740,7 @@ exact-type rule. The supported mutation kinds are:
 ### Deck owner decisions
 
 Root v6 admits optional `pptx_attestations`. Absence means no decisions.
-Both closed record variants have `schema_version: 1`, `kind`, a
+Both closed record variants have `schema_version`, `kind`, a
 source-root-relative `pptx_path`, timezone-aware ISO `decided_at`, and
 nonempty `evidence`.
 A record with `kind: decision` also has `source_identity` (the same SHA-256
@@ -736,7 +751,14 @@ fingerprint as above), `talk_filename`
 the decision supersedes none. Earlier v1 records can use a single index or
 null. Each index must name an active decision on another deck for the same
 resolved delivery at write time. A record with `kind: retirement` has only
-the common fields.
+the common fields. Decisions with null `talk_filename` and `role: copy` use
+schema v2. All other decisions and retirements use v1. New readers accept both
+versions and enforce their respective role vocabularies.
+
+Existing v3 catalog rows, v6 binding proofs, and v1 decisions need no restamping.
+Update the toolkit before applying or reading the new copy records. Older
+toolkits reject catalog v4 and attestation v2 through their version gates.
+The tracking database root and mutation plan envelope keep their current versions.
 
 The latest record at each path wins. A referenced decision stays inactive
 even if the replacement is later retired or its delivery resolves differently.
@@ -1034,9 +1056,9 @@ use the [root-only owner migration](#root-only-owner-migration) first. Never
 recover, cancel, or restamp an active claim merely to permit a catalog edit.
 
 The command owns each operation's closed fields and record validation; do not
-reimplement those allowlists in skill prose. PPTX catalog records require exact
-integer `schema_version: 3`, which carries the visual-evidence generation binding
-and the talk identity assessment. Resource, thumbnail, and confirmed-intent
+reimplement those allowlists in skill prose. PPTX catalog writes use schema v3
+or the v4 copy variant, both with visual-evidence generation binding and the
+identity assessment field. Resource, thumbnail, and confirmed-intent
 records require exact integer `schema_version: 1`. Complete resource category
 counts must sum to `item_count`, and publishing scalar and identifier types are
 checked before patching. Run the plan without `--apply`, review its `changes`,
@@ -2669,13 +2691,17 @@ The owner performs no root stat, type probe, or recursive enumeration: an
 authenticated worker with fixed input, output, memory, process, and wall limits
 validates and scans the root, then returns a private schema-v2 root-relative
 manifest. Its authenticated request carries the validated exact-component
-directory-exclusion list; the response echoes that exact ordered list and
-carries `complete` and `incomplete_reason_codes`. The owner rejects a response
-whose policy differs, fabricates an exclusion receipt, returns evidence below
-an excluded component, or nests any skip below another non-root skip, then
-independently recomputes completeness from `skipped[]`. For every encountered real directory, symlink and
-reparse-point rejection runs before the case-insensitive exact-component
-exclusion check. An excluded directory produces one
+directory-exclusion list. The response echoes that exact ordered list and
+carries `complete` and `incomplete_reason_codes`. The request passes the optional
+vault root as supplied. The worker resolves vault and source aliases and prunes
+the vault when it is strictly inside the source root. If it prunes the vault, the
+manifest supplies `pruned_vault_subtree` using the path observed during the scan.
+The owner validates that relative path against the exclusion receipt, files, and
+skip receipts without accessing the roots. It rejects a response whose policy
+differs, fabricates an exclusion receipt, returns
+evidence below an excluded directory, or nests a skip below another non-root
+skip. It independently recomputes completeness from `skipped[]`. Symlink and
+reparse-point rejection runs before either directory exclusion check. An excluded directory produces one
 `pptx_batch_directory_excluded` receipt, consumes no descendant scan budget, and
 is not traversed. The excluded dirent is charged to a separate finite policy
 enumeration ceiling rather than the eligible-entry ceiling, so excluded

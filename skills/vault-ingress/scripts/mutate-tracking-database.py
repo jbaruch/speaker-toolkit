@@ -32,6 +32,8 @@ from tracking_database import (
     IMPROVEMENT_GOAL_REQUIRED_FIELDS as OWNER_IMPROVEMENT_GOAL_REQUIRED_FIELDS,
     PPTX_CATALOG_RECORD_SCHEMA_VERSION,
     PPTX_CATALOG_V3_REQUIRED_FIELDS,
+    PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION,
+    PPTX_COPY_CATALOG_REQUIRED_FIELDS,
     validate_pptx_visual_fields,
     validate_pptx_attestation,
     replaced_attestation_indices,
@@ -77,6 +79,9 @@ from pptx_catalog_assessment import (
     active_attestations,
     attestation_conflicts,
     deck_claim_conflicts,
+    catalog_source_digests,
+    matches_catalog_original,
+    source_sha256,
     linked_source,
     readable_deck_pointer,
     latest_attestations,
@@ -92,6 +97,7 @@ from pptx_catalog_assessment import (
     unbound_pptx_record,
 )
 from pptx_talk_identity import (
+    ROLE_COPY,
     binding_refusal,
     clear_pptx_identity_assessments,
 )
@@ -2076,6 +2082,7 @@ def _apply_record_pptx(
     database: dict[str, Any],
     mutation: dict[str, Any],
     changes: list[dict[str, Any]],
+    new_binding_paths: set[str],
     *,
     index: int,
     root: Path,
@@ -2092,19 +2099,22 @@ def _apply_record_pptx(
             f"mutations[{index}].record must be an object"
         )
     record_label = f"mutations[{index}].record"
+    is_copy = json_values_equal(
+        record.get("schema_version"), PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION
+    )
     _require_keys(
         record,
-        required=PPTX_REQUIRED_FIELDS,
+        required=(PPTX_COPY_CATALOG_REQUIRED_FIELDS | {"schema_version"})
+        if is_copy
+        else PPTX_REQUIRED_FIELDS,
         label=record_label,
     )
-    # Require the current catalog version so every new write carries the
-    # extractor-generation binding and talk identity assessment.
-    if not json_values_equal(
+    if not is_copy and not json_values_equal(
         record["schema_version"], PPTX_CATALOG_RECORD_SCHEMA_VERSION
     ):
         raise TrackingDatabaseMutationError(
             f"{record_label}.schema_version must be exact integer "
-            f"{PPTX_CATALOG_RECORD_SCHEMA_VERSION}"
+            f"{PPTX_CATALOG_RECORD_SCHEMA_VERSION} or {PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION}"
         )
     pptx_path = _nonempty(record["pptx_path"], f"{record_label}.pptx_path")
     if type(record["matched"]) is not bool:
@@ -2128,8 +2138,46 @@ def _apply_record_pptx(
         )
     source = resolve_pptx_source_dir(database, vault_root=root)
     decisions = latest_attestations(database, source)
-    decision = decisions.get(deck_locator_key(pptx_path, source))
+    key = deck_locator_key(pptx_path, source)
+    decision = decisions.get(key)
+    records = _collection(database, "pptx_catalog")
+    record_index, current = _find_unique_record(
+        records,
+        "pptx_path",
+        pptx_path,
+        label="pptx_catalog",
+        matches_identity=partial(refers_to, source_root=source),
+    )
+    bound = current is not None and current.get("talk_filename") is not None
+    if is_copy:
+        if record["artifact_role"] != ROLE_COPY or talk_filename is not None:
+            raise TrackingDatabaseMutationError(
+                f"{record_label} must be an unbound copy"
+            )
+        fingerprint = _record_source_fingerprint(record)
+        digest = source_sha256(fingerprint)
+        if digest is None:
+            raise TrackingDatabaseMutationError("copy source fingerprint is missing")
+        if decision and decision["role"] == ROLE_COPY:
+            if fingerprint != decision["source_identity"]:
+                raise TrackingDatabaseMutationError(
+                    "copy fingerprint differs from owner decision"
+                )
+        else:
+            if observed_source_fingerprint(pptx_path, source) != fingerprint:
+                raise TrackingDatabaseMutationError("copy source fingerprint changed")
+            originals = catalog_source_digests(
+                records, source, active_attestations(database)
+            )
+            if not matches_catalog_original(originals, fingerprint, key, bound=bound):
+                raise TrackingDatabaseMutationError(
+                    "copy no longer matches a cataloged source"
+                )
     if decision:
+        if (decision["role"] == ROLE_COPY) != is_copy:
+            raise TrackingDatabaseMutationError(
+                "record role conflicts with latest attestation"
+            )
         _verify_attestation_source(database, decision, root)
         talks = talks_by_filename(database)
         resolve_talk = partial(resolve_talk_filename, talks)
@@ -2190,14 +2238,22 @@ def _apply_record_pptx(
         source=source,
         label=f"{record_label}.identity_assessment",
     )
-    records = _collection(database, "pptx_catalog")
-    record_index, current = _find_unique_record(
-        records,
-        "pptx_path",
-        pptx_path,
-        label="pptx_catalog",
-        matches_identity=partial(refers_to, source_root=source),
+    # A current delivery decision can supersede a row explicitly stored as a copy
+    # after the attestation and binding checks above have passed.
+    supersedes_copy = (
+        decision is not None
+        and current is not None
+        and current.get("artifact_role") == ROLE_COPY
     )
+    if talk_filename is not None and not bound and not supersedes_copy:
+        # A binding move severs the same deck earlier in this atomic plan.
+        # Keep that transition under the existing binding and owner checks.
+        if not any(
+            change["kind"] == "sever_pptx_talk_binding"
+            and refers_to(change["identity"], pptx_path, source)
+            for change in changes
+        ):
+            new_binding_paths.add(pptx_path)
     _expect_value(
         exists=current is not None,
         actual=current,
@@ -2589,6 +2645,7 @@ def build_candidate(
             "promote_source_alias must be the plan's sole mutation; review its complete transition"
         )
     changes: list[dict[str, Any]] = []
+    new_binding_paths: set[str] = set()
     root = vault_root or Path.cwd()
     if any(
         m.get("kind") == "set_config" and m.get("path") == ["pptx_source_dir"]
@@ -2655,7 +2712,9 @@ def build_candidate(
                 candidate, mutation, changes, index=index, root=root
             )
         elif kind == "record_pptx":
-            _apply_record_pptx(candidate, mutation, changes, index=index, root=root)
+            _apply_record_pptx(
+                candidate, mutation, changes, new_binding_paths, index=index, root=root
+            )
         elif kind == "sever_attested_pptx_claims":
             _apply_sever_attested_pptx_claims(
                 candidate, mutation, changes, index=index, root=root
@@ -2701,6 +2760,16 @@ def build_candidate(
             raise TrackingDatabaseMutationError(
                 f"mutations[{index}].kind {kind!r} is unsupported"
             )
+    if new_binding_paths:
+        # Check the final originals so a later refresh or owner promotion
+        # contributes the same bytes regardless of mutation order.
+        source = resolve_pptx_source_dir(candidate, vault_root=root)
+        originals = catalog_source_digests(
+            candidate["pptx_catalog"], source, active_attestations(candidate)
+        )
+        new_keys = {deck_locator_key(path, source) for path in new_binding_paths}
+        if any(len(keys) > 1 and keys & new_keys for keys in originals.values()):
+            raise TrackingDatabaseMutationError("cannot bind a byte-identical copy")
     _validate_database_shape(candidate)
     if pptx_identity_inputs_fingerprint(candidate) != identity_inputs_before:
         for row, previous in clear_pptx_identity_assessments(candidate):
