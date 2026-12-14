@@ -317,8 +317,8 @@ that from the saved extraction output:
   - The latest owner decision assigns a stored copy a non-copy role.
   - The latest owner decision marks a stored non-copy as a copy.
   - A stored copy no longer matches a cataloged original and has no owner copy decision.
-  - A stored non-copy now matches a cataloged original and has no owner decision or
-    an owner delivery decision.
+  - A stored unbound non-copy now matches a cataloged original and has no owner
+    decision or an owner delivery decision.
 
   Other current rows require `--deck`.
 - Side effect: unless `--dry-run`, each planned deck's extraction result is written

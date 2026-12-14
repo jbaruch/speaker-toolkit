@@ -41,8 +41,8 @@ Usage:
                     * The latest owner decision marks a stored non-copy as a copy.
                     * A stored copy no longer matches a cataloged original and
                       has no owner copy decision.
-                    * A stored non-copy now matches a cataloged original and
-                      has no owner decision or an owner delivery decision.
+                    * A stored unbound non-copy now matches a cataloged original
+                      and has no owner decision or an owner delivery decision.
     --deck          a root-relative `pptx_path` to select; repeatable.
     --artifact-dir  where the extraction artifacts go, relative to the vault root.
     --dry-run       write no artifact; the plan still names what would be written.
