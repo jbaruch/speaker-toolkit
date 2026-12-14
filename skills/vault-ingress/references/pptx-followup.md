@@ -9,10 +9,9 @@ Runs once after all Step 3 batches have completed.
 The bounded directory invocation walks every eligible deck and accepts no
 include list, so it is the extraction step that runs, unchanged.
 `classify-pptx-evidence.py` gates what happens to its results: persist a new
-receipt for exactly the records it reports `needs_extraction`, and leave every
-`current` record's receipt as it stands — rewriting one would replace a proven
-binding with an identical one and burn the proof for nothing. No additional
-predicate: unmatched entries and PDF-primary talks with a PPTX already report
+receipt for the records it reports `needs_extraction`. Keep `current` receipts
+unless catalog selects the row for a copy-role transition described below.
+Unmatched entries and PDF-primary talks with a PPTX already report
 `pending`, so naming them separately can only overwrite a record the classifier
 proved current. The gate is never a boolean read: a stale, legacy, or
 unverifiable record can carry `visual_extracted: true` and still need a fresh
@@ -33,15 +32,17 @@ rerun before any such claim.
 One owner path persists that envelope, for new decks and cataloged rows alike:
 save it and run `catalog-pptx-deck.py` on it without `--deck` (command and
 output contract in [bootstrap-and-preflight.md](bootstrap-and-preflight.md)).
-It selects every deck not yet in `pptx_catalog` plus exactly the cataloged rows
-`classify-pptx-evidence.py` reports `needs_extraction`, through the same
-classifier, and leaves `current` rows unselected. A refreshed row's
-`record_pptx` expects the exact stored row, carries the new receipt, and, unless the owner has ruled otherwise, keeps
-the row's binding with an assessment re-derived from the bytes that receipt
-names. A refresh it cannot support comes back `review_required`, and current
-cataloged rows are handled by `sweep-pptx-talk-identity.py`. Apply
-its `mutation_plan` through `mutate-tracking-database.py`'s dry-run and apply;
-a precondition refusal means a row changed after planning, so rerun the command
+It selects uncataloged decks, rows the classifier reports `needs_extraction`,
+and current rows eligible for copy-role transitions under the default catalog
+rules. This includes a stored v4 copy whose latest owner decision assigns it a
+delivery or another non-copy role. A refresh uses `record_pptx` with the exact
+stored row as its expectation and carries the new receipt. It keeps the row's
+binding with an assessment re-derived from the receipt's source bytes unless
+the owner has ruled otherwise. Catalog reports an unsupported refresh as
+`review_required`.
+Use `sweep-pptx-talk-identity.py` for other current-row decisions. Apply the
+catalog `mutation_plan` through `mutate-tracking-database.py`'s dry-run and apply.
+If a precondition refusal reports a changed row, rerun the command
 against the current database. Never hand-build a `record_pptx` record or its
 artifact.
 
@@ -121,9 +122,10 @@ patterns (colors, fonts, footers).
 3. Dry-run and apply `"$decision_plan"` through `mutate-tracking-database.py`
    using the dry-run hashes. Run `rm -- "$decision_plan"` when finished or
    abandoning the plan. Regenerate on changed expectations. Rerun
-   `catalog-pptx-deck.py` after every copy decision, including when the
-   extraction receipt is current. Use catalog for new decks or refreshes
-   as well. For other decisions on current rows, rerun
+   `catalog-pptx-deck.py` after every copy decision or when a new owner decision
+   gives a stored v4 copy a delivery, backup, or other non-copy role. Use catalog
+   for these transitions even when the extraction receipt is current, and for
+   new decks or refreshes. For other decisions on current rows, rerun
    `sweep-pptx-talk-identity.py --emit-mutations` and review the applicable
    move, proof or sever plan before dry-run and apply. If preflight reports
    changed bytes, review the live deck again. If the deck is missing, use

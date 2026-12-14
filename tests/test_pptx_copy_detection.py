@@ -266,6 +266,62 @@ def test_owner_decision_supersedes_cataloged_copy(
     assert identity_findings(db) == []
 
 
+@pytest.mark.parametrize("paths", [(DECK, COPY), (COPY, DECK)])
+def test_promoted_copy_is_the_batch_original(tmp_path, paths):
+    _deck(tmp_path)
+    make_copy(tmp_path)
+    _write_database(tmp_path, tmp_path)
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path, deck=COPY, talk=None, role="copy", evidence="Reviewed copy"
+        ),
+    )
+    apply(tmp_path, catalog_copy(tmp_path)["mutation_plan"])
+    automatic = catalog_deck.execute(
+        tmp_path, extraction=_write_extraction(tmp_path, _result(tmp_path, DECK))
+    )["mutation_plan"]["mutations"][0]
+    assert automatic["record"]["talk_filename"] == TALK["filename"]
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=COPY,
+            talk=OTHER_TALK["filename"],
+            role=None,
+            evidence="Reviewed which deck was delivered",
+        ),
+    )
+    promoted = catalog_copy(tmp_path)["mutation_plan"]["mutations"][0]
+
+    report = catalog_deck.execute(
+        tmp_path,
+        extraction=_write_extraction(tmp_path, *(_result(tmp_path, p) for p in paths)),
+    )
+    plan = report["mutation_plan"]
+    db_path = tmp_path / "tracking-database.json"
+    before = db_path.read_bytes()
+    # Independently valid bindings must also be refused when combined in either order.
+    by_path = {DECK: automatic, COPY: promoted}
+    with pytest.raises(
+        mutate.TrackingDatabaseMutationError, match="cannot bind a byte-identical copy"
+    ):
+        apply(tmp_path, {**plan, "mutations": [by_path[path] for path in paths]})
+    assert db_path.read_bytes() == before
+
+    records = [mutation["record"] for mutation in plan["mutations"]]
+    assert [(row["pptx_path"], row["talk_filename"]) for row in records] == [
+        (COPY, OTHER_TALK["filename"]),
+        (DECK, None),
+    ]
+    db = apply(tmp_path, plan)
+    delivery, copied = db["pptx_catalog"]
+    assert delivery["talk_filename"] == OTHER_TALK["filename"]
+    assert (copied["schema_version"], copied["artifact_role"]) == (4, "copy")
+    assert "pptx_path" not in db["talks"][0]
+    assert db["talks"][1]["pptx_path"] == COPY
+
+
 def test_removed_original_row_leaves_copy_eligible_and_invalidates_old_plan(tmp_path):
     prepare_bound(tmp_path)
     make_copy(tmp_path)
@@ -278,6 +334,38 @@ def test_removed_original_row_leaves_copy_eligible_and_invalidates_old_plan(tmp_
     assert report["decks"][0]["disposition"] == "bind"
     db = apply(tmp_path, report["mutation_plan"])
     assert db["talks"][0]["pptx_path"] == COPY
+
+
+def test_copy_without_original_joins_batch_peer_review(tmp_path):
+    rival = "KubeCon Europe/2025/DevOps for Developers.pptx"
+    talks = [TALK, {**OTHER_TALK, "title": TALK["title"]}]
+    prepare_bound(tmp_path)
+    (tmp_path / rival).parent.mkdir(parents=True)
+    (tmp_path / rival).write_bytes((tmp_path / DECK).read_bytes())
+    copied = catalog_deck.execute(
+        tmp_path, extraction=_write_extraction(tmp_path, _result(tmp_path, rival))
+    )
+    db = apply(tmp_path, copied["mutation_plan"])
+    _write_database(tmp_path, tmp_path, talks=talks, catalog=db["pptx_catalog"][1:])
+
+    results = [_result(tmp_path, path) for path in (DECK, rival)]
+    for result, talk in zip(results, talks):
+        individual = catalog_deck.execute(
+            tmp_path, extraction=_write_extraction(tmp_path, result)
+        )
+        assert individual["decks"][0]["selected_talk_filename"] == talk["filename"]
+        assert individual["decks"][0]["disposition"] == "bind"
+
+    batch = catalog_deck.execute(
+        tmp_path, extraction=_write_extraction(tmp_path, *results)
+    )
+    assert batch["mutation_plan"]["mutations"] == []
+    assert {
+        row["pptx_path"]: row["identical_pptx_paths"] for row in batch["decks"]
+    } == {
+        DECK: [rival],
+        rival: [DECK],
+    }
 
 
 def test_identical_uncataloged_pair_is_held_until_owner_attests_copy(tmp_path):
@@ -339,6 +427,17 @@ def test_new_origin_invalidates_previously_planned_binding(tmp_path):
     _deck(tmp_path)
     make_copy(tmp_path)
     _write_database(tmp_path, tmp_path)
+    # Use a different target so the stale plan's pointer expectation still holds.
+    apply(
+        tmp_path,
+        attest.plan(
+            tmp_path,
+            deck=COPY,
+            talk=OTHER_TALK["filename"],
+            role=None,
+            evidence="Reviewed the delivery",
+        ),
+    )
     old_plan = catalog_copy(tmp_path)["mutation_plan"]
     original = catalog_deck.execute(
         tmp_path, extraction=_write_extraction(tmp_path, _result(tmp_path, DECK))

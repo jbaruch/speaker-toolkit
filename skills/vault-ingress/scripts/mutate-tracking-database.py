@@ -2082,6 +2082,7 @@ def _apply_record_pptx(
     database: dict[str, Any],
     mutation: dict[str, Any],
     changes: list[dict[str, Any]],
+    new_binding_paths: set[str],
     *,
     index: int,
     root: Path,
@@ -2245,22 +2246,14 @@ def _apply_record_pptx(
         and current.get("artifact_role") == ROLE_COPY
     )
     if talk_filename is not None and not bound and not supersedes_copy:
-        originals = catalog_source_digests(
-            records, source, active_attestations(database)
-        )
         # A binding move severs the same deck earlier in this atomic plan.
         # Keep that transition under the existing binding and owner checks.
-        if matches_catalog_original(
-            originals,
-            record["identity_assessment"]["source_identity"],
-            key,
-            bound=bound,
-        ) and not any(
+        if not any(
             change["kind"] == "sever_pptx_talk_binding"
             and refers_to(change["identity"], pptx_path, source)
             for change in changes
         ):
-            raise TrackingDatabaseMutationError("cannot bind a byte-identical copy")
+            new_binding_paths.add(pptx_path)
     _expect_value(
         exists=current is not None,
         actual=current,
@@ -2652,6 +2645,7 @@ def build_candidate(
             "promote_source_alias must be the plan's sole mutation; review its complete transition"
         )
     changes: list[dict[str, Any]] = []
+    new_binding_paths: set[str] = set()
     root = vault_root or Path.cwd()
     if any(
         m.get("kind") == "set_config" and m.get("path") == ["pptx_source_dir"]
@@ -2718,7 +2712,9 @@ def build_candidate(
                 candidate, mutation, changes, index=index, root=root
             )
         elif kind == "record_pptx":
-            _apply_record_pptx(candidate, mutation, changes, index=index, root=root)
+            _apply_record_pptx(
+                candidate, mutation, changes, new_binding_paths, index=index, root=root
+            )
         elif kind == "sever_attested_pptx_claims":
             _apply_sever_attested_pptx_claims(
                 candidate, mutation, changes, index=index, root=root
@@ -2764,6 +2760,16 @@ def build_candidate(
             raise TrackingDatabaseMutationError(
                 f"mutations[{index}].kind {kind!r} is unsupported"
             )
+    if new_binding_paths:
+        # Check the final originals so a later refresh or owner promotion
+        # contributes the same bytes regardless of mutation order.
+        source = resolve_pptx_source_dir(candidate, vault_root=root)
+        originals = catalog_source_digests(
+            candidate["pptx_catalog"], source, active_attestations(candidate)
+        )
+        new_keys = {deck_locator_key(path, source) for path in new_binding_paths}
+        if any(len(keys) > 1 and keys & new_keys for keys in originals.values()):
+            raise TrackingDatabaseMutationError("cannot bind a byte-identical copy")
     _validate_database_shape(candidate)
     if pptx_identity_inputs_fingerprint(candidate) != identity_inputs_before:
         for row, previous in clear_pptx_identity_assessments(candidate):
