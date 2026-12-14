@@ -183,11 +183,14 @@ def test_duplicate_link_changes_clear_identity_proof(
         applied["cleared_pptx_identity_assessments"]
         == dry_run["cleared_pptx_identity_assessments"]
     )
+    [stored] = json.loads(database_path.read_bytes())["pptx_catalog"]
     if retarget:
-        row["identity_assessment"] = pptx_talk_identity.unassessed_legacy_binding(
-            deck_path
-        )
-    assert json.loads(database_path.read_bytes())["pptx_catalog"] == [row]
+        assessment = stored["identity_assessment"]
+        assert assessment["reason_codes"] == [
+            "identity_invalidated_by_vocabulary_change"
+        ]
+        row["identity_assessment"] = assessment
+    assert stored == row
 
 
 def test_repair_cannot_create_unversioned_source_rejection(

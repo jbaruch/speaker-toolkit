@@ -731,7 +731,7 @@ def test_the_documented_matched_example_authorizes_its_binding(
     assert refusal is None, refusal
 
 
-@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("version", [2, 3, 4])
 def test_earlier_assessment_refuses_even_when_the_generation_matches(
     pptx_talk_identity, version: int
 ) -> None:

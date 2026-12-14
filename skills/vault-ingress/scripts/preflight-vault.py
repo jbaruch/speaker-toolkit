@@ -100,6 +100,7 @@ from source_identity_matching import (
 from pptx_catalog_assessment import resolve_talk_filename, talks_by_filename
 from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
 from pptx_talk_identity import (
+    REASON_INVALIDATED_BY_VOCABULARY_CHANGE,
     VERDICT_MATCHED,
     binding_refusal,
 )
@@ -508,11 +509,25 @@ class VaultPreflight:
                 continue
             reason_codes = assessment.get("reason_codes")
             codes = reason_codes if isinstance(reason_codes, list) else []
+            if refusal == REASON_INVALIDATED_BY_VOCABULARY_CHANGE:
+                message = (
+                    "talk identity metadata changed after this deck was assessed. "
+                    "Run the PPTX talk identity sweep to reassess the binding"
+                )
+            elif refusal == "identity_assessment_schema_unsupported":
+                message = (
+                    "catalog row uses an unsupported identity assessment schema. "
+                    "Run the PPTX talk identity sweep to reassess the binding"
+                )
+            else:
+                message = (
+                    "catalog row binds a talk its identity assessment does not "
+                    "prove; review before its contents become that talk's evidence"
+                )
             self.add(
                 "blocking",
                 "pptx_talk_binding_unproven",
-                "catalog row binds a talk its identity assessment does not "
-                "prove; review before its contents become that talk's evidence",
+                message,
                 field=f"pptx_catalog[{index}].identity_assessment",
                 expected=VERDICT_MATCHED,
                 actual={

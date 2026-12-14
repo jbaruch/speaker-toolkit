@@ -153,9 +153,15 @@ v2, and v3.
   For a matched proof, preflight and the writer verify that any alias supplying
   those signals still resolves to the selected talk. A cleared or retargeted
   relation, or a missing alias, refuses as `identity_evidence_relation_changed`
-  if the alias no longer resolves to that talk. The identity sweep re-assesses
-  unproven bindings even when deck bytes are unchanged. Complete v2 and v3
-  assessments refuse as `identity_assessment_schema_unsupported`.
+  if the alias no longer resolves to that talk.
+- v5 records vocabulary changes as `review_required` with
+  `identity_invalidated_by_vocabulary_change`. It keeps the catalog binding,
+  clears the selected talk, evidence talk, and source identity to `null`,
+  and empties `candidates`. Migration alone writes
+  `identity_unassessed_legacy_binding` for bindings that predate assessments.
+  Complete v2 through v4 assessments refuse as
+  `identity_assessment_schema_unsupported`. The identity sweep re-assesses
+  unproven bindings even when deck bytes are unchanged.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
   live deck, so a deck swapped at the same path is caught. The writer never
@@ -461,7 +467,7 @@ customization, not the owner default. See the
       }
     },
     "identity_assessment": {
-      "schema_version": 4,
+      "schema_version": 5,
       "pptx_path": "Conference/Year/Talk Name.pptx",
       "verdict": "matched",
       "artifact_role": "delivery",
@@ -918,9 +924,9 @@ Equivalent edits and net-zero plans preserve proof. The mutator lists cleared
 deck paths in `changes`. Shownotes and source repair reports list them at the
 top level in `cleared_pptx_identity_assessments`.
 
-Bindings keep their links with the unassessed marker, so preflight reports
-`pptx_talk_binding_unproven` with
-`identity_verdict_not_matched` for readable decks. The
+Bindings keep their links with the v5 invalidation marker. For readable decks,
+preflight reports `pptx_talk_binding_unproven` with
+`identity_invalidated_by_vocabulary_change`. The
 [PPTX identity sweep](bootstrap-and-preflight.md#scan-for-pptx-files) can
 re-prove confirmed bindings.
 

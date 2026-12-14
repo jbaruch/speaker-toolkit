@@ -1100,10 +1100,22 @@ def test_migration_upgrades_a_matched_v2_record_to_review_required(
 
     assert record["schema_version"] == 3
     assessment = record["identity_assessment"]
+    assert assessment["schema_version"] == 5
     assert assessment["verdict"] == "review_required"
     assert assessment["selected_talk_filename"] is None
     assert assessment["reason_codes"] == ["identity_unassessed_legacy_binding"]
     assert assessment["pptx_path"] == record["pptx_path"]
+
+
+def test_vocabulary_change_preserves_the_migration_marker(
+    tracking_database, pptx_talk_identity
+) -> None:
+    database = _database([_evidence_bound_record()])
+    migrated = tracking_database.migrate_tracking_database(database).database
+    before = copy.deepcopy(migrated["pptx_catalog"])
+
+    assert pptx_talk_identity.clear_pptx_identity_assessments(migrated) == []
+    assert migrated["pptx_catalog"] == before
 
 
 def test_migration_preserves_the_legacy_binding_it_cannot_prove(
@@ -1232,6 +1244,7 @@ def test_a_no_op_migration_stays_callable_under_an_active_claim(
     [
         ["identity_unassessed_legacy_binding"],
         ["identity_matched", "identity_unassessed_legacy_binding"],
+        ["identity_invalidated_by_vocabulary_change"],
         ["identity_ambiguous_candidates"],
         [],
     ],
@@ -1320,7 +1333,7 @@ def _materialize_deck(
     return pptx_catalog_selection.observed_source_fingerprint(pptx_path, source)
 
 
-def _preflight_codes(preflight_vault, database, tmp_path):
+def _preflight_findings(preflight_vault, database, tmp_path):
     """Run only the identity sweep; the rest of preflight needs a real vault."""
     validator = preflight_vault.VaultPreflight(
         database, tmp_path, tmp_path / "tracking-database.json"
@@ -1332,7 +1345,14 @@ def _preflight_codes(preflight_vault, database, tmp_path):
     if isinstance(config, dict):
         validator.config = config
     validator._check_pptx_talk_identity()
-    return {(finding["code"], finding["severity"]) for finding in validator.findings}
+    return validator.findings
+
+
+def _preflight_codes(preflight_vault, database, tmp_path):
+    return {
+        (finding["code"], finding["severity"])
+        for finding in _preflight_findings(preflight_vault, database, tmp_path)
+    }
 
 
 def test_preflight_blocks_on_a_migrated_legacy_binding(
@@ -1392,7 +1412,7 @@ def test_preflight_is_silent_on_a_proven_binding(
     assert not any(code.startswith("pptx_talk_binding") for code, _ in codes)
 
 
-@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("version", [2, 3, 4])
 def test_preflight_blocks_an_earlier_assessment_on_unchanged_bytes(
     preflight_vault, pptx_catalog_selection, tmp_path, version: int
 ) -> None:
@@ -1406,9 +1426,11 @@ def test_preflight_blocks_an_earlier_assessment_on_unchanged_bytes(
         )
     ]
 
-    assert ("pptx_talk_binding_unproven", "blocking") in _preflight_codes(
-        preflight_vault, database, tmp_path
-    )
+    [finding] = _preflight_findings(preflight_vault, database, tmp_path)
+    assert finding["code"] == "pptx_talk_binding_unproven"
+    assert finding["severity"] == "blocking"
+    assert finding["actual"]["refusal"] == "identity_assessment_schema_unsupported"
+    assert "Run the PPTX talk identity sweep" in finding["message"]
 
 
 def test_preflight_blocks_a_deck_swapped_since_it_was_assessed(

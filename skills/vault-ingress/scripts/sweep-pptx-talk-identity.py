@@ -142,6 +142,8 @@ def sweep_catalog(
 ) -> list[dict[str, Any]]:
     """Assess every catalog row's stored binding, in stored order.
 
+    Read fresh deck facts even when the stored assessment is invalidated or
+    uses an earlier schema.
     A row that cannot be assessed is reported as `binding_unassessable` rather
     than dropped: a missing row would read as a binding with nothing wrong.
     """

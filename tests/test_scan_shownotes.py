@@ -339,10 +339,12 @@ def test_scan_clears_proof_only_for_identity_changes(
     assert imported["title"] == "Deterministic Ingress"
     assert imported["youtube_id"] == YOUTUBE_ID
     if clears_proofs:
-        row["identity_assessment"] = identity.unassessed_legacy_binding(deck_path)
-        other_row["identity_assessment"] = identity.unassessed_legacy_binding(
-            other_path
-        )
+        for expected, stored in zip((row, other_row), result["pptx_catalog"]):
+            assessment = stored["identity_assessment"]
+            assert assessment["reason_codes"] == [
+                "identity_invalidated_by_vocabulary_change"
+            ]
+            expected["identity_assessment"] = assessment
     assert result["pptx_catalog"] == [row, other_row]
 
 

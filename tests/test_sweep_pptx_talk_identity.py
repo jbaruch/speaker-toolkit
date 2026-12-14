@@ -42,7 +42,6 @@ def _load_script(module_name: str, filename: str):
 
 sweep = _load_script("sweep_pptx_talk_identity", "sweep-pptx-talk-identity.py")
 import pptx_deck_facts  # noqa: E402  (SCRIPTS joins sys.path above)
-from pptx_talk_identity import unassessed_legacy_binding  # noqa: E402
 
 
 VOXXED_TALK = {
@@ -1550,7 +1549,17 @@ class TestProofPlan:
 
         assert row == {
             **proven["pptx_catalog"][0],
-            "identity_assessment": unassessed_legacy_binding(relative),
+            "identity_assessment": {
+                "schema_version": 5,
+                "pptx_path": relative,
+                "verdict": "review_required",
+                "artifact_role": "delivery",
+                "selected_talk_filename": None,
+                "evidence_talk_filename": None,
+                "reason_codes": ["identity_invalidated_by_vocabulary_change"],
+                "source_identity": None,
+                "candidates": [],
+            },
         }
         validator = preflight_vault.VaultPreflight(edited_database, tmp_path, db_path)
         validator.config = edited_database["config"]
@@ -1558,7 +1567,10 @@ class TestProofPlan:
         [finding] = validator.findings
         assert finding["severity"] == "blocking"
         assert finding["code"] == "pptx_talk_binding_unproven"
-        assert finding["actual"]["refusal"] == "identity_verdict_not_matched"
+        assert (
+            finding["actual"]["refusal"] == "identity_invalidated_by_vocabulary_change"
+        )
+        assert "Run the PPTX talk identity sweep" in finding["message"]
         with pytest.raises(
             mutate_tracking_database.TrackingDatabaseMutationError,
             match=r"pptx_catalog\[.*\] precondition failed",
@@ -1672,12 +1684,11 @@ class TestProofPlan:
         if scenario == "net_zero":
             assert result == payload
         else:
-            assert result["pptx_catalog"] == [
-                {
-                    **record_proof["record"],
-                    "identity_assessment": unassessed_legacy_binding(relative),
-                }
+            [row] = result["pptx_catalog"]
+            assert row["identity_assessment"]["reason_codes"] == [
+                "identity_invalidated_by_vocabulary_change"
             ]
+            assert row["talk_filename"] == record_proof["record"]["talk_filename"]
             [reassessed] = sweep.execute(db_path)["rows"]
             assert "identity_ambiguous_candidates" in reassessed["reason_codes"]
 
@@ -1689,7 +1700,8 @@ class TestProofPlan:
         row = catalog_row(good, VOXXED_TALK["filename"])
         original = sweep_rows([row], [VOXXED_TALK], source_root)[0]["assessment"]
         old_proof = sweep.stored_proof(original) | {"schema_version": version}
-        del old_proof["evidence_talk_filename"]
+        if version < 4:
+            del old_proof["evidence_talk_filename"]
         row.update(
             schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
             visual_evidence=None,
@@ -1703,7 +1715,7 @@ class TestProofPlan:
         (mutation,) = proof["mutations"]
         assert mutation["expect"] == row
         new_proof = mutation["record"]["identity_assessment"]
-        assert new_proof["schema_version"] == 4
+        assert new_proof["schema_version"] == 5
         assert new_proof["source_identity"] == old_proof["source_identity"]
         assert new_proof["candidates"] != old_proof["candidates"]
         candidate, _ = mutate_tracking_database.build_candidate(
