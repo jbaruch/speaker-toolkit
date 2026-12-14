@@ -134,6 +134,12 @@ v2, and v3.
   selecting signals reach `agreeing` — the example's agreeing `delivery_year`
   and `filename_similarity` report without electing, which is why they appear in
   `signals` and not in `agreeing`.
+- The `venue` signal is `unknown` without a talk conference alias or recognized
+  deck directory aliases. With both present, it agrees when all recognized
+  aliases are compatible and conflicts when none are. A mixed path conflicts
+  only if its recognized folders omit a talk alias token and a single catalog
+  conference alias is compatible with both a compatible and an incompatible
+  folder, indicating a sibling edition.
 - v2 of the assessment adds `source_identity`: the deck generation the verdict
   was reached against, in the same `{algorithm, digest, size_bytes}` shape as
   `visual_evidence.source_fingerprint`. v1 pinned an assessment to `pptx_path`
@@ -141,6 +147,10 @@ v2, and v3.
   and the new deck's contents became that talk's evidence. A v1 assessment
   cannot be upgraded — nothing recorded which bytes it read — so it refuses as
   `identity_assessment_schema_unsupported` and reads as unproven.
+- v3 applies the venue sibling-edition veto. v2 assessments refuse as
+  `identity_assessment_schema_unsupported` and read as unproven. The identity
+  sweep re-assesses those rows from the deck and proposes v3 proof for
+  bindings it confirms, even when the deck bytes are unchanged.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
   live deck, so a deck swapped at the same path is caught. The writer never
@@ -446,7 +456,7 @@ customization, not the owner default. See the
       }
     },
     "identity_assessment": {
-      "schema_version": 2,
+      "schema_version": 3,
       "pptx_path": "Conference/Year/Talk Name.pptx",
       "verdict": "matched",
       "artifact_role": "delivery",

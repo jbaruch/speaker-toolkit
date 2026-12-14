@@ -30,6 +30,9 @@ if str(_SCRIPTS_DIR) not in _sys.path:
 CURRENT_TALK_SCHEMA = _importlib.import_module(
     "tracking_database"
 ).TALK_RECORD_SCHEMA_VERSION
+CURRENT_PPTX_IDENTITY_SCHEMA = _importlib.import_module(
+    "pptx_talk_identity"
+).PPTX_TALK_IDENTITY_SCHEMA_VERSION
 
 MISSING = {"$missing": True}
 DEFAULT_DIRECTORY_EXCLUSIONS = [
@@ -129,7 +132,7 @@ def _complete_plan() -> dict[str, Any]:
                     "visual_extracted": False,
                     "visual_evidence": None,
                     "identity_assessment": {
-                        "schema_version": 2,
+                        "schema_version": CURRENT_PPTX_IDENTITY_SCHEMA,
                         "pptx_path": "Conference/Talk.pptx",
                         "verdict": "matched",
                         "artifact_role": "delivery",

@@ -94,7 +94,9 @@ def _signals(*, agree=(), conflict=()) -> dict:
 def _identity_assessment(**overrides) -> dict:
     """A v3 record's proof that this deck belongs to the talk it names (#176)."""
     assessment = {
-        "schema_version": 2,
+        "schema_version": importlib.import_module(
+            "pptx_talk_identity"
+        ).PPTX_TALK_IDENTITY_SCHEMA_VERSION,
         "pptx_path": "Conference/2024/Talk.pptx",
         "verdict": "matched",
         "artifact_role": "delivery",
@@ -967,9 +969,13 @@ def test_a_non_delivery_artifact_cannot_bind_a_talk(
 
 
 def test_an_assessment_from_a_future_schema_is_refused(
-    mutate_tracking_database,
+    mutate_tracking_database, pptx_talk_identity
 ) -> None:
-    record = _current_record(identity_assessment=_identity_assessment(schema_version=3))
+    record = _current_record(
+        identity_assessment=_identity_assessment(
+            schema_version=pptx_talk_identity.PPTX_TALK_IDENTITY_SCHEMA_VERSION + 1
+        )
+    )
 
     with pytest.raises(
         mutate_tracking_database.TrackingDatabaseMutationError,
@@ -1383,6 +1389,24 @@ def test_preflight_is_silent_on_a_proven_binding(
     codes = _preflight_codes(preflight_vault, database, tmp_path)
 
     assert not any(code.startswith("pptx_talk_binding") for code, _ in codes)
+
+
+def test_preflight_blocks_a_v2_assessment_on_unchanged_bytes(
+    preflight_vault, pptx_catalog_selection, tmp_path
+) -> None:
+    database = _database([])
+    observed = _materialize_deck(pptx_catalog_selection, tmp_path, database)
+    database["pptx_catalog"] = [
+        _current_record(
+            identity_assessment=_identity_assessment(
+                schema_version=2, source_identity=observed
+            )
+        )
+    ]
+
+    assert ("pptx_talk_binding_unproven", "blocking") in _preflight_codes(
+        preflight_vault, database, tmp_path
+    )
 
 
 def test_preflight_blocks_a_deck_swapped_since_it_was_assessed(
