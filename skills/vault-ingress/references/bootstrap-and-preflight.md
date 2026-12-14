@@ -358,8 +358,9 @@ rows without changing the counts.
 the target is available. Apply the sever and `record_pptx` together as one plan.
 `mutation_plan` severs the remaining unproven bindings and clears a talk's
 `pptx_path` when it points to the severed deck. `proof_plan` stores confirmation
-through `record_pptx`. Moves and confirmations clear the visual receipt so it
-can be regenerated.
+through `record_pptx`. Moves and confirmations preserve a visual receipt when
+the resolved delivery is unchanged and its source fingerprint matches the
+current deck. Otherwise they clear the receipt so it can be regenerated.
 
 Discard v1 plans and re-run the sweep to account for duplicate pointers.
 Each v2 plan is exactly the `{schema_version, mutations}` envelope

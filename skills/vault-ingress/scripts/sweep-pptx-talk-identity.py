@@ -418,7 +418,16 @@ def _record_proof_mutation(
     record: Mapping[str, Any],
     talk: Mapping[str, Any],
     proof: Mapping[str, Any],
+    resolved: Mapping[str, str],
 ) -> dict[str, Any]:
+    previous_talk = record.get("talk_filename")
+    evidence = record.get("visual_evidence")
+    keep_receipt = (
+        isinstance(previous_talk, str)
+        and resolved.get(previous_talk) == talk["filename"]
+        and isinstance(evidence, Mapping)
+        and evidence.get("source_fingerprint") == proof["source_identity"]
+    )
     return {
         "kind": "record_pptx",
         "expect": dict(record),
@@ -429,8 +438,8 @@ def _record_proof_mutation(
             "talk_filename": talk["filename"],
             "matched": True,
             "slide_count": record.get("slide_count"),
-            "visual_extracted": False,
-            "visual_evidence": None,
+            "visual_extracted": record["visual_extracted"] if keep_receipt else False,
+            "visual_evidence": evidence if keep_receipt else None,
             "identity_assessment": dict(proof),
         },
     }
@@ -452,11 +461,10 @@ def proof_mutations(
     are different owner decisions, and a single file carrying both invites
     applying half of what was reviewed.
 
-    The record advances to v3 with `visual_evidence: null`. The v1 rows being
-    replaced claim `visual_extracted: true` with no receipt behind it — which
-    `classify_pptx_visual_evidence` already reads as unknown-generation evidence,
-    never current — so nothing verifiable is discarded, and the reparse
-    re-extracts regardless.
+    The proof preserves the visual receipt and its mirror flag when both the
+    resolved delivery and the source fingerprint match. Older rows without a
+    receipt and rows with a different delivery or deck generation get null
+    visual evidence.
     """
     talks = talks_by_filename(database)
     resolved = resolved_talk_filenames(talks)
@@ -492,7 +500,7 @@ def proof_mutations(
             continue
         mutations.append(
             _record_proof_mutation(
-                record, talks[talk_filename], stored_proof(assessment)
+                record, talks[talk_filename], stored_proof(assessment), resolved
             )
         )
     return mutations
@@ -574,7 +582,8 @@ def move_mutations(
                     talks[source].get("pptx_path", MISSING_MARKER),
                     siblings,
                 ),
-                _record_proof_mutation(severed, talks[target], proof),
+                _record_proof_mutation(record, talks[target], proof, resolved)
+                | {"expect": severed},
             ]
         )
         moved.add(row["index"])

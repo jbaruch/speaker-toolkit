@@ -42,6 +42,10 @@ def _load_script(module_name: str, filename: str):
 
 sweep = _load_script("sweep_pptx_talk_identity", "sweep-pptx-talk-identity.py")
 import pptx_deck_facts  # noqa: E402  (SCRIPTS joins sys.path above)
+from tracking_database import (  # noqa: E402
+    classify_pptx_visual_evidence,
+    pptx_visual_evidence_needs_extraction,
+)
 
 
 VOXXED_TALK = {
@@ -1722,6 +1726,83 @@ class TestProofPlan:
             database([row], talks, source_root), proof["mutations"]
         )
         assert candidate["pptx_catalog"][0]["identity_assessment"] == new_proof
+
+    @pytest.mark.parametrize("change", ["none", "bytes", "delivery"])
+    def test_reproof_preserves_receipt_only_for_same_delivery_and_bytes(
+        self, tmp_path: Path, source_root: Path, mutate_tracking_database, change: str
+    ) -> None:
+        relative = deck(
+            source_root, "Voxxed Days Ticino/2025/DevOps for Developers.pptx"
+        )
+        row = catalog_row(relative, VOXXED_TALK["filename"])
+        talks = [VOXXED_TALK, DEVOXX_TALK]
+        [assessed] = sweep_rows([row], talks, source_root)
+        old_proof = sweep.stored_proof(assessed["assessment"]) | {"schema_version": 4}
+        artifact = tmp_path / "extraction.json"
+        artifact.write_bytes(b"{}")
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        receipt = {
+            "outcome": "succeeded",
+            "extractor_schema_version": 4,
+            "pipeline_version": "1.5.0",
+            "source_fingerprint": old_proof["source_identity"],
+            "artifact": {"path": artifact.name, "sha256": digest},
+        }
+        row.update(
+            schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+            identity_assessment=old_proof,
+            visual_extracted=True,
+            visual_evidence=receipt,
+        )
+
+        def classify(record):
+            return classify_pptx_visual_evidence(
+                record,
+                extractor_schema_version=4,
+                pipeline_version="1.5.0",
+                observed_source_fingerprint=sweep.read_deck_identity_facts(
+                    relative, source_root
+                ).source_identity,
+                observed_artifact_digest=digest,
+            )
+
+        assert classify(row) == "current"
+        if change == "bytes":
+            deck(source_root, relative, slides=43)
+        _, proof = self._plans(tmp_path, source_root, [row], talks)
+        payload = database([row], talks, source_root)
+        (mutation,) = proof["mutations"]
+        if change == "delivery":
+            # The sweep severs unrelated bindings. Exercise its proof-record
+            # builder directly for a replacement that names a different delivery.
+            row.update(talk_filename=DEVOXX_TALK["filename"])
+            mutation = sweep._record_proof_mutation(
+                row,
+                VOXXED_TALK,
+                mutation["record"]["identity_assessment"],
+                sweep.resolved_talk_filenames(sweep.talks_by_filename(payload)),
+            )
+
+        assert mutation["expect"] == row
+        plan_path = tmp_path / "proof.json"
+        plan_path.write_text(json.dumps({**proof, "mutations": [mutation]}))
+        db_path = tmp_path / "tracking-database.json"
+        db_path.write_text(json.dumps(payload))
+        dry_run = mutate_tracking_database.execute(
+            db_path, plan_path, apply=False, expected_sha256=None
+        )
+        mutate_tracking_database.execute(
+            db_path, plan_path, apply=True, expected_sha256=dry_run["input_sha256"]
+        )
+        [updated] = json.loads(db_path.read_bytes())["pptx_catalog"]
+        assert updated["talk_filename"] == VOXXED_TALK["filename"]
+        assert updated["identity_assessment"]["schema_version"] == 5
+        preserved = change == "none"
+        classification = classify(updated)
+        assert classification == ("current" if preserved else "pending")
+        assert pptx_visual_evidence_needs_extraction(classification) == (not preserved)
+        assert updated["visual_evidence"] == (receipt if preserved else None)
+        assert updated["visual_extracted"] is preserved
 
     def test_two_decks_confirming_one_talk_prove_neither(
         self, tmp_path: Path, source_root: Path
