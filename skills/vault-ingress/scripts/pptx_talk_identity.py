@@ -54,7 +54,9 @@ from source_identity_matching import (
 # it read, so it falls to `identity_assessment_schema_unsupported` and reads as
 # unproven, the same position `unassessed_legacy_binding` takes for the same
 # reason (a proof not witnessed cannot be manufactured).
-PPTX_TALK_IDENTITY_SCHEMA_VERSION = 2
+# v3 applies the venue sibling-edition veto. A v2 signal map can still
+# record venue agreement for a conflicting edition, so reassess the deck.
+PPTX_TALK_IDENTITY_SCHEMA_VERSION = 3
 
 # Signal verdicts. `unknown` is the honest default: a fact the deck does not
 # carry is not evidence for or against any candidate.

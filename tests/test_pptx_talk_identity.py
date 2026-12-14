@@ -730,6 +730,21 @@ def test_the_documented_matched_example_authorizes_its_binding(
     assert refusal is None, refusal
 
 
+def test_v2_assessment_refuses_even_when_the_generation_matches(
+    pptx_talk_identity,
+) -> None:
+    assessment = {**_documented_identity_assessment(), "schema_version": 2}
+
+    refusal = pptx_talk_identity.binding_refusal(
+        assessment,
+        pptx_path=assessment["pptx_path"],
+        talk_filename=assessment["selected_talk_filename"],
+        observed_source_identity=assessment["source_identity"],
+    )
+
+    assert refusal == "identity_assessment_schema_unsupported"
+
+
 def test_the_documented_example_agrees_with_the_derivation(
     pptx_talk_identity,
 ) -> None:

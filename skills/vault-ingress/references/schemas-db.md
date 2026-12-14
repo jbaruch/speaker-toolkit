@@ -147,6 +147,10 @@ v2, and v3.
   and the new deck's contents became that talk's evidence. A v1 assessment
   cannot be upgraded — nothing recorded which bytes it read — so it refuses as
   `identity_assessment_schema_unsupported` and reads as unproven.
+- v3 applies the venue sibling-edition veto. v2 assessments refuse as
+  `identity_assessment_schema_unsupported` and read as unproven. The identity
+  sweep re-assesses those rows from the deck and proposes v3 proof for
+  bindings it confirms, even when the deck bytes are unchanged.
 - `binding_refusal` takes the caller's own observation as a required argument,
   and the two callers supply different things. `preflight-vault.py` digests the
   live deck, so a deck swapped at the same path is caught. The writer never
@@ -452,7 +456,7 @@ customization, not the owner default. See the
       }
     },
     "identity_assessment": {
-      "schema_version": 2,
+      "schema_version": 3,
       "pptx_path": "Conference/Year/Talk Name.pptx",
       "verdict": "matched",
       "artifact_role": "delivery",

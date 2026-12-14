@@ -911,6 +911,34 @@ class TestProofPlan:
             is None
         )
 
+    def test_the_sweep_reassesses_a_v2_proof_for_unchanged_bytes(
+        self, tmp_path: Path, source_root: Path, mutate_tracking_database
+    ) -> None:
+        good = deck(source_root, "Voxxed Days Ticino/2025/DevOps for Developers.pptx")
+        row = catalog_row(good, VOXXED_TALK["filename"])
+        original = sweep_rows([row], [VOXXED_TALK], source_root)[0]["assessment"]
+        old_proof = sweep.stored_proof(original) | {"schema_version": 2}
+        row.update(
+            schema_version=sweep.PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+            visual_evidence=None,
+            identity_assessment=old_proof,
+        )
+        talks = [VOXXED_TALK, DEVOXX_TALK]
+
+        sever, proof = self._plans(tmp_path, source_root, [row], talks)
+
+        assert sever["mutations"] == []
+        (mutation,) = proof["mutations"]
+        assert mutation["expect"] == row
+        new_proof = mutation["record"]["identity_assessment"]
+        assert new_proof["schema_version"] == 3
+        assert new_proof["source_identity"] == old_proof["source_identity"]
+        assert new_proof["candidates"] != old_proof["candidates"]
+        candidate, _ = mutate_tracking_database.build_candidate(
+            database([row], talks, source_root), proof["mutations"]
+        )
+        assert candidate["pptx_catalog"][0]["identity_assessment"] == new_proof
+
     def test_two_decks_confirming_one_talk_prove_neither(
         self, tmp_path: Path, source_root: Path
     ) -> None:
