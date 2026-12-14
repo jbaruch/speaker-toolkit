@@ -2692,10 +2692,13 @@ authenticated worker with fixed input, output, memory, process, and wall limits
 validates and scans the root, then returns a private schema-v2 root-relative
 manifest. Its authenticated request carries the validated exact-component
 directory-exclusion list. The response echoes that exact ordered list and
-carries `complete` and `incomplete_reason_codes`. When the supplied vault root
-is nested, the request also carries the exact root-relative vault subtree.
-The owner checks the subtree against both returned files and skip receipts. It rejects a
-response whose policy differs, fabricates an exclusion receipt, returns
+carries `complete` and `incomplete_reason_codes`. The request passes the optional
+vault root as supplied. The worker resolves vault and source aliases and prunes
+the vault when it is strictly inside the source root. If it prunes the vault, the
+manifest supplies `pruned_vault_subtree` using the path observed during the scan.
+The owner validates that relative path against the exclusion receipt, files, and
+skip receipts without accessing the roots. It rejects a response whose policy
+differs, fabricates an exclusion receipt, returns
 evidence below an excluded directory, or nests a skip below another non-root
 skip. It independently recomputes completeness from `skipped[]`. Symlink and
 reparse-point rejection runs before either directory exclusion check. An excluded directory produces one

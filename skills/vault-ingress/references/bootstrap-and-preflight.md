@@ -312,8 +312,15 @@ that from the saved extraction output:
 - Input: a schema-v1 `--directory` envelope or one deck's result, every result at
   the current extraction schema and pipeline. Anything else is refused.
 - Selection: without `--deck`, every uncataloged deck in the input and every
-  cataloged one the classifier reports `needs_extraction`. A `current` row is
-  selected only by `--deck`, and reports `already_cataloged` with nothing planned.
+  cataloged one the classifier reports `needs_extraction`. The default also selects
+  current rows in the input in the following cases.
+  - The latest owner decision assigns a stored copy a non-copy role.
+  - The latest owner decision marks a stored non-copy as a copy.
+  - A stored copy no longer matches a cataloged original and has no owner copy decision.
+  - A stored non-copy now matches a cataloged original and has no owner decision or
+    an owner delivery decision.
+
+  Other current rows require `--deck`.
 - Side effect: unless `--dry-run`, each planned deck's extraction result is written
   to `<artifact-dir>/<sha256>.json` under the vault (default `pptx-extractions`).
   Content addressing makes a rerun write nothing new. A symlinked component below the
@@ -332,7 +339,7 @@ A new talk's folder often holds several revisions, and each one proves the same 
 so name the delivered one with `--deck`. A `refresh` replaces the stored row's
 receipt and the assessment behind the binding it already has, expecting that exact
 row. A live [owner decision](pptx-followup.md#owner-review) can instead bind,
-rebind or unbind during receipt renewal. Use the sweep for current rows.
+rebind or unbind during receipt renewal. Use the sweep for other current rows.
 Both scripts assess every talk record. Evidence from an explicit duplicate
 `source_relation` counts toward its target regardless of talk status. An
 existing deck claim through either record holds a new binding for review.

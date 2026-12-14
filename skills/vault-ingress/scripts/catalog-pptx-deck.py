@@ -3,9 +3,8 @@
 
 `vault-ingress` persists each reviewed extraction with a `record_pptx` mutation, and a
 matched record must carry an assessment made before the binding was decided. This is
-the owner path for both cases Step 7 meets: a deck that isn't in `pptx_catalog` yet,
-and a cataloged row whose visual evidence `classify-pptx-evidence.py` reports
-`needs_extraction`. It takes an extraction result, assesses the deck against every
+the owner path for cataloging a deck, renewing its evidence, or planning a copy-role
+transition. It takes an extraction result, assesses the deck against every
 talk, and emits the `record_pptx` plan with the catalog record, the visual-evidence
 receipt and the identity assessment, ready for `mutate-tracking-database.py`'s usual
 dry-run and apply.
@@ -14,10 +13,8 @@ The assessment decides the binding. One disposition per deck:
 
 * `bind`: the assessment proves one talk, and `binding_refusal` agrees.
 * `catalog_unbound`: no talk matched, so the deck joins the catalog bound to nothing.
-* `refresh`: the deck is cataloged and the classifier says its evidence needs
-  extraction. The plan replaces exactly the stored row with the fresh receipt and
-  keeps its binding: an unbound row stays unbound, and a bound row carries an
-  assessment re-derived from the bytes the new receipt describes.
+* `refresh`: a selected cataloged row gets a fresh receipt and keeps its binding.
+  A bound row carries an assessment re-derived from the bytes the receipt describes.
 * `review_required`: nothing is planned, and `reason_codes` says why. Either the
   assessment was contested or refused, or binding it would displace another deck:
   the talk already has one, or two selected decks both prove it. Replacing a binding
@@ -25,7 +22,7 @@ The assessment decides the binding. One disposition per deck:
   A refresh is held when the fresh assessment cannot prove the stored binding
   or another deck claims the delivery. An attestation can move or clear the
   binding when the deck is refreshed.
-* `already_cataloged`: the cataloged row's evidence is current, so nothing is planned.
+* `already_cataloged`: an explicitly selected current row has no planned change.
 * `not_in_extraction`: `--deck` named a deck the extraction result doesn't hold.
 * `deck_unreadable`: the deck can't be read under the source root.
 * `extraction_stale`: the deck's bytes changed after the extraction read them.
@@ -38,7 +35,14 @@ Usage:
     --extraction    pptx-extraction.py output: a schema-v1 `--directory` envelope or
                     one deck's result, each result at the current extraction schema
                     and pipeline. Without --deck, every deck in it that isn't
-                    cataloged yet or needs extraction is selected.
+                    cataloged yet or needs extraction is selected. It also selects
+                    current rows in the following cases.
+                    * The latest owner decision assigns a stored copy a non-copy role.
+                    * The latest owner decision marks a stored non-copy as a copy.
+                    * A stored copy no longer matches a cataloged original and
+                      has no owner copy decision.
+                    * A stored non-copy now matches a cataloged original and
+                      has no owner decision or an owner delivery decision.
     --deck          a root-relative `pptx_path` to select; repeatable.
     --artifact-dir  where the extraction artifacts go, relative to the vault root.
     --dry-run       write no artifact; the plan still names what would be written.
@@ -623,7 +627,7 @@ def plan_decks(
     """Return the deck report, mutations and artifact contents.
 
     `needs_refresh` is the `pptx_path` of every cataloged row the classifier reports
-    `needs_extraction`; every other cataloged row is current and is left alone.
+    `needs_extraction`. Current rows can also be selected for copy-role transitions.
     """
     catalog = database.get("pptx_catalog")
     catalog = catalog if isinstance(catalog, list) else []
