@@ -282,7 +282,7 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
-_URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"',]+", re.IGNORECASE)
+_URL_RE = re.compile(r"(?<![\w.+-])https?://[^\s<>(){}\"',]+", re.IGNORECASE)
 _HOST_LABEL_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
 
 
@@ -290,7 +290,10 @@ def _cites_url(text: str) -> bool:
     """True when the text holds an http(s) URL with a valid host and port."""
     for match in _URL_RE.finditer(text):
         try:
-            parts = urlsplit(match.group().rstrip(".;:!?'\""))
+            url = match.group().rstrip(".;:!?…'\"")
+            if "[" in url or "]" in url:
+                continue
+            parts = urlsplit(url)
             parts.port  # raises ValueError for a malformed or out-of-range port
             host = (parts.hostname or "").encode("idna").decode("ascii")
         except (ValueError, UnicodeError):

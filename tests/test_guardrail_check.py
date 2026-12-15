@@ -480,6 +480,8 @@ def test_sourced_claim_in_label_passes_attribution(
         "https://example.com:99999/report",
         "https://[example.com]/",
         "https://[2001:db8::1]",
+        "https://example.com[bad]/report",
+        "xhttps://example.com/report",
         "LAUNCH (2024)",
     ],
 )
@@ -509,6 +511,7 @@ def test_label_marker_without_a_source_name_does_not_cite(
         "https://example.com, 2025",
         "(https://www.pewresearch.org),see results",
         "See <https://www.pewresearch.org> for details.",
+        "(https://www.example.com…)",
         "https://bücher.de",
         "https://example.xn--p1ai",
         "https://Data.Example.com:8443/report?x=1#y",
