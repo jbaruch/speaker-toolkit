@@ -454,6 +454,17 @@ def test_data_attribution_flags_quantities_in_slide_content(
     assert detail.endswith("slides [2, 3]")
 
 
+def test_data_attribution_keeps_fields_apart(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][1]["text_overlay"] = "ORDERS FOR MONDAY, 0900"
+    data["slides"][1]["labels"] = [{"object": "sign", "text": "Developers"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -486,6 +497,8 @@ def test_data_attribution_passes_years_and_times(
         "1500 developer accounts",
         "1500 3D printers",
         "1500 .NET developers",
+        "1500\u00a0developers",
+        "1500\ndevelopers",
         "A worn 1944 field manual",
         "REVIEW TOOLING (1944 MODEL)",
         "1944 marks a turning point",

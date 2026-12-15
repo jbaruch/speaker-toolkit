@@ -312,7 +312,7 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     maybe_count_re = re.compile(
         r"""
         \b(?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
-        \d{4}[ \t]+(?:[^\W_]|\.\w)   # word, digit-led (3D) or .NET
+        \d{4}\s+(?:[^\W_]|\.\w)   # word, digit-led (3D) or .NET
         """,
         re.IGNORECASE | re.VERBOSE,
     )
@@ -324,14 +324,13 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     missing: list[int] = []
     unsure: list[int] = []
     for s in outline.slides:
-        claims = " | ".join(
-            [s.title, s.text_overlay or "", *(label.text for label in s.labels)]
-        )
+        fields = [s.title, s.text_overlay or "", *(label.text for label in s.labels)]
         if source_re.search(_slide_text_blob(s)):
             continue
-        if claim_re.search(claims):
+        # Each field on its own, so one field's number never runs into the next.
+        if any(claim_re.search(f) for f in fields):
             missing.append(s.n)
-        elif maybe_count_re.search(claims):
+        elif any(maybe_count_re.search(f) for f in fields):
             unsure.append(s.n)
     if missing:
         return "FAIL", (
