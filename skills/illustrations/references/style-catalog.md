@@ -54,14 +54,13 @@ python3 "{speaker_toolkit_root}/skills/illustrations/scripts/style_catalog.py" c
 
 Create the output parent directory first. An identical output is reused;
 different existing bytes are preserved and require a fresh filename. The owner
-emits candidate schema v2 with complete style entries and layer/digest receipts.
-The generator reads v1 and v2 without rewriting either. Its v2 path applies each
-style's conventions and, for posters, text treatment to the representative
-slide's actual `text_overlay` and the outline's footer. A poster representative
+emits candidate schema v3 with complete style entries and layer/digest receipts.
+For a poster grid, add the optional talk footer fields to that output before
+rendering. The generator reads v1 through v3 without rewriting the input. A poster representative
 must have text and no safe zone; a `text_overlay: "none"` plate cannot be one.
 Follow Step 8's normal render and Step 9's human-choice/render-before-bake
 gates; copy the selected entry's anchor, conventions, composition, and text
-treatment when baking. Receipts identify the snapshot used, not a promise that a
+treatment and any candidate `footer_ink` when baking. Receipts identify the snapshot used, not a promise that a
 later catalog read is unchanged.
 
 ## Catalog schema v1
@@ -102,8 +101,8 @@ personal local-image fields and personal provenance.
 The merged view is a read-only v1 envelope with `public_sha256`,
 `personal_sha256` (or `missing`), and `styles`. Each style retains its entry fields
 and adds `catalog_source`: exactly `schema_version: 1`, `layer` (`public` or
-`personal`), and the source layer's `sha256`. Candidate v2 preserves these styles;
-its other root fields remain `slides` and `models`. See
+`personal`), and the source layer's `sha256`. Candidate v3 preserves these
+styles and supports talk-specific footer fields. See
 [skills/illustrations/references/style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 
 ## Personal owner writes

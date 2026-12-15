@@ -8,14 +8,16 @@ regenerate deterministically — never hand-edit them.
 
 A complete worked example lives at `tests/fixtures/outline-example.yaml`.
 
-New outlines declare root `schema_version: 3`; v2 adds the optional
-`style_anchor.footer_style`, which a v1 outline may not carry, and v3 adds the
-optional `slides[].reference_images`, which a v1 or v2 outline may not carry.
+New outlines declare root `schema_version: 4`. Each optional field requires its
+introducing version or later. V2 adds `style_anchor.footer_style`, v3 adds
+`slides[].reference_images`, and v4 adds `style_anchor.footer_ink`. Set
+`footer_ink` to a non-blank color directive for the model-drawn footer or
+omit it for off-white ink.
 Every outline carries the root stamp: no reader defaults a missing one.
 presentation-creator owns the file and migrates an older one before consuming
 it: the validation command above, its first read of any outline, restamps an
-exact `schema_version: 1` or `2` to 3 in place (changing nothing else, and
-saying so on stderr) before it validates. `--migrate outline.yaml` runs that restamp
+integer schema version 1 through 3 to 4 in place and reports the migration on
+stderr before validation. `--migrate outline.yaml` runs that restamp
 alone. An outline written before versioning has the schema 1 shape: add
 `schema_version: 1` as its first root key, then validate. Other skills' readers
 never run the migration or edit the file: every refusal of the file itself

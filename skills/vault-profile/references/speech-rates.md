@@ -212,7 +212,7 @@ JSON help envelope without reading stdin. Interrupts propagate.
 
 ## Creator and Legacy Compatibility
 
-New outlines carry root `schema_version: 3` and exactly one
+New outlines carry root `schema_version: 4` and exactly one
 `talk.pacing_rate`: the complete typed narration rate from planning output.
 Both complete and partial outline readers reject a missing, non-integer or
 unsupported root version and validate v1/v3 embedded rates without migration. The creator never recalculates or

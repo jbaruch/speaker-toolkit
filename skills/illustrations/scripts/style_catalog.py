@@ -31,7 +31,8 @@ from urllib.parse import urlsplit
 
 
 VERSION = 1
-CANDIDATES_VERSION = 2
+CANDIDATES_VERSION = 3
+CATALOG_CANDIDATE_VERSIONS = (2, CANDIDATES_VERSION)
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ENTRIES = 200
 PERSONAL_NAME = "style-catalog.json"
@@ -67,14 +68,19 @@ def _version(value: Any, expected: int = VERSION) -> None:
         )
 
 
-def _text(value: Any, *, empty: bool = False) -> str:
+def _text(value: Any, *, empty: bool = False, field: str | None = None) -> str:
     if (
         not isinstance(value, str)
         or len(value) > 16000
         or (not empty and not value.strip())
         or any(ord(c) < 32 and c not in "\n\t" for c in value)
     ):
-        _fail("catalog_text_invalid", "Supply bounded plain-text catalog fields.")
+        _fail(
+            "catalog_text_invalid",
+            f"Supply a non-empty plain-text string for {field}."
+            if field
+            else "Supply bounded plain-text catalog fields.",
+        )
     return value
 
 
@@ -328,15 +334,16 @@ def load_merged(vault: Path | None = None, *, public_path: Path = PUBLIC_PATH) -
     }
 
 
-def validate_candidate_style(style: Any) -> dict:
+def validate_candidate_style(style: Any, *, allow_footer_ink: bool = False) -> dict:
     if not isinstance(style, dict) or "catalog_source" not in style:
         _fail(
             "catalog_candidate_invalid",
             "Rebuild catalog candidates with the owner tool.",
         )
-    validate_entry(
-        {key: value for key, value in style.items() if key != "catalog_source"}
-    )
+    entry = {key: value for key, value in style.items() if key != "catalog_source"}
+    if allow_footer_ink and "footer_ink" in entry:
+        _text(entry.pop("footer_ink"), field="styles[].footer_ink")
+    validate_entry(entry)
     source = _shape(style["catalog_source"], {"schema_version", "layer", "sha256"})
     _version(source["schema_version"])
     if (
@@ -419,15 +426,25 @@ def seed_candidates(merged: dict, selection: Any) -> dict:
 
 
 def validate_candidates(value: Any) -> dict:
-    candidate = _shape(value, {"schema_version", "slides", "models", "styles"})
-    _version(candidate["schema_version"], CANDIDATES_VERSION)
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    if type(version) is not int or version not in CATALOG_CANDIDATE_VERSIONS:
+        _fail(
+            "catalog_version_unsupported",
+            "Use catalog candidate schema 2 or 3, or update speaker-toolkit.",
+        )
+    supports_footer = version == CANDIDATES_VERSION
+    fields = {"schema_version", "slides", "models", "styles"}
+    if supports_footer and "footer" in value:
+        fields.add("footer")
+        _text(value["footer"], field="footer")
+    candidate = _shape(value, fields)
     if not isinstance(candidate["styles"], list):
         _fail(
             "catalog_candidate_invalid",
             "Rebuild candidates with the catalog owner tool.",
         )
     for style in candidate["styles"]:
-        validate_candidate_style(style)
+        validate_candidate_style(style, allow_footer_ink=supports_footer)
     seed_candidates(
         {"styles": candidate["styles"]},
         {

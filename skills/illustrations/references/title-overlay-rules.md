@@ -23,6 +23,11 @@ are not generated and keep their own treatment:
 - An absent or empty `text_overlay` embeds the slide's `title`.
 - Without `style_anchor.footer_style`, the model renders `embedded_footer` from
   one canonical deck-wide footer block, appended verbatim to every slide.
+  Set `style_anchor.footer_ink` to a contrasting ink for the chosen palette.
+  The default is off-white ink.
+- For pre-bake exploration, put the talk-wide text in `candidates.json` as
+  `footer` and set each candidate's `footer_ink` to suit its palette, such as
+  black ink on cream paper. The contact sheet previews the model-drawn footer.
 - With `style_anchor.footer_style`, generation reserves a quiet footer strip.
 - With `style_anchor.footer_style`, generation renders no footer.
 - With `style_anchor.footer_style`, the apply step stamps `embedded_footer` onto

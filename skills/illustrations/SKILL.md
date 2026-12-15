@@ -39,7 +39,7 @@ Before each affected step, read the applicable contracts in full.
 
 | File / Reference | Purpose |
 |------------------|---------|
-| `outline.yaml` | Source of truth — `style_anchor` (model, per-format anchors, composition, embedded_footer, text_treatment) + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
+| `outline.yaml` | Source of truth — `style_anchor` (model, per-format anchors, composition, embedded_footer, footer_ink, text_treatment) + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
 | `speaker-profile.json` → `visual_style_history` | Default style, departures, mode profiles, confirmed visual intents |
 | `speaker-profile.json` → `publishing_process.thumbnail` | Speaker photo path + aesthetic preference |
 | `illustrations/` (alongside outline) | Generated images, builds, model-comparison output |
@@ -59,7 +59,7 @@ Before each affected step, read the applicable contracts in full.
 ## Step 1 — Route by Mode
 
 Determine which of three modes applies and execute only the matching steps.
-The illustration scripts read outline schema 3 only and never migrate or edit
+The illustration scripts read outline schema 4 only and never migrate or edit
 `outline.yaml`. When a refusal says to hand off, stop: invoke
 `Skill(skill: "presentation-creator")` for its outline handoff, then re-run the
 refused script. For any other refusal, apply the fix it names.
@@ -176,6 +176,9 @@ Ask the speaker — `AskUserQuestion`, never infer — how titles and footers ar
   Editable, uniform font, less integrated. Standard composition; the format
   vocabulary is FULL / IMG+TXT / EXCEPTION + any talk-specific additions.
 
+For either Bleed option, capture the exact footer text for the Step 8
+model-drawn preview.
+
 Detail: [skills/illustrations/references/strategy.md](references/strategy.md).
 
 Proceed immediately to Step 6.
@@ -216,7 +219,9 @@ Proceed immediately to Step 8.
 For catalog styles, generate `style-explore/candidates.json` with the catalog
 owner's selection command in
 [skills/illustrations/references/style-catalog.md](references/style-catalog.md).
-Use the Step 6 shortlist and representative slides, then render:
+Use the Step 6 shortlist and representative slides. For posters, set `footer`
+in `candidates.json` and give each style a contrasting `footer_ink` such as
+black ink on cream paper. Then render:
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
@@ -240,7 +245,8 @@ continuity devices (`conventions`) — into `outline.yaml`. For poster-theatrica
 composition, also set `style_anchor.composition: poster-theatrical`,
 `style_anchor.embedded_footer: <text>`, and `style_anchor.text_treatment: <how
 the baked title is rendered>` (e.g. "glowing hand-script neon on an in-scene
-surface"). For the Step 5 stamped-footer choice, also set
+surface"). Copy the chosen candidate's `footer_ink` into the anchor when set.
+For the Step 5 stamped-footer choice, also set
 `style_anchor.footer_style` (`{}` takes the defaults), then read the footer
 passage of this step's strategy reference:
 
@@ -253,7 +259,7 @@ lives in the anchor; only the scene and the literal title vary per slide:
 
 - **Anchor**: visual style (per-format anchors), `text_treatment` (the title's
   rendering style), `embedded_footer` (the full footer text, model-rendered in
-  one fixed editorial style), and `footer_style` for a stamped footer. These
+  one editorial style with `footer_ink`), and `footer_style` for a stamped footer. These
   keep every baked title/footer consistent.
 - **Per slide**: `image_prompt` carries only the scene; `text_overlay` carries
   only the literal title string for that slide — never the text styling.

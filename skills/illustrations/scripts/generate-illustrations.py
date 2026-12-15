@@ -79,6 +79,7 @@ from model_registry import (
     resolve_model_id,
 )
 from style_catalog import (
+    CATALOG_CANDIDATE_VERSIONS,
     CatalogError,
     decode as decode_catalog_json,
     read_bytes as read_catalog_bytes,
@@ -190,7 +191,7 @@ POSTER_EMBED_DIRECTIVE_TEMPLATE = (
 # Fallback when the style anchor declares no text_treatment. The anchor's
 # text_treatment (when set) makes every baked title render identically; without
 # it the model picks a treatment per call, so titles drift between slides. The
-# footer never takes it: POSTER_FOOTER_BLOCK_TEMPLATE fixes its style.
+# footer uses its own editorial lettering and ink directive.
 DEFAULT_POSTER_TEXT_TREATMENT = (
     "painted, carved, printed, lit, woven, or sculpted into the composition in "
     "the artwork's own lettering and materials"
@@ -205,7 +206,7 @@ POSTER_FOOTER_BLOCK_TEMPLATE = (
     " FOOTER -- EXACT DECK-WIDE SPECIFICATION: Along the extreme bottom edge, "
     "render one centered single-line footer with the exact literal text {footer}. "
     "Use the same sober sans-serif type treatment on every slide: medium weight, "
-    "small but clearly legible, off-white ink, no outline, no drop shadow, no "
+    "small but clearly legible, {ink}, no outline, no drop shadow, no "
     "box, no icon, no logo, no decorative breaks, no perspective distortion, and "
     "no wrapping. Keep one consistent baseline 3.8% above the lower edge. The "
     "footer must occupy approximately 82% of the slide width and must look like "
@@ -295,6 +296,7 @@ def parse_outline(path):
                 poster_title_text; `reference_images` holds absolute paths)
             composition: str | None — "poster-theatrical" or None (standard)
             embedded_footer: str | None — poster-theatrical baked footer
+            footer_ink: str | None — model-rendered footer ink
             text_treatment: str | None — anchor's baked-text rendering style
 
     Build steps map to the generator's backwards-chaining view: each step's
@@ -339,6 +341,7 @@ def parse_outline(path):
             anchor.composition.value if anchor and anchor.composition else None
         ),
         "embedded_footer": anchor.embedded_footer if anchor else None,
+        "footer_ink": anchor.footer_ink if anchor else None,
         "footer_style": (
             anchor.footer_style.model_dump() if anchor and anchor.footer_style else None
         ),
@@ -454,7 +457,13 @@ def poster_title_text(slide):
 
 
 def apply_poster_embed_directive(
-    prompt, title_text, footer_text, text_treatment=None, footer_style=None
+    prompt,
+    title_text,
+    footer_text,
+    text_treatment=None,
+    footer_style=None,
+    *,
+    footer_ink=None,
 ):
     """Append the poster-theatrical EMBEDDED TEXT directive to a prompt.
 
@@ -464,11 +473,11 @@ def apply_poster_embed_directive(
     negative space is reserved. See skills/illustrations/references/title-overlay-rules.md.
 
     `text_treatment` is the style anchor's per-deck rendering directive (how
-    baked text looks); passing the same value on every slide keeps titles and
-    footers visually consistent. When None, a generic treatment is used.
+    baked titles look). Passing the same value on every slide keeps titles
+    visually consistent. When None, a generic treatment is used.
 
     The footer follows the title: the canonical deck-wide block when the model
-    renders it, or, with `footer_style` (the anchor's stamped-footer contract),
+    renders it in `footer_ink` (off-white by default), or, with `footer_style`,
     a reserved quiet strip and no footer text at all. Both close with the
     no-invented-text instruction. Idempotent: an existing EMBEDDED TEXT block,
     and everything appended after it, is replaced.
@@ -501,7 +510,8 @@ def apply_poster_embed_directive(
         # Verbatim: a JSON string delimits the footer and escapes its quotes
         # without changing a character of it.
         directive += POSTER_FOOTER_BLOCK_TEMPLATE.format(
-            footer=json.dumps(footer_text, ensure_ascii=False)
+            footer=json.dumps(footer_text, ensure_ascii=False),
+            ink=(footer_ink or "off-white ink").strip(),
         )
     return prompt + directive + POSTER_NO_INVENTED_TEXT
 
@@ -1704,6 +1714,7 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
                 outline.get("embedded_footer"),
                 outline.get("text_treatment"),
                 outline.get("footer_style"),
+                footer_ink=outline.get("footer_ink"),
             )
         else:
             # Safe zone presence forces FULL throughout — anchor selection,
@@ -1868,7 +1879,7 @@ def _format_slug(fmt):
 def parse_candidates(path):
     """Parse + validate a style-explore candidates.json file.
 
-    Schemas (legacy version 1 and catalog-backed version 2) are documented in
+    The legacy and catalog-backed schemas are documented in
     skills/illustrations/references/style-explore-candidates-schema.md.
 
     Returns the parsed dict. Raises ValueError with an actionable message on a
@@ -1883,12 +1894,16 @@ def parse_candidates(path):
 
     if not isinstance(data, dict):
         raise ValueError(f"{path}: candidates must be a JSON object.")
-    if type(data.get("schema_version")) is int and data["schema_version"] == 2:
+    if (
+        type(data.get("schema_version")) is int
+        and data["schema_version"] in CATALOG_CANDIDATE_VERSIONS
+    ):
         return validate_catalog_candidates(data)
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         raise ValueError(
             f"{path}: unsupported schema_version {data.get('schema_version')!r}; "
-            "expected legacy version 1 or catalog-backed version 2."
+            "expected legacy version 1 or catalog-backed version 2 or 3."
+            " Update speaker-toolkit for a newer schema."
         )
     slides = data.get("slides")
     if not isinstance(slides, dict) or not slides:
@@ -1945,7 +1960,7 @@ def explore_dest(base_dir, style_name, fmt, model, ext):
     )
 
 
-def render_explore_index(candidates, results):
+def render_explore_index(candidates, results, *, model_drawn_footer=False):
     """Render the style-explore/index.md contact sheet.
 
     results: list of dicts with keys style, format, model, status ("OK"/"FAIL"),
@@ -1961,6 +1976,13 @@ def render_explore_index(candidates, results):
         f"Models: {', '.join(candidates.get('models', []))}",
         "",
     ]
+    if model_drawn_footer:
+        lines.extend(
+            [
+                "Footer preview is model-drawn. If chosen, stamping happens during deck application.",
+                "",
+            ]
+        )
     by_style = {}
     for r in results:
         by_style.setdefault(r["style"], []).append(r)
@@ -2027,10 +2049,13 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         os.path.dirname(os.path.abspath(outline_path)), "style-explore"
     )
     os.makedirs(base_dir, exist_ok=True)
-    catalog_backed = candidates["schema_version"] == 2
+    catalog_backed = candidates["schema_version"] in CATALOG_CANDIDATE_VERSIONS
     poster = (
         catalog_backed and candidates["styles"][0]["composition"] == "poster-theatrical"
     )
+    footer_text = outline.get("embedded_footer")
+    if footer_text is None:
+        footer_text = candidates.get("footer")
 
     # Resolve each format's representative scene prompt from the outline.
     targets = []
@@ -2107,9 +2132,9 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 prompt = apply_poster_embed_directive(
                     prompt,
                     title_text,
-                    outline.get("embedded_footer"),
+                    footer_text,
                     style["text_treatment"],
-                    outline.get("footer_style"),
+                    footer_ink=style.get("footer_ink"),
                 )
             prompt = apply_compose_only_directive(
                 apply_safe_zone_directive(
@@ -2189,7 +2214,11 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
 
     index_path = os.path.join(base_dir, "index.md")
     with open(index_path, "w", encoding="utf-8") as f:
-        f.write(render_explore_index(candidates, results))
+        f.write(
+            render_explore_index(
+                candidates, results, model_drawn_footer=bool(poster and footer_text)
+            )
+        )
 
     manifest_path = write_rendered_manifest(base_dir, outline_path, results)
 

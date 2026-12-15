@@ -1,6 +1,10 @@
 # Changelog
 
-Releases after this point are listed at https://github.com/jbaruch/speaker-toolkit/releases. Entries below are the earlier history.
+See [GitHub Releases](https://github.com/jbaruch/speaker-toolkit/releases) for other releases.
+
+## 0.25.15 — 2026-12-14
+
+- fix(illustrations): Take footer ink from the deck and show it pre-bake (#616, #617)
 
 ## 0.25.2 — 2026-12-12
 

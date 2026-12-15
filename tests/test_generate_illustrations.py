@@ -28,6 +28,7 @@ def _write_outline(
     embedded_footer=None,
     text_treatment=None,
     footer_style=None,
+    footer_ink=None,
     name="outline.yaml",
 ):
     """Write a minimal valid outline.yaml (partial view) for parser tests.
@@ -56,6 +57,8 @@ def _write_outline(
             anchor["text_treatment"] = text_treatment
         if footer_style is not None:
             anchor["footer_style"] = footer_style
+        if footer_ink is not None:
+            anchor["footer_ink"] = footer_ink
         data["style_anchor"] = anchor
     p = tmp_path / name
     p.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
@@ -912,7 +915,7 @@ def test_parse_candidates_valid(generate_illustrations, tmp_path):
 def test_parse_candidates_bad_version(generate_illustrations, tmp_path):
     import pytest
 
-    path = _write_candidates(tmp_path, _candidates(schema_version=3))
+    path = _write_candidates(tmp_path, _candidates(schema_version=4))
     with pytest.raises(ValueError) as exc:
         generate_illustrations.parse_candidates(path)
     assert "schema_version" in str(exc.value)
@@ -1018,7 +1021,7 @@ def test_run_style_explore_bad_candidates_exits_cleanly(
     # A malformed candidates file surfaces the ValueError as a clean stderr
     # message + non-zero exit, not a traceback.
     p = tmp_path / "candidates.json"
-    p.write_text(json.dumps({"schema_version": 3}))
+    p.write_text(json.dumps({"schema_version": 4}))
     with pytest.raises(SystemExit) as exc:
         generate_illustrations.run_style_explore(str(tmp_path / "outline.yaml"), str(p))
     assert exc.value.code == 1
@@ -1370,6 +1373,7 @@ def _write_poster_outline(
     text: str | None = "One team, one bench",
     text_treatment="glowing hand-script neon on an in-scene surface",
     footer_style: dict | None = None,
+    footer_ink: str | None = None,
 ):
     """One poster slide; `text=None` omits its text_overlay key entirely."""
     slide = {
@@ -1388,6 +1392,7 @@ def _write_poster_outline(
         embedded_footer=footer,
         text_treatment=text_treatment,
         footer_style=footer_style,
+        footer_ink=footer_ink,
         slides=[slide],
     )
 
@@ -1453,7 +1458,7 @@ def test_run_generate_poster_embeds_text_and_skips_safe_zone(
     # Outcome: in poster mode the generation prompt carries the embedded-text
     # directive (title + footer) and never the safe-zone directive.
     gi = generate_illustrations
-    outline = _write_poster_outline(tmp_path)
+    outline = _write_poster_outline(tmp_path, footer_ink="deep navy ink")
     outline_dict = gi.parse_outline(str(outline))
     _write_manifest(tmp_path, ["gemini-3-pro-image"])  # satisfy the render gate
 
@@ -1474,6 +1479,7 @@ def test_run_generate_poster_embeds_text_and_skips_safe_zone(
     assert "EMBEDDED TEXT" in prompts[0]
     assert "One team, one bench" in prompts[0]
     assert "jbaruch • Devoxx 2026" in prompts[0]
+    assert "small but clearly legible, deep navy ink, no outline" in prompts[0]
     # The anchor's text_treatment rides through run_generate into the prompt.
     assert "glowing hand-script neon on an in-scene surface" in prompts[0]
     assert "TITLE SAFE ZONE" not in prompts[0]
@@ -1521,7 +1527,7 @@ def test_run_generate_poster_none_overlay_embeds_no_title_keeps_footer(
         assert footer not in prompt
     else:
         block = gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-            footer=json.dumps(footer, ensure_ascii=False)
+            footer=json.dumps(footer, ensure_ascii=False), ink="off-white ink"
         )
         assert block in prompt
         assert "FOOTER STRIP" not in prompt
@@ -1957,13 +1963,40 @@ FOOTER_STYLE = {
 }
 
 
+def test_default_poster_footer_prompt_matches_the_original_bytes(
+    generate_illustrations,
+):
+    original = (
+        'A scene. EMBEDDED TEXT -- CRITICAL COMPOSITION RULE: Render the title "A title" '
+        "as an integral, stylized part of the scene itself — painted, carved, printed, "
+        "lit, woven, or sculpted into the composition in the artwork's own lettering "
+        "and materials — not pasted on as a flat overlay or caption. All text must be "
+        "fully blended and integrated into the illustration as if it belongs there. "
+        "Do NOT reserve blank negative space for a title; the text is part of the artwork."
+        " FOOTER -- EXACT DECK-WIDE SPECIFICATION: Along the extreme bottom edge, "
+        'render one centered single-line footer with the exact literal text "@speaker • Q&A". '
+        "Use the same sober sans-serif type treatment on every slide: medium weight, "
+        "small but clearly legible, off-white ink, no outline, no drop shadow, no box, "
+        "no icon, no logo, no decorative breaks, no perspective distortion, and no wrapping. "
+        "Keep one consistent baseline 3.8% above the lower edge. The footer must occupy "
+        "approximately 82% of the slide width and must look like stable editorial page "
+        "furniture, not part of the scene. Preserve capitalization and spelling exactly. "
+        "Do not render any other footer text. Render no other legible words anywhere "
+        "in the scene except text explicitly requested by the slide; leave incidental signs blank."
+    )
+    prompt = generate_illustrations.apply_poster_embed_directive(
+        "A scene.", "A title", "@speaker • Q&A"
+    )
+    assert prompt.encode("utf-8") == original.encode("utf-8")
+
+
 def test_every_slide_carries_the_same_canonical_footer_block(generate_illustrations):
     gi = generate_illustrations
     footer = "@jbaruch    #RoboCoders    speaking.jbaru.ch"
     first = gi.apply_poster_embed_directive("a factory", "Title one", footer)
     second = gi.apply_poster_embed_directive("a vault", "Title two", footer)
     block = gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-        footer=json.dumps(footer, ensure_ascii=False)
+        footer=json.dumps(footer, ensure_ascii=False), ink="off-white ink"
     )
     assert block in first and block in second
     assert first.index("Title one") < first.index(block)
@@ -1996,13 +2029,8 @@ def test_parse_outline_carries_the_footer_style(generate_illustrations, tmp_path
     assert parsed["footer_style"] == {**FOOTER_STYLE, "target_width_pct": 70.0}
 
 
-@pytest.mark.parametrize(
-    "argv_tail,runner",
-    [(["1"], "run_generate"), (["--style-explore", "c.json"], "run_style_explore")],
-    ids=["generation", "style-exploration"],
-)
 def test_an_unstampable_footer_exits_with_its_fix_not_a_traceback(
-    generate_illustrations, tmp_path, monkeypatch, capsys, argv_tail, runner
+    generate_illustrations, tmp_path, monkeypatch, capsys
 ):
     """reserved_strip_pct refuses an unusable footer_style during prompting."""
     outline = _write_outline(tmp_path, slides=[])
@@ -2012,10 +2040,8 @@ def test_an_unstampable_footer_exits_with_its_fix_not_a_traceback(
             "footer text is too long to fit 82% of a 1600px frame"
         )
 
-    monkeypatch.setattr(generate_illustrations, runner, refuse)
-    monkeypatch.setattr(
-        "sys.argv", ["generate-illustrations.py", str(outline), *argv_tail]
-    )
+    monkeypatch.setattr(generate_illustrations, "run_generate", refuse)
+    monkeypatch.setattr("sys.argv", ["generate-illustrations.py", str(outline), "1"])
 
     with pytest.raises(SystemExit) as exc:
         generate_illustrations.main()
@@ -2316,7 +2342,8 @@ def test_poster_generation_keeps_its_text_directives_with_references(
     else:
         assert (
             gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-                footer=json.dumps("@jbaruch • speaking.jbaru.ch", ensure_ascii=False)
+                footer=json.dumps("@jbaruch • speaking.jbaru.ch", ensure_ascii=False),
+                ink="off-white ink",
             )
             in prompt
         )

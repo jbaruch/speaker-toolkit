@@ -437,15 +437,26 @@ class StyleAnchor(_StrictModel):
     # the title (+ embedded_footer) into every image. See skills/illustrations/references/title-overlay-rules.md.
     composition: Composition | None = None
     embedded_footer: str | None = None
+    # Color directive for the model-rendered footer. Omit for off-white ink.
+    footer_ink: str | None = Field(
+        default=None, strict=True, exclude_if=lambda value: value is None
+    )
     # How the baked title is rendered in poster-theatrical mode (e.g. "glowing
     # hand-script neon on an in-scene surface"). Lives on the anchor so every
-    # slide's title is styled identically; a model-rendered footer has its own
-    # fixed style and a stamped one takes footer_style; the per-slide image_prompt carries
+    # slide's title is styled identically. The model-rendered footer has its own
+    # editorial lettering and a stamped footer uses footer_style. The per-slide image_prompt carries
     # only the scene and text_overlay carries only the literal title string. Only
     # consumed in poster-theatrical mode; null falls back to a generic treatment.
     text_treatment: str | None = None
     # Stamp the footer deterministically instead of letting the model render it.
     footer_style: FooterStyle | None = None
+
+    @field_validator("footer_ink")
+    @classmethod
+    def _nonblank_footer_ink(cls, value: str | None) -> str:
+        if value is None or not value.strip():
+            raise ValueError("footer_ink must be a non-empty string or be omitted")
+        return value.strip()
 
     @model_validator(mode="after")
     def _footer_style_needs_a_poster_footer(self) -> "StyleAnchor":
@@ -896,12 +907,13 @@ def deck_positions(slides: list["Slide"]) -> dict[int, int]:
 
 
 # Outline root schema. v2 adds the optional `style_anchor.footer_style`; v3 adds
-# the optional `slides[].reference_images`. Every outline carries its root
-# stamp; an older outline loads read-only, and only the owner's migration
-# (`migrate_outline`) rewrites it.
-OUTLINE_SCHEMA_VERSION = 3
+# `slides[].reference_images`; v4 adds `style_anchor.footer_ink`. Every outline
+# carries its root stamp. Older outlines load read-only and only the owner's
+# migration (`migrate_outline`) rewrites them.
+OUTLINE_SCHEMA_VERSION = 4
 FOOTER_STYLE_OUTLINE_SCHEMA_VERSION = 2
 REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION = 3
+FOOTER_INK_OUTLINE_SCHEMA_VERSION = 4
 
 _MISSING_STAMP_FIX = (
     f"a new outline starts with `schema_version: {OUTLINE_SCHEMA_VERSION}`, and "
@@ -944,6 +956,16 @@ def _check_outline_version_and_poster(
         )
     if (
         style_anchor is not None
+        and style_anchor.footer_ink is not None
+        and schema_version < FOOTER_INK_OUTLINE_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            "style_anchor.footer_ink belongs to outline schema "
+            f"{FOOTER_INK_OUTLINE_SCHEMA_VERSION}; set the root schema_version: "
+            f"{FOOTER_INK_OUTLINE_SCHEMA_VERSION}"
+        )
+    if (
+        style_anchor is not None
         and style_anchor.composition == Composition.poster_theatrical
     ):
         offenders = [s.n for s in slides if s.image_prompt and s.format.value != "FULL"]
@@ -956,8 +978,7 @@ def _check_outline_version_and_poster(
 
 
 class Outline(_StrictModel):
-    # The owner's validation CLI migrates a v1 outline before reading it; the
-    # loader reads one read-only and never writes.
+    # The owner's validation CLI migrates older outlines. The loader is read-only.
     schema_version: int = Field(strict=True, ge=1, le=OUTLINE_SCHEMA_VERSION)
     talk: TalkMetadata
     style_anchor: StyleAnchor | None = None
@@ -1337,9 +1358,8 @@ def require_current_outline(path: Path | str) -> None:
 def migrate_outline(path: Path | str) -> dict[str, object]:
     """Restamp an older outline at the current schema, as its owner, in place.
 
-    v2 and v3 each only add an optional field, so the migration is the root
-    stamp: only an exact integer 1 or 2 migrates, its value is rewritten, and
-    nothing else changes, comments, quoting and line endings included. The
+    v2 through v4 each add an optional field, so the migration rewrites only
+    the root stamp. Comments, quoting and line endings are preserved. The
     result must load at the current version before it replaces the file
     atomically; a missing stamp or a layout this cannot restamp is refused.
     """
