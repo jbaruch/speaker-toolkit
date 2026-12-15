@@ -41,7 +41,7 @@ CURRENT_ROOT_SCHEMA_VERSION = 6
 # (`OUTLINE_SCHEMA_VERSION` in presentation-creator's outline_schema.py). Fixtures
 # that write an outline for such a reader take it from here;
 # test_outline_schema pins it to the module constant.
-CURRENT_OUTLINE_SCHEMA_VERSION = 5
+CURRENT_OUTLINE_SCHEMA_VERSION = 6
 
 
 def current_tracking_config(**updates: object) -> dict[str, object]:

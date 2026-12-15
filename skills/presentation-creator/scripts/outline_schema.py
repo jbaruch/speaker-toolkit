@@ -406,15 +406,19 @@ class Chapter(_StrictModel):
 # ── Illustration style anchor (optional, per talk) ───────────────────
 
 
+_FOOTER_LIGHT_INK = "#F2EFE6"
+_FOOTER_DARK_INK = "#1A1A1A"
+_HEX_INK = r"^#[0-9A-Fa-f]{6}$"
+
+
 class FooterStyle(_StrictModel):
     """Geometry and type for a footer stamped onto poster slides (#474).
 
     Present, it takes the footer out of the image model's hands: generation
     reserves a quiet strip and renders no footer, and the apply step stamps
     `embedded_footer` onto every poster slide with this exact type and geometry,
-    so the footer is pixel-identical across the deck and a regenerated slide
-    cannot change it. The stamping and its defaults are
-    `skills/illustrations/scripts/footer_stamp.py`'s.
+    so a regenerated slide keeps the same glyph geometry. Rendering lives in
+    `skills/illustrations/scripts/footer_stamp.py`.
     """
 
     # A TrueType/OpenType file (or collection, with `font_index`); null uses the
@@ -425,7 +429,18 @@ class FooterStyle(_StrictModel):
     target_width_pct: float = Field(default=82.0, gt=0, le=100)
     # The text baseline sits this share of the slide height above the bottom edge.
     baseline_from_bottom_pct: float = Field(default=3.8, gt=0, lt=50)
-    color: str = Field(default="#F2EFE6", pattern=r"^#[0-9A-Fa-f]{6}$")
+    color: str = Field(default=_FOOTER_LIGHT_INK, pattern=r"^(auto|#[0-9A-Fa-f]{6})$")
+    # Omit default palette keys so dumping an older outline keeps its shape.
+    light_color: str = Field(
+        default=_FOOTER_LIGHT_INK,
+        pattern=_HEX_INK,
+        exclude_if=lambda value: value == _FOOTER_LIGHT_INK,
+    )
+    dark_color: str = Field(
+        default=_FOOTER_DARK_INK,
+        pattern=_HEX_INK,
+        exclude_if=lambda value: value == _FOOTER_DARK_INK,
+    )
 
 
 class StyleAnchor(_StrictModel):
@@ -977,14 +992,16 @@ def deck_positions(slides: list["Slide"]) -> dict[int, int]:
 
 # Outline root schema. v2 adds the optional `style_anchor.footer_style`; v3 adds
 # `slides[].reference_images`; v4 adds poster treatments, cap heights, and deck
-# style references; v5 adds per-slide labels and a bounded text licence. Every outline
-# carries its root stamp. Older outlines load read-only and only the owner's
+# style references; v5 adds per-slide labels and a bounded text licence; v6 adds
+# auto ink for stamped footers. Every outline carries its root stamp. Older
+# outlines load read-only and only the owner's
 # migration (`migrate_outline`) rewrites them.
-OUTLINE_SCHEMA_VERSION = 5
+OUTLINE_SCHEMA_VERSION = 6
 FOOTER_STYLE_OUTLINE_SCHEMA_VERSION = 2
 REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION = 3
 STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION = 4
 SLIDE_TEXT_OUTLINE_SCHEMA_VERSION = 5
+AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION = 6
 
 _MISSING_STAMP_FIX = (
     f"a new outline starts with `schema_version: {OUTLINE_SCHEMA_VERSION}`, and "
@@ -1017,6 +1034,17 @@ def _check_outline_version_and_poster(
             f"{FOOTER_STYLE_OUTLINE_SCHEMA_VERSION}; set the root schema_version: "
             f"{FOOTER_STYLE_OUTLINE_SCHEMA_VERSION}"
         )
+    footer = style_anchor.footer_style if style_anchor is not None else None
+    if footer is not None and schema_version < AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION:
+        if (
+            footer.color == "auto"
+            or {"light_color", "dark_color"} & footer.model_fields_set
+        ):
+            version = AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION
+            raise ValueError(
+                f"style_anchor.footer_style auto ink and palette fields belong to "
+                f"outline schema {version}; set the root schema_version: {version}"
+            )
     carriers = [s.n for s in slides if s.reference_images]
     if carriers and schema_version < REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION:
         raise ValueError(
@@ -1445,7 +1473,7 @@ def require_current_outline(path: Path | str) -> None:
 def migrate_outline(path: Path | str) -> dict[str, object]:
     """Restamp an older outline at the current schema, as its owner, in place.
 
-    v2 through v5 add optional fields, so the migration rewrites only
+    v2 through v6 add optional fields, so the migration rewrites only
     the root stamp. Comments, quoting and line endings are preserved. The
     result must load at the current version before it replaces the file
     atomically; a missing stamp or a layout this cannot restamp is refused.

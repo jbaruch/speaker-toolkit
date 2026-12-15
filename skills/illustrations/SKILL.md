@@ -59,7 +59,7 @@ Before each affected step, read the applicable contracts in full.
 ## Step 1 — Route by Mode
 
 Determine which of three modes applies and execute only the matching steps.
-The illustration scripts read outline schema 5 only and never migrate or edit
+The illustration scripts read outline schema 6 only and never migrate or edit
 `outline.yaml`. When a refusal says to hand off, stop: invoke
 `Skill(skill: "presentation-creator")` for its outline handoff, then re-run the
 refused script. For any other refusal, apply the fix it names.
@@ -168,7 +168,7 @@ Use `AskUserQuestion` to choose a composition with the speaker:
 
 - **Bleed** — the model embeds titles and footers into the art.
 - **Bleed, stamped footer** — the model embeds titles. Deck application stamps
-  identical footers.
+  footers with identical geometry (identical ink too, unless `color: auto`).
 - **Overlay** — PowerPoint adds editable text over per-slide safe zones.
   Use FULL / IMG+TXT / EXCEPTION and any talk-specific formats.
 

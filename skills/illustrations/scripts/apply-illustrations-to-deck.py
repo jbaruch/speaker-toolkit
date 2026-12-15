@@ -78,7 +78,7 @@ from footer_stamp import (
     FooterStampError,
     deck_stamp_set,
     require_one_geometry,
-    stamp_footer_file,
+    stamp_footer_file_with_ink,
     stamp_spec,
     stamped_slide,
     unusable_image,
@@ -604,6 +604,7 @@ def apply(
     for n in sorted(poster_full_slides):
         illust = illust_dir / f"slide-{n:02d}.{ext}"
         deck_n = deck_slide_number(n, build_counts, place)
+        footer_ink = None
         if deck_n is None:
             # A build parent: its frames, stamped by the build manifest,
             # replace it and carry their own backgrounds.
@@ -617,7 +618,9 @@ def apply(
             text, style = footer_stamp
             stamped_dir = illust_dir / "footer-stamped"
             try:
-                stamped = stamp_footer_file(illust, stamped_dir, text, style)
+                stamped, footer_ink = stamp_footer_file_with_ink(
+                    illust, stamped_dir, text, style
+                )
             except OSError as exc:
                 raise ApplyError(
                     f"cannot stamp {illust.name} into {stamped_dir} ({_why(exc)}); "
@@ -626,7 +629,7 @@ def apply(
                 ) from exc
             backgrounds[deck_n] = str(stamped.resolve())
             _progress(
-                f"  [{n:02d}] poster FULL  bg->VBA  (title baked, footer stamped)"
+                f"  [{n:02d}] poster FULL  bg->VBA  (title baked, footer stamped in {footer_ink})"
             )
         results.append(
             {
@@ -634,7 +637,8 @@ def apply(
                 "deck_slide": deck_n,
                 "format": "FULL-POSTER",
                 "zone": None,
-                "footer_stamped": footer_stamp is not None and deck_n is not None,
+                "footer_stamped": footer_ink is not None,
+                **({"footer_ink": footer_ink} if footer_ink is not None else {}),
             }
         )
 

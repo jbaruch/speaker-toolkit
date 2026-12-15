@@ -225,7 +225,7 @@ def test_unwritable_out_returns_error(build_expansion_manifest, tmp_path, capsys
 FOOTER = "@jbaruch    speaking.jbaru.ch"
 
 
-def _stamping_outline(tmp_path, slides):
+def _stamping_outline(tmp_path, slides, *, footer_style=None):
     data = {
         "schema_version": CURRENT_OUTLINE_SCHEMA_VERSION,
         "talk": copy.deepcopy(_TALK),
@@ -236,7 +236,7 @@ def _stamping_outline(tmp_path, slides):
             "conventions": "C",
             "composition": "poster-theatrical",
             "embedded_footer": FOOTER,
-            "footer_style": {},
+            "footer_style": {} if footer_style is None else footer_style,
         },
         "slides": _fill_numbering(slides),
     }
@@ -257,15 +257,18 @@ def _image_frames(builds_dir, parent, count):
     return frames
 
 
-def test_a_poster_parents_frames_are_stamped_copies(build_expansion_manifest, tmp_path):
+def test_a_poster_parents_frames_are_stamped_copies(
+    build_expansion_manifest, tmp_path, capsys
+):
     from PIL import Image
 
     import footer_stamp
 
     slides = [s for s in DEFAULT_SLIDES if s["n"] == 7]
-    outline = _stamping_outline(tmp_path, slides)
+    outline = _stamping_outline(tmp_path, slides, footer_style={"color": "auto"})
     builds = tmp_path / "builds"
     raw = _image_frames(builds, 7, 4)
+    Image.new("RGB", (1536, 864), "#EEEEEE").save(raw[1])
     raw_bytes = [frame.read_bytes() for frame in raw]
 
     manifest = build_expansion_manifest.build_manifest(outline, builds)
@@ -286,6 +289,9 @@ def test_a_poster_parents_frames_are_stamped_copies(build_expansion_manifest, tm
         with Image.open(frame) as image:
             assert footer_stamp.verify_footer(image, FOOTER, style) == (True, 1.0)
     assert [frame.read_bytes() for frame in raw] == raw_bytes
+    progress = capsys.readouterr().err
+    assert "slide-07-build-00.jpg: footer stamped in #F2EFE6" in progress
+    assert "slide-07-build-01.jpg: footer stamped in #1A1A1A" in progress
 
 
 @pytest.mark.parametrize(

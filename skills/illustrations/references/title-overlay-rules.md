@@ -42,8 +42,13 @@ are not generated and keep their own treatment:
   ([footer_stamp.py](../scripts/footer_stamp.py)).
 - With `style_anchor.footer_style`, `build-expansion-manifest.py` stamps the same
   footer onto that slide's build frames.
-- Stamped glyphs carry no antialiasing; the footer's pixels are identical on
-  every slide and frame.
+- Stamped glyphs cover the same pixels on every slide and frame. Set
+  `footer_style.color: auto` (outline schema 6) to select the higher-contrast
+  ink against the mean WCAG relative luminance of the source pixels in each
+  image's footer box and use that same mean for the minimum contrast check.
+  The palette defaults to `light_color: "#F2EFE6"` and `dark_color: "#1A1A1A"`.
+  Ties use the light ink. Fixed colors ignore palette overrides. Each stamp
+  reports its ink and fails if that ink falls below the minimum contrast.
 - Every image a deck stamps shares one pixel size; a mixed set is refused
   before anything is stamped.
 - `style_anchor.text_treatment` is authored once and applied to every illustrated

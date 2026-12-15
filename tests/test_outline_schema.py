@@ -1125,6 +1125,36 @@ def test_outline_footer_treatment_requires_schema_4(outline_schema, base_data):
         assert outline.style_anchor.footer_treatment == "deep navy ink"
 
 
+@pytest.mark.parametrize("field", ["light_color", "dark_color"])
+def test_auto_footer_palette_rejects_malformed_colors(outline_schema, field):
+    with pytest.raises(ValidationError, match=field):
+        outline_schema.FooterStyle.model_validate({"color": "auto", field: "#123"})
+
+
+@pytest.mark.parametrize(
+    "footer_style",
+    [{"color": "auto"}, {"light_color": "#FFFFFF"}, {"dark_color": "#000000"}],
+)
+def test_footer_auto_ink_requires_schema_6(outline_schema, base_data, footer_style):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        if slide.get("format") != "FULL":
+            slide.pop("image_prompt", None)
+    data["style_anchor"].update(
+        composition="poster-theatrical",
+        embedded_footer="@speaker",
+        footer_style=footer_style,
+    )
+    for model in (outline_schema.Outline, outline_schema.PartialOutline):
+        with pytest.raises(ValidationError, match="footer_style.*outline schema 6"):
+            model.model_validate({**data, "schema_version": 5})
+        outline = model.model_validate({**data, "schema_version": 6})
+        assert (
+            outline.style_anchor.footer_style.model_dump(include=set(footer_style))
+            == footer_style
+        )
+
+
 def _v1_text(base_data, *, stamp: bool) -> str:
     data = copy.deepcopy(base_data)
     data.pop("schema_version", None)
@@ -1136,7 +1166,7 @@ def _v1_text(base_data, *, stamp: bool) -> str:
 _HANDOFF = "Hand off to presentation-creator"
 
 
-@pytest.mark.parametrize("older", [1, 2, 3, 4])
+@pytest.mark.parametrize("older", [1, 2, 3, 4, 5])
 def test_the_owner_migration_restamps_an_older_outline_in_place(
     outline_schema, base_data, tmp_path, older
 ):
@@ -1155,13 +1185,13 @@ def test_the_owner_migration_restamps_an_older_outline_in_place(
         "path": str(path),
         "migrated": True,
         "from": older,
-        "to": 5,
+        "to": 6,
     }
     assert "# authored outline — keep this comment" in after
     assert after == before.replace(
-        f"schema_version: {older}\n", "schema_version: 5\n", 1
+        f"schema_version: {older}\n", "schema_version: 6\n", 1
     )
-    assert outline_schema.load_outline(path).schema_version == 5
+    assert outline_schema.load_outline(path).schema_version == 6
     assert outline_schema.migrate_outline(path)["migrated"] is False
 
 
@@ -1187,12 +1217,12 @@ def _body(base_data) -> str:
     [
         (
             "schema_version: 1  # stamped by the creator\n",
-            "schema_version: 5  # stamped by the creator\n",
+            "schema_version: 6  # stamped by the creator\n",
         ),
-        ('"schema_version": 1\n', '"schema_version": 5\n'),
+        ('"schema_version": 1\n', '"schema_version": 6\n'),
         (
             "# preamble\n\n---\nschema_version: 1\n",
-            "# preamble\n\n---\nschema_version: 5\n",
+            "# preamble\n\n---\nschema_version: 6\n",
         ),
     ],
     ids=["inline-comment", "quoted-key", "preamble-before-marker"],
@@ -1205,7 +1235,7 @@ def test_the_migration_restamps_every_root_layout(
     outline_schema.migrate_outline(path)
     after = path.read_text(encoding="utf-8")
     assert after.startswith(expected_head)
-    assert yaml.safe_load(after)["schema_version"] == 5
+    assert yaml.safe_load(after)["schema_version"] == 6
 
 
 def test_the_migration_keeps_crlf_line_endings(outline_schema, base_data, tmp_path):
@@ -1214,12 +1244,12 @@ def test_the_migration_keeps_crlf_line_endings(outline_schema, base_data, tmp_pa
     path.write_bytes(crlf.encode("utf-8"))
     outline_schema.migrate_outline(path)
     after = path.read_bytes().decode("utf-8")
-    assert after == crlf.replace("schema_version: 1", "schema_version: 5", 1)
+    assert after == crlf.replace("schema_version: 1", "schema_version: 6", 1)
 
 
 @pytest.mark.parametrize(
     "version,detail",
-    [(6, "update speaker-toolkit"), ("two", "not an integer")],
+    [(7, "update speaker-toolkit"), ("two", "not an integer")],
     ids=["newer", "not-an-integer"],
 )
 def test_a_non_owner_reader_refuses_every_other_version(
@@ -1256,8 +1286,8 @@ def test_the_owner_validation_migrates_before_it_reads(
     path = tmp_path / "outline.yaml"
     path.write_text(_v1_text(base_data, stamp=True), encoding="utf-8")
     assert outline_schema.main(["outline_schema.py", str(path)]) == 0
-    assert "from outline schema 1 to 5" in capsys.readouterr().err
-    assert yaml.safe_load(path.read_text(encoding="utf-8"))["schema_version"] == 5
+    assert "from outline schema 1 to 6" in capsys.readouterr().err
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["schema_version"] == 6
 
 
 def test_emit_json_refuses_an_older_outline_without_rewriting_it(
@@ -1406,7 +1436,7 @@ def test_every_non_owner_refusal_hands_off_and_names_no_edit(
     "kind,fix",
     [
         ("missing-stamp", "add `schema_version: 1`"),
-        ("not-an-integer", "set it to 5"),
+        ("not-an-integer", "set it to 6"),
         ("not-utf8", "re-save it as UTF-8"),
         ("not-a-mapping", "restore the outline's root mapping"),
         ("invalid-yaml", "fix the YAML"),
@@ -1598,7 +1628,7 @@ def test_the_owner_migrates_a_v2_outline_that_gained_reference_images(
     _photo(tmp_path / "talk" / "speaker.jpg")
     path = _referencing_outline(base_data, tmp_path, ["speaker.jpg"], version=2)
     assert outline_schema.main(["outline_schema.py", str(path)]) == 0
-    assert "from outline schema 2 to 5" in capsys.readouterr().err
+    assert "from outline schema 2 to 6" in capsys.readouterr().err
     slide = next(s for s in outline_schema.load_outline(path).slides if s.n == 1)
     assert slide.reference_images == ["speaker.jpg"]
 
