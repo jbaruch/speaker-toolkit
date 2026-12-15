@@ -18,6 +18,7 @@ import subprocess
 import sys
 from collections import defaultdict, deque
 from difflib import SequenceMatcher
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -46,8 +47,10 @@ from outline_schema import (  # noqa: E402  (path inserted above)
 
 MATCH_RATIO = 0.80
 MIN_FUZZY_LENGTH = 5
-_NON_TEXT = re.compile(r"[^A-Z0-9%@#]")
+_TEXT_TOKEN = re.compile(r"[A-Z0-9]+|[%@#]")
 _IMAGE_NAME = re.compile(r"slide-(\d+)(?:-v\d+)?\.(?:jpe?g|png|webp|gif)")
+OcrPosition = tuple[int, int, int]
+DeclarationOccurrence = tuple[str, int]
 
 
 class ReviewError(ValueError):
@@ -73,31 +76,12 @@ def _declared_text(slide: Slide, anchor: StyleAnchor | None) -> list[str]:
     return declared
 
 
-def diff_text(
-    declared: list[str], ocr_lines: list[str], licence: int = 0
-) -> dict[str, list[str]]:
-    """Match word occurrences and group undeclared text by OCR line."""
-    expected: dict[str, deque[int]] = defaultdict(deque)
-    for declaration_index, value in enumerate(declared):
-        for word in value.split():
-            normalized = _NON_TEXT.sub("", word.upper())
-            if normalized:
-                expected[normalized].append(declaration_index)
-
-    lines = [line.split() for line in ocr_lines]
-    unmatched_ocr: dict[str, deque[tuple[int, int]]] = defaultdict(deque)
-    for line_index, words in enumerate(lines):
-        for word_index, word in enumerate(words):
-            normalized = _NON_TEXT.sub("", word.upper())
-            if not normalized:
-                continue
-            if expected.get(normalized):
-                expected[normalized].popleft()
-            else:
-                unmatched_ocr[normalized].append((line_index, word_index))
-
-    # Score unique word pairs once. Break ties by normalized spelling and
-    # consume repeated occurrences in input order.
+def _match_fuzzy(
+    expected: dict[str, deque[int]], unmatched_ocr: dict[str, list[OcrPosition]]
+) -> set[OcrPosition]:
+    """Consume declared occurrences in a maximum fuzzy matching."""
+    # Score each spelling pair once and visit candidates in score order, with
+    # ties broken by spelling and then by occurrence order.
     candidates: list[tuple[float, str, str]] = []
     fuzzy_ocr = [word for word in unmatched_ocr if len(word) >= MIN_FUZZY_LENGTH]
     for expected_word, occurrences in expected.items():
@@ -112,18 +96,110 @@ def diff_text(
             # and can conceal a different word, such as DRAFT for CRAFT.
             if score > MATCH_RATIO:
                 candidates.append((-score, expected_word, ocr_word))
+    neighbors: dict[str, list[str]] = defaultdict(list)
     for _, expected_word, ocr_word in sorted(candidates):
-        while expected[expected_word] and unmatched_ocr[ocr_word]:
-            expected[expected_word].popleft()
-            unmatched_ocr[ocr_word].popleft()
+        neighbors[expected_word].append(ocr_word)
+
+    matched_ocr: dict[OcrPosition, DeclarationOccurrence] = {}
+    matched_expected: dict[DeclarationOccurrence, OcrPosition] = {}
+    for word in neighbors:
+        for index in range(len(expected[word])):
+            pending = deque([(word, index)])
+            parents: dict[OcrPosition, DeclarationOccurrence] = {}
+            visited_words: set[str] = set()
+            while pending:
+                occurrence = pending.popleft()
+                for ocr_word in neighbors[occurrence[0]]:
+                    if ocr_word in visited_words:
+                        continue
+                    visited_words.add(ocr_word)
+                    for position in unmatched_ocr[ocr_word]:
+                        parents[position] = occurrence
+                        if position in matched_ocr:
+                            pending.append(matched_ocr[position])
+                            continue
+
+                        # Walk back from the free OCR token, reassigning each
+                        # match along the path to gain one additional match.
+                        free_position: OcrPosition | None = position
+                        while free_position is not None:
+                            owner = parents[free_position]
+                            matched_ocr[free_position] = owner
+                            previous = matched_expected.get(owner)
+                            matched_expected[owner] = free_position
+                            free_position = previous
+                        pending.clear()
+                        break
+                    else:
+                        continue
+                    break
+
+    for word, _ in matched_expected:
+        expected[word].popleft()
+    return set(matched_ocr)
+
+
+def _extra_fragments(
+    word: str, tokens: list[re.Match[str]], indices: list[int]
+) -> list[str]:
+    if len(indices) == len(tokens):
+        return [word]
+
+    # Map offsets back to the original spelling, including characters whose
+    # uppercase form expands. Keep punctuation attached to unmatched runs.
+    offsets = [index for index, char in enumerate(word) for _ in char.upper()]
+    fragments = []
+    for _, run in groupby(enumerate(indices), key=lambda pair: pair[1] - pair[0]):
+        token_indices = [index for _, index in run]
+        first, last = token_indices[0], token_indices[-1]
+        start = offsets[tokens[first].start()] if first else 0
+        end = (
+            offsets[tokens[last].end() - 1] + 1 if last + 1 < len(tokens) else len(word)
+        )
+        fragments.append(word[start:end])
+    return fragments
+
+
+def diff_text(
+    declared: list[str], ocr_lines: list[str], licence: int = 0
+) -> dict[str, list[str]]:
+    """Match token occurrences and group undeclared text by OCR line."""
+    expected: dict[str, deque[int]] = defaultdict(deque)
+    for declaration_index, value in enumerate(declared):
+        for token in _TEXT_TOKEN.findall(value.upper()):
+            expected[token].append(declaration_index)
+
+    # Keep source words and token spans so extras retain their OCR spelling.
+    lines = [
+        [(word, list(_TEXT_TOKEN.finditer(word.upper()))) for word in line.split()]
+        for line in ocr_lines
+    ]
+    unmatched_ocr: dict[str, list[OcrPosition]] = defaultdict(list)
+    for line_index, words in enumerate(lines):
+        for word_index, (_, tokens) in enumerate(words):
+            for token_index, token in enumerate(tokens):
+                spelling = token[0]
+                if expected.get(spelling):
+                    expected[spelling].popleft()
+                else:
+                    unmatched_ocr[spelling].append(
+                        (line_index, word_index, token_index)
+                    )
+
+    fuzzy_matches = _match_fuzzy(expected, unmatched_ocr)
 
     missing = {index for occurrences in expected.values() for index in occurrences}
     remaining = sorted(
-        position for positions in unmatched_ocr.values() for position in positions
+        position
+        for positions in unmatched_ocr.values()
+        for position in positions
+        if position not in fuzzy_matches
     )
     extra_words: dict[int, list[str]] = defaultdict(list)
-    for line_index, word_index in remaining:
-        extra_words[line_index].append(lines[line_index][word_index])
+    for (line_index, word_index), positions in groupby(remaining, key=lambda p: p[:2]):
+        word, tokens = lines[line_index][word_index]
+        indices = [token_index for _, _, token_index in positions]
+        extra_words[line_index].extend(_extra_fragments(word, tokens, indices))
     unmatched = [" ".join(words) for words in extra_words.values()]
     return {
         "misses": [value for i, value in enumerate(declared) if i in missing],

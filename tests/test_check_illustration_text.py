@@ -22,7 +22,7 @@ OVERLAP_OCR = list("CONTROLPAN") * 3
 def test_matcher_reports_both_directions_and_keeps_repeated_text_visible():
     actual = review.diff_text(
         ["Reset the main switch", "A#12 @ 90%", "ABCDEF", "Missing item"],
-        ["Reset the", "main", "swltch", "a#12 @ 90%", "ABCDEG", "abcdeg", "DRAFT"],
+        ["Reset the", "main", "swltch", "a #12@90%", "ABCDEG", "abcdeg", "DRAFT"],
     )
     assert actual == {
         "misses": ["Missing item"],
@@ -51,6 +51,7 @@ def test_matcher_reports_both_directions_and_keeps_repeated_text_visible():
             ["DRAFT"],
         ),
         (OVERLAP_DECLARATIONS, OVERLAP_OCR, OVERLAP_DECLARATIONS, OVERLAP_OCR),
+        (["ANGLE @ 90%"], ["Angle@90%#12!"], [], ["#12!"]),
     ],
     ids=[
         "undeclared-stamp",
@@ -60,6 +61,7 @@ def test_matcher_reports_both_directions_and_keeps_repeated_text_visible():
         "extra-on-matched-line",
         "fuzzy-cutoff",
         "many-overlapping-fragments",
+        "extra-attached-to-matched-symbol",
     ],
 )
 def test_matcher_compares_words_independently_of_lines(
@@ -92,6 +94,22 @@ def test_matcher_prefers_exact_matches_then_the_best_fuzzy_ratio():
     ) == {
         "misses": ["ON", "WORD"],
         "extras": ["ABCDEFXH", "NO WOR"],
+        "licensed": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "declared,ocr_lines",
+    [
+        (["STARTED", "STARTER"], ["STARTE", "ST4RTED"]),
+        (["A#12 @ 90%"], ["a #12@90%"]),
+    ],
+    ids=["maximum-fuzzy-assignment", "symbol-spacing"],
+)
+def test_matcher_finds_all_declared_text(declared, ocr_lines):
+    assert review.diff_text(declared, ocr_lines) == {
+        "misses": [],
+        "extras": [],
         "licensed": [],
     }
 
