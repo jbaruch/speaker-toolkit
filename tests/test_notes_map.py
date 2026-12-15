@@ -41,7 +41,9 @@ def test_fixture_drops_slide_up_cues_and_keeps_build_markers(notes_map, outline_
     notes = notes_map.render(outline_schema.load_outline_partial(FIXTURE))
 
     assert list(notes) == [str(i) for i in range(len(notes))]
-    assert notes["0"].startswith("(let the image breathe")
+    assert notes["0"].startswith(
+        "[no title, no bio, no branding]\n(let the image breathe"
+    )
     assert notes["1"].startswith("Three receipts like the one you just saw.")
     assert [line for line in notes["1"].splitlines() if line.startswith("[")] == [
         "[BUILD 01]",
@@ -49,6 +51,7 @@ def test_fixture_drops_slide_up_cues_and_keeps_build_markers(notes_map, outline_
         "[BUILD 03]",
     ]
     assert not any("SLIDE" in note for note in notes.values())
+    assert notes["7"].startswith("[final image]\n")
 
 
 @pytest.mark.parametrize(
@@ -56,6 +59,10 @@ def test_fixture_drops_slide_up_cues_and_keeps_build_markers(notes_map, outline_
     [
         ("SLIDE 17 UP", None),
         ("SLIDE 2 UP — BUILD 00", None),
+        ("SLIDE 1 UP — pause for audience vote", "[pause for audience vote]"),
+        ("SLIDE 1 UP: pause", "[pause]"),
+        ("SLIDE 1 UP - PUBLISHING: QR box", None),
+        ("SLIDE 11 UP — final image", "[final image]"),
         ("PUBLISHING: the shownotes QR goes in the reserved box", None),
         ("publishing: lowercase is still production", None),
         ("BUILD 1", "[BUILD 01]"),
@@ -172,3 +179,19 @@ def test_build_expansion_manifest_accepts_rendered_map(
     assert not any("[BUILD" in frame for frame in frames)
     assert expanded["0"] == notes["0"]
     assert expanded[str(len(notes) + 2)] == notes[str(len(notes) - 1)]
+
+
+def test_duplicate_slide_numbers_are_refused(notes_map, capsys, tmp_path):
+    path = _outline(
+        tmp_path,
+        [
+            {"n": 1, "script": [{"line": "first"}]},
+            {"n": 1, "script": [{"line": "second"}]},
+        ],
+    )
+
+    code, out = _run(notes_map, capsys, path)
+
+    assert code == 1
+    assert out.out == ""
+    assert "duplicate slide numbers [1]" in out.err

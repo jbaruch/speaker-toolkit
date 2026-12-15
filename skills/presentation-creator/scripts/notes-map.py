@@ -12,8 +12,10 @@ Each slide's note has one line per ``script`` item the presenter can use:
   attributed item becomes ``Speaker: text``.
 - A bare ``BUILD NN`` cue becomes the exact marker ``[BUILD NN]`` (zero-padded),
   where the build expansion splits the note across frames.
-- ``SLIDE N UP`` cues are dropped: N is the outline number, which is wrong on
-  the expanded deck, and the slide being up is what the presenter already sees.
+- The ``SLIDE N UP`` head of a cue is dropped: N is the outline number, which
+  is wrong on the expanded deck, and the slide being up is what the presenter
+  already sees. A direction after it (``SLIDE 4 UP — pause for the vote``)
+  stays as ``[pause for the vote]``; a trailing ``BUILD NN`` does not.
 - Production-only cues (``PUBLISHING:``) are dropped.
 - Every other cue stays as ``[CUE]``, a direction the presenter acts on.
 
@@ -37,12 +39,12 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import yaml  # noqa: E402
-from pydantic import ValidationError  # noqa: E402
 
 import outline_schema as _os  # noqa: E402
 
 _BUILD_CUE = re.compile(r"BUILD (\d+)")
-_SLIDE_UP_CUE = re.compile(r"SLIDE \d+ UP\b")
+# "SLIDE N UP", optionally followed by a separator and a further direction.
+_SLIDE_UP_CUE = re.compile(r"SLIDE \d+ UP\b\s*(?:[—–:;,-]\s*)?(.*)", re.DOTALL)
 _PRODUCTION_PREFIXES = ("PUBLISHING:",)
 
 
@@ -53,7 +55,14 @@ def note_line(item: _os.ScriptItem) -> str | None:
         build = _BUILD_CUE.fullmatch(cue)
         if build is not None:
             return f"[BUILD {int(build.group(1)):02d}]"
-        if _SLIDE_UP_CUE.match(cue) or cue.upper().startswith(_PRODUCTION_PREFIXES):
+        slide_up = _SLIDE_UP_CUE.match(cue)
+        if slide_up is not None:
+            # Keep a direction that follows the slide change; a trailing
+            # BUILD NN only restates the first frame and is not a split point.
+            cue = slide_up.group(1).strip()
+            if not cue or _BUILD_CUE.fullmatch(cue):
+                return None
+        if cue.upper().startswith(_PRODUCTION_PREFIXES):
             return None
         return f"[{cue}]"
     text = item.line if item.line is not None else (item.parenthetical or "")
@@ -62,6 +71,10 @@ def note_line(item: _os.ScriptItem) -> str | None:
 
 def render(outline: _os.PartialOutline) -> dict[str, str]:
     """The whole deck's notes map, keyed on 0-based pre-expansion positions."""
+    numbers = [slide.n for slide in outline.slides]
+    duplicates = sorted({n for n in numbers if numbers.count(n) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate slide numbers {duplicates}; renumber slides[]")
     positions = _os.deck_positions(outline.slides)
     notes = {}
     for slide in sorted(outline.slides, key=lambda s: s.n):
@@ -81,10 +94,11 @@ def main(argv: list[str]) -> int:
     try:
         _os.require_current_outline(argv[1])
         outline = _os.load_outline_partial(argv[1])
-    except (OSError, yaml.YAMLError, ValidationError, _os.OutlineVersionError) as exc:
+        notes = render(outline)
+    except (OSError, yaml.YAMLError, ValueError, _os.OutlineVersionError) as exc:
         print(f"ERROR: failed to load {argv[1]}: {exc}", file=sys.stderr)
         return 1
-    json.dump(render(outline), sys.stdout, ensure_ascii=False, indent=2)
+    json.dump(notes, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 0
 

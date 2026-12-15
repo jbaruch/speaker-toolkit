@@ -263,9 +263,10 @@ Consecutive items with the same `speaker:` group as one block in `script.md`.
 Floating parentheticals (no speaker) describe the room ("many hands go up");
 attributed parentheticals describe a specific speaker's action.
 
-`script.md` shows every cue. Presenter notes (`notes-map.py`) leave out
-`SLIDE N UP` cues and production-only cues, which start with `PUBLISHING:`;
-other cues, such as `PRE-SHOW:` or `Q&A RESERVE:`, appear as `[CUE]`. Start
+`script.md` shows every cue. Presenter notes (`notes-map.py`) leave out the
+`SLIDE N UP` part of a cue, keeping any direction after it, and production-only
+cues, which start with `PUBLISHING:`; other cues, such as `PRE-SHOW:` or
+`Q&A RESERVE:`, appear as `[CUE]`. Start
 any instruction meant for production rather than the presenter with
 `PUBLISHING:`.
 
