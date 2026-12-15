@@ -186,7 +186,10 @@ Apply other speaker preferences from `publishing_process.thumbnail`:
 
 The script (per invocation, runs once per `--aesthetic`):
 
-- Sends slide image + speaker photo + prompt to Gemini as multimodal input.
+- Sends slide image + speaker photo + prompt to Gemini and requests 16:9.
+- Accepts optional `--image-size 1K`, `--image-size 2K`, or `--image-size 4K`
+  for composition. Omit it to use the model's default. A model that rejects
+  the requested size causes the script to exit with the API error.
 - Uses the researched prompt strategy per the chosen aesthetic.
 - Validates output: exactly 1280×720, <2MB, PNG preferred.
 - Saves to the specified output path; without `--output`, its default filename

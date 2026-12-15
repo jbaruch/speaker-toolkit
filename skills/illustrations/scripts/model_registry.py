@@ -40,6 +40,7 @@ from image_lane_contract import (
 # v1beta and 404s on v1, though flash/imagen exist on both.
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 OPENAI_API_BASE = "https://api.openai.com/v1"
+SLIDE_ASPECT_RATIO = "16:9"
 
 # --- Registry ---
 #

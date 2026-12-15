@@ -509,7 +509,7 @@ def test_thumbnail_reports_each_api_render_and_resolves_alias(
     )
     calls = []
 
-    def api(parts, model, key):
+    def api(parts, model, key, **kwargs):
         calls.append(model)
         return png, "image/png"
 

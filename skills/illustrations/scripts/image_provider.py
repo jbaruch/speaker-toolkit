@@ -20,6 +20,7 @@ from model_registry import resolve_image_lane
 class ImageProviderOptions:
     lane: str = "auto"
     allow_cli_native: bool = False
+    gemini_image_size: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,15 @@ def add_image_lane_arguments(parser: argparse.ArgumentParser) -> None:
         help="Opt into an unpinned native image model and observed dimensions. "
         "Does not enable unverified masks, multi-reference composition, or "
         "likeness references.",
+    )
+
+
+def add_gemini_image_size_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--image-size",
+        choices=("1K", "2K", "4K"),
+        help="Request a Gemini output size. Defaults to the model's size. "
+        "If Gemini rejects the size, the API error is reported.",
     )
 
 

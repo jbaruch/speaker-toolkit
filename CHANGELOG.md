@@ -1,6 +1,10 @@
 # Changelog
 
-Releases after this point are listed at https://github.com/jbaruch/speaker-toolkit/releases. Entries below are the earlier history.
+## 0.25.16 — 2026-12-14
+
+- fix(illustrations): Request slide aspect ratio from Gemini image models (#618)
+
+See [GitHub Releases](https://github.com/jbaruch/speaker-toolkit/releases) for additional releases after 0.25.2.
 
 ## 0.25.2 — 2026-12-12
 
