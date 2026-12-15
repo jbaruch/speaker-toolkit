@@ -204,6 +204,11 @@ for the macOS validation procedure.
 | `--fix N "<prompt>"` | Iterating on a near-perfect image (90%+ correct) | `slide-NN-vM.ext` (next version) |
 | `-v 2 5 9` | Generate without overwriting the base image | `slide-NN-vM.ext` |
 
+`--edit` and `--fix` start from the promoted base image `slide-NN.ext`, the
+one the deck and `--build` use, even when newer `-vM` experiments exist; the
+script names those on stderr. To work on an experiment instead, pass
+`--from PATH` (for example `--from illustrations/slide-05-v2.jpg`).
+
 `--edit` and `--fix` auto-append the safety suffixes (`DO NOT add any new
 elements`, `Let background continue naturally`). The explicit preservation
 list (`Keep the X. Keep the Y.`) must always be added manually — the script

@@ -17,6 +17,7 @@ Usage:
     python3 generate-illustrations.py <outline.yaml> --build 5
     python3 generate-illustrations.py <outline.yaml> --build all
     python3 generate-illustrations.py <outline.yaml> --fix 5 "Make the road wider"
+    python3 generate-illustrations.py <outline.yaml> --fix 5 "..." --from slide-05-v2.jpg
     python3 generate-illustrations.py <outline.yaml> -v 2 5 9
 
 Likeness references:
@@ -867,17 +868,39 @@ def find_base_image(output_dir, slide_num):
     return None
 
 
-def find_latest_image(output_dir, slide_num):
-    """Find the latest version of a slide image (versioned or base), or None."""
-    versioned = []
-    for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*")):
-        m = _VERSION_RE.search(f)
-        if m:
-            versioned.append((int(m.group(1)), f))
-    if versioned:
-        versioned.sort()
-        return versioned[-1][1]
-    return find_base_image(output_dir, slide_num)
+def select_edit_input(output_dir, slide_num, source=None):
+    """Pick the image --edit / --fix starts from, or exit with an error.
+
+    The default is the promoted base image, the one the deck and --build use.
+    `source` (from --from) names an experiment to work on instead. Versioned
+    files newer than the base are reported on stderr so the choice is visible.
+    """
+    if source:
+        if not os.path.isfile(source):
+            print(f"ERROR: --from image not found: {source}", file=sys.stderr)
+            sys.exit(1)
+        return source
+    base = find_base_image(output_dir, slide_num)
+    if not base:
+        print(
+            f"ERROR: No base image slide-{slide_num:02d} found in {output_dir}/. "
+            "Generate or promote the base image first, or pass --from PATH.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    base_mtime = os.path.getmtime(base)
+    newer = sorted(
+        os.path.basename(f)
+        for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
+        if _VERSION_RE.search(f) and os.path.getmtime(f) > base_mtime
+    )
+    if newer:
+        print(
+            f"WARNING: {', '.join(newer)} newer than {os.path.basename(base)}; "
+            "editing the base image. Pass --from PATH to edit an experiment.",
+            file=sys.stderr,
+        )
+    return base
 
 
 def final_build_dest(builds_dir, slide_num, final_step, source_path):
@@ -2511,16 +2534,12 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         sys.exit(1)
 
 
-def run_edit(outline_path, slide_num, edit_prompt, *, lane_options=None):
+def run_edit(outline_path, slide_num, edit_prompt, *, source=None, lane_options=None):
     """Edit an existing slide illustration via the model's edit endpoint."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
     model = outline["model"]
 
-    input_path = find_base_image(output_dir, slide_num)
-    if not input_path:
-        print(f"ERROR: No existing image found for slide {slide_num} in {output_dir}/")
-        print("Generate the base image first, then edit it.")
-        sys.exit(1)
+    input_path = select_edit_input(output_dir, slide_num, source)
 
     slide = next((s for s in outline["slides"] if s["slide_num"] == slide_num), None)
     eff_format = (
@@ -2743,15 +2762,12 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
     print("Done. Review build images in:", builds_dir)
 
 
-def run_fix(outline_path, slide_num, fix_prompt, *, lane_options=None):
+def run_fix(outline_path, slide_num, fix_prompt, *, source=None, lane_options=None):
     """Apply a targeted fix to an existing slide image, saving as a new version."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
     model = outline["model"]
 
-    input_path = find_latest_image(output_dir, slide_num)
-    if not input_path:
-        print(f"ERROR: No existing image found for slide {slide_num}")
-        sys.exit(1)
+    input_path = select_edit_input(output_dir, slide_num, source)
 
     slide = next((s for s in outline["slides"] if s["slide_num"] == slide_num), None)
     eff_format = (
@@ -2845,6 +2861,13 @@ def main():
         help='Targeted fix pass on a slide (e.g., --fix 5 "Make the road wider")',
     )
     parser.add_argument(
+        "--from",
+        dest="source",
+        metavar="PATH",
+        help="Image --edit / --fix starts from (default: the promoted "
+        "slide-NN base image), e.g. --from illustrations/slide-05-v2.jpg",
+    )
+    parser.add_argument(
         "-v",
         "--version",
         action="store_true",
@@ -2859,6 +2882,8 @@ def main():
     add_image_lane_arguments(parser)
     add_gemini_image_size_argument(parser)
     args = parser.parse_args()
+    if args.source and not (args.edit or args.fix):
+        parser.error("--from applies only to --edit and --fix")
     lane_options = ImageProviderOptions(
         args.image_lane, args.allow_cli_native, gemini_image_size=args.image_size
     )
@@ -2891,12 +2916,22 @@ def _dispatch(args, lane_options):
     """Run the one action the command line named."""
     if args.edit:
         run_edit(
-            args.outline, int(args.edit[0]), args.edit[1], lane_options=lane_options
+            args.outline,
+            int(args.edit[0]),
+            args.edit[1],
+            source=args.source,
+            lane_options=lane_options,
         )
     elif args.build:
         run_build(args.outline, args.build, lane_options=lane_options)
     elif args.fix:
-        run_fix(args.outline, int(args.fix[0]), args.fix[1], lane_options=lane_options)
+        run_fix(
+            args.outline,
+            int(args.fix[0]),
+            args.fix[1],
+            source=args.source,
+            lane_options=lane_options,
+        )
     elif args.compare:
         run_compare(args.outline, args.compare, lane_options=lane_options)
     elif args.style_explore:
