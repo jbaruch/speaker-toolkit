@@ -288,7 +288,8 @@ _NAME_START_RE = re.compile(r"\d*[^\W\d_]")
 # A URL scheme, even a garbled one ("https//x", "https ://x"); a bare word
 # such as "HTTP Archive" is a name.
 _SCHEME_RE = re.compile(r"https?(?:\s*:|//)", re.IGNORECASE)
-# Spelled-out magnitudes are never names. "84M" stays ambiguous with "3M".
+# A spelled-out magnitude after a number ("84 million") is never a name, but
+# "Million Insights" is. "84M" stays ambiguous with "3M".
 _MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
 
 
@@ -310,7 +311,10 @@ def _cites_marker(text: str) -> bool:
             rest = _strip_leading_marks(tail[found.start() :])
             if _SCHEME_RE.match(_strip_digits(rest)):
                 break
-            if _NAME_START_RE.match(word) and not _MAGNITUDE_RE.match(word):
+            after_number = checked == 1 or word[:1].isdigit()
+            if _NAME_START_RE.match(word) and not (
+                after_number and _MAGNITUDE_RE.match(word)
+            ):
                 return True
             checked += 1
             if not word.isdigit() or checked == 2:
