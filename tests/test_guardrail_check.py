@@ -407,6 +407,140 @@ def test_data_attribution_pass_when_source_present(
     assert label == "PASS"
 
 
+def test_data_attribution_field_manual(guardrail_check, outline_schema, base_data):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["title"] = "1899"
+    data["slides"][0]["visual"] = "The front cover of a worn 1944 field manual"
+    data["slides"][1]["title"] = "A worn 1944 field manual"
+    data["slides"][1]["labels"] = [
+        {"object": "sign", "text": "REVIEW TOOLING (1944 MODEL)"}
+    ]
+    data["slides"][2]["text_overlay"] = "ORDERS FOR MONDAY, 0900"
+    data["slides"][2]["title"] = "Report at 0900 hours"
+    data["slides"][3]["labels"] = [
+        {"object": "sign", "text": "ASSERTS REAL BEHAVIOR (90%)"}
+    ]
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_data_attribution(outline)
+
+    assert status == "FAIL"
+    assert detail.endswith("slides [5]")
+
+    data["slides"][3]["visual"] = "Include the source name, the testing audit."
+    outline = outline_schema.Outline.model_validate(data)
+    status, detail = guardrail_check.check_data_attribution(outline)
+    # "1944 field manual" may be a count to a regex: the author decides.
+    assert status == "WARN"
+    assert detail.endswith("slides [2]")
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "1,500 developers",
+        "3,000 tests",
+        "2500",
+        "1500+ developers",
+        "90%",
+        "$5M",
+        "11M",
+        "3 million",
+    ],
+)
+def test_data_attribution_flags_quantities_in_slide_content(
+    guardrail_check, outline_schema, base_data, claim
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["visual"] = f"Illustrate {claim} without rendering text."
+    data["slides"][1]["title"] = claim
+    data["slides"][2]["text_overlay"] = claim
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_data_attribution(outline)
+
+    assert status == "FAIL"
+    assert detail.endswith("slides [2, 3]")
+
+
+def test_data_attribution_keeps_fields_apart(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][1]["text_overlay"] = "ORDERS FOR MONDAY, 0900"
+    data["slides"][1]["labels"] = [{"object": "sign", "text": "Developers"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1944",
+        "REVIEW TOOLING (1944)",
+        "Pi is 3.1415 rad",
+        "ORDERS FOR MONDAY, 0900",
+        "Report at 0900 hours",
+    ],
+)
+def test_data_attribution_passes_years_and_times(
+    guardrail_check, outline_schema, base_data, text
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][1]["title"] = text
+    data["slides"][2]["labels"] = [{"object": "sign", "text": text}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1500 developers",
+        "2024 users",
+        "1944 kg",
+        "1500 byte payload limit",
+        "1500 second timeout",
+        "1500 test cases",
+        "1500 developer accounts",
+        "1500 3D printers",
+        "1500 .NET developers",
+        "1500\u00a0developers",
+        "1500\ndevelopers",
+        "1500-strong team",
+        "One city,1500 developers",
+        "1980 hours saved",
+        "1999 hrs of downtime",
+        "1200 hours saved",
+        "1730 hrs of downtime",
+        "1200 hours, saved annually",
+        "1730 hrs: downtime",
+        "Since 1944, nothing changed.",
+        "1944 \u2014 the year",
+        "A worn 1944 field manual",
+        "REVIEW TOOLING (1944 MODEL)",
+        "1944 marks a turning point",
+        "In 2018 Kubernetes shipped",
+    ],
+)
+def test_data_attribution_warns_on_year_shaped_counts(
+    guardrail_check, outline_schema, base_data, text
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][1]["title"] = text
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_data_attribution(outline)
+    assert status == "WARN"
+    assert detail.endswith("slides [2]")
+
+    data["slides"][1]["visual"] = "Source: the 2026 developer survey."
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
 # ── Branding ─────────────────────────────────────────────────────────
 
 
