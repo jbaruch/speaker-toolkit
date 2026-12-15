@@ -2734,7 +2734,8 @@ def test_style_explore_carries_the_sample_slides_labels_and_licence(
 
     assert len(prompts) == 1
     assert "On or pointing to coat rack:\nReserved for winter\n" in prompts[0]
-    assert "up to 1 small style-native text elements" in prompts[0]
+    assert "up to 1 small style-native text element on things" in prompts[0]
+    assert "Keep it outside the title." in prompts[0]
 
 
 @pytest.mark.parametrize(

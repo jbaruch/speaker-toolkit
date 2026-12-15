@@ -200,14 +200,14 @@ keep `text_overlay: "none"`. Put visible copy in the fields the layout renders.
 
 - Carry the argument at first glance with the title and one to three dominant
   elements. Use smaller text or visual detail to reward a second look.
-- Put humour on the subjects that carry the argument. Use the style's natural
-  text carriers, such as a comic's speech bubbles. In styles without them,
-  use the subjects' actions or expressions for visual humour.
+- Put humour on the subjects that carry the argument, never on decorative
+  extras unrelated to it. Use the style's natural text carriers. In styles
+  without text carriers, use humour visually or not at all.
 - Write requested on-image text verbatim. Put the title in `text_overlay` and
   record each in-scene label with its named object in `labels`. Keep these
   requests local to the slide. End `image_prompt` with a tone cue in the
-  deck's register, such as “Dry, understated.” Avoid explaining, labelling,
-  or capping the humour.
+  deck's register, such as “Dry, understated.” Never explain a joke, label it
+  as a joke, or cap the humour with instructions like “no other jokes.”
 - Welcome incidental detail in the style's idiom. Flag it only if it competes
   with the title or contradicts the slide. Use `label_licence` to permit up to
   that many extra small text elements on existing objects, outside the title.

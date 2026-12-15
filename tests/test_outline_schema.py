@@ -75,6 +75,22 @@ def test_slide_refuses_invalid_licence(outline_schema, base_data, licence):
     "field,value",
     [("labels", [{"object": "door", "text": "OPEN"}]), ("label_licence", 1)],
 )
+def test_slide_text_requires_an_image_prompt(outline_schema, base_data, field, value):
+    data = copy.deepcopy(base_data)
+    slide = next(slide for slide in data["slides"] if slide["n"] == 7)
+    slide[field] = value
+
+    with pytest.raises(
+        ValidationError,
+        match=rf"slide 7: {field} .*add an image_prompt or remove {field}",
+    ):
+        outline_schema.Outline.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("labels", [{"object": "door", "text": "OPEN"}]), ("label_licence", 1)],
+)
 def test_slide_text_requires_schema_5(outline_schema, base_data, field, value):
     data = copy.deepcopy(base_data)
     data["schema_version"] = 4

@@ -39,7 +39,7 @@ Before each affected step, read the applicable contracts in full.
 
 | File / Reference | Purpose |
 |------------------|---------|
-| `outline.yaml` | Source of truth — `style_anchor` + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
+| `outline.yaml` | Source of truth — `style_anchor` + per-slide `format` / `image_prompt` / `text_overlay` / `labels` / `label_licence` / `safe_zone` / `reference_images` / `builds` |
 | `speaker-profile.json` → `visual_style_history` | Default style, departures, mode profiles, confirmed visual intents |
 | `speaker-profile.json` → `publishing_process.thumbnail` | Speaker photo path + aesthetic preference |
 | `illustrations/` (alongside outline) | Generated images, builds, model-comparison output |

@@ -35,7 +35,7 @@ def render(outline: outline_schema.Outline) -> str:
             overlay = (slide.text_overlay or "").strip()
             heading = f"### Slide {slide.n}"
             if overlay.lower() != "none":
-                heading += f" — {overlay or slide.title}"
+                heading += " — " + " / ".join((overlay or slide.title).splitlines())
             lines.extend([heading, ""])
             for label in slide.labels:
                 row = f"{label.text} <- {label.object}"

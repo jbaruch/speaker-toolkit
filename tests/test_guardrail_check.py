@@ -364,6 +364,18 @@ def test_profanity_fail_when_none_register(guardrail_check, outline_schema, base
     assert label == "FAIL"
 
 
+def test_profanity_fails_on_declared_label(guardrail_check, outline_schema, base_data):
+    data = copy.deepcopy(base_data)
+    data["talk"]["profanity_register"] = "verbal-only — never on slide"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": "Some damn good code."}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_profanity(outline, PROFILE)
+
+    assert status == "FAIL"
+    assert '"damn" on slide 1' in detail
+
+
 # ── Data attribution ─────────────────────────────────────────────────
 
 
@@ -402,3 +414,17 @@ def test_branding_warns_when_no_footer_elements(guardrail_check, outline):
     profile = {"design_rules": {"footer": {"elements": []}}}
     label, _ = guardrail_check.check_branding(outline, profile)
     assert label == "WARN"
+
+
+def test_branding_detects_elements_in_declared_labels(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    profile = {"design_rules": {"footer": {"elements": ["@labelspeaker"]}}}
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
+
+    data["slides"][0]["labels"] = [{"object": "sign", "text": "@LabelSpeaker"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_branding(outline, profile)[0] == "PASS"

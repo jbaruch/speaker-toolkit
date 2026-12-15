@@ -612,10 +612,11 @@ def _scene_text_rule(slide):
     if not (slide.get("labels") or licence):
         return ""
     if licence:
+        elements, pronoun = ("element", "it") if licence == 1 else ("elements", "them")
         return (
             f" In addition to explicitly requested text, you may add up to "
-            f"{licence} small style-native text elements on things already in "
-            "this scene. Keep them outside the title. Add no new objects. "
+            f"{licence} small style-native text {elements} on things already in "
+            f"this scene. Keep {pronoun} outside the title. Add no new objects. "
             "Render no other legible words."
         )
     return POSTER_NO_INVENTED_TEXT

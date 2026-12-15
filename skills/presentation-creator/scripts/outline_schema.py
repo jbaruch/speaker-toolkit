@@ -886,6 +886,17 @@ class Slide(_StrictModel):
         return self
 
     @model_validator(mode="after")
+    def _slide_text_needs_an_image_prompt(self) -> "Slide":
+        if not self.image_prompt:
+            for field in ("labels", "label_licence"):
+                if getattr(self, field):
+                    raise ValueError(
+                        f"slide {self.n}: {field} applies to a generated "
+                        f"illustration; add an image_prompt or remove {field}"
+                    )
+        return self
+
+    @model_validator(mode="after")
     def _exception_needs_justification(self) -> "Slide":
         if self.format == SlideFormat.exception and not self.format_justification:
             raise ValueError(

@@ -95,12 +95,13 @@ def _duration_in_range(duration: float, range_str: str) -> bool:
 
 
 def _slide_text_blob(slide: _os.Slide) -> str:
-    """All on-slide text concatenated — visual + text_overlay (NOT script)."""
+    """Concatenate the visual brief, text overlay, and declared label texts."""
     parts: list[str] = []
     if slide.visual:
         parts.append(slide.visual)
     if slide.text_overlay:
         parts.append(slide.text_overlay)
+    parts.extend(label.text for label in slide.labels)
     return " | ".join(parts)
 
 
@@ -369,18 +370,19 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
     Profile's `design_rules.footer.elements` is the speaker's footer
     checklist (handle, conference hashtag, shownotes URL, etc.). Each
-    element token should appear in at least one slide's text overlay or
-    visual — usually the footer rendered into every slide's overlay.
+    element token should appear in the slide text, usually in the footer.
     """
     footer = profile.get("design_rules", {}).get("footer") or {}
     elements = footer.get("elements") or []
     if not elements:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
-    # Build one big text-blob from all slide overlays/visuals and search
-    # for each footer element as a literal substring (case-insensitive).
+    # Search each footer element as a literal substring (case-insensitive).
     blob = " ".join(
-        ((s.text_overlay or "") + " " + (s.visual or "")) for s in outline.slides
+        " ".join(
+            [s.text_overlay or "", s.visual or "", *(label.text for label in s.labels)]
+        )
+        for s in outline.slides
     ).lower()
 
     missing: list[str] = []

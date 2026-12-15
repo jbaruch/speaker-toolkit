@@ -30,6 +30,7 @@ def test_labels_sheet_groups_chapters_and_preserves_order(tmp_path):
         {"object": "door", "text": 'Usage: "by appointment"'},
         {"object": "book", "text": "À rendre"},
     ]
+    data["slides"][2]["text_overlay"] = "Two missing pieces.\nOne way forward."
     data["slides"][3]["labels"] = [{"object": "ledger", "text": "BALANCE: 0"}]
     del data["slides"][3]["text_overlay"]
     data["slides"][6]["label_licence"] = 1
@@ -45,7 +46,7 @@ def test_labels_sheet_groups_chapters_and_preserves_order(tmp_path):
         "## The Setup\n\n"
         "### Slide 1\n\n"
         "- 9:03 <- clock\n\n"
-        "### Slide 3 — Two missing pieces.\n\n"
+        "### Slide 3 — Two missing pieces. / One way forward.\n\n"
         '- Usage: "by appointment" <- door\n'
         "- À rendre <- book\n\n"
         "## The Turn\n\n"
