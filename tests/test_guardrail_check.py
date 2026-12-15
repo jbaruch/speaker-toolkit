@@ -619,6 +619,24 @@ def test_poster_title_does_not_satisfy_footer_branding(
     assert message.endswith(str([missing]))
 
 
+def test_standard_deck_branding_ignores_embedded_footer(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="A brass compass")
+    data["slides"][0]["text_overlay"] = "example.com"
+    data["style_anchor"].update(composition=None, embedded_footer="port.io")
+    outline = outline_schema.Outline.model_validate(data)
+
+    def branding(element):
+        profile = {"design_rules": {"footer": {"elements": [element]}}}
+        return guardrail_check.check_branding(outline, profile)[0]
+
+    assert branding("example.com") == "PASS"
+    assert branding("port.io") == "FAIL"
+
+
 def test_label_text_does_not_satisfy_footer_branding(
     guardrail_check, outline_schema, base_data
 ):

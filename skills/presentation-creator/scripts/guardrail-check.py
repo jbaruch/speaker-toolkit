@@ -409,9 +409,9 @@ _FOOTER_DESCRIPTORS = {
 def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     """Footer must include every required element from the speaker profile.
 
-    Use only the shared `embedded_footer` when present, whether baked into
-    poster artwork or stamped via `footer_style`. Otherwise search slide
-    overlays and visuals.
+    Poster-theatrical decks use only the shared `embedded_footer`, whether
+    baked into the artwork or stamped via `footer_style`. Other decks search
+    slide overlays and visuals.
     Match profile descriptors by token kind and other elements as
     case-insensitive substrings after stripping `{placeholder}` text.
     """
@@ -421,7 +421,11 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
     anchor = outline.style_anchor
-    if anchor and anchor.embedded_footer:
+    if (
+        anchor
+        and anchor.composition == _os.Composition.poster_theatrical
+        and anchor.embedded_footer
+    ):
         blob = anchor.embedded_footer.lower()
     else:
         blob = " ".join(
