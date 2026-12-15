@@ -302,9 +302,7 @@ def _cites_marker(text: str) -> bool:
         for word in [w for w in words if w][:2]:
             if _SCHEME_RE.match(word.lstrip("0123456789")):
                 break
-            if _NAME_START_RE.match(word) and not _MAGNITUDE_RE.fullmatch(
-                word.rstrip(".,;:!?)]}>\"'”’")
-            ):
+            if _NAME_START_RE.match(word) and not _MAGNITUDE_RE.match(word):
                 return True
             if not word.isdigit():
                 break

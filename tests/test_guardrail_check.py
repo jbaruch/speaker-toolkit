@@ -490,6 +490,8 @@ def test_sourced_claim_in_label_passes_attribution(
         "Source: https//example.org",
         "Source: 2024https://",
         "Source: 3https://x",
+        "Source: [ 2024https:// ]",
+        "Source: [ 84 million/year ]",
         "Source: https ://example.org",
         'Source: 2024 "https://',
         "Source: 2024 (https://x..",
