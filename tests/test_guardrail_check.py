@@ -442,6 +442,7 @@ def test_data_attribution_field_manual(guardrail_check, outline_schema, base_dat
         "1200 servers",
         "2000 engineers",
         "1800 PRs",
+        "1944 people",
         "1944 kg",
         "2500",
         "3,000 tests",
@@ -464,6 +465,21 @@ def test_data_attribution_flags_quantities_in_slide_content(
 
     assert status == "FAIL"
     assert detail.endswith("slides [2, 3]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["In 1944 this changed", "1944 was the year", "SINCE 1944 IS", "Built 1944 as"],
+)
+def test_data_attribution_ignores_years_before_ordinary_words(
+    guardrail_check, outline_schema, base_data, text
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][1]["title"] = text
+    data["slides"][2]["labels"] = [{"object": "sign", "text": text}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
 
 
 # ── Branding ─────────────────────────────────────────────────────────

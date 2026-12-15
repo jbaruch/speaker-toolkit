@@ -286,7 +286,8 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
 
     Claims include percentages, currency, large integers, and explicit
     magnitudes. A year- or time-shaped number qualifies before a word ending
-    in s (case-insensitive) or an explicit unit. A valid compact 24-hour time
+    in s (case-insensitive, except is/was/has/this/as), `people`, or an
+    explicit unit. A valid compact 24-hour time
     followed by hours or hrs stays time context. The visual is art direction
     and can name a source alongside the text overlay. Labels only make claims.
     A report needs an attribution cue such as `source`, `via`, or `(2024)`.
@@ -301,7 +302,9 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
           \d{4,}\b                # large integer outside HHMM and year ranges
         | \b
           (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
-          \d{4}\s+(?:[^\W\d_]+s|[kmg]b|ms|kg|km|byte|second|minute|day)\b
+          \d{4}\s+
+          (?!(?:is|was|has|this|as)\b)   # verbs and particles, not counts
+          (?:[^\W\d_]+s|people|[kmg]b|ms|kg|km|byte|second|minute|day)\b
         | \b\d+(?:\.\d+)?\s*(?:k|m|b)\b   # 2.5K, 11M, 1.2B
         | \b\d+(?:\.\d+)?\s+(?:million|billion|thousand|trillion)\b
         """,
