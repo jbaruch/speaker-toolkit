@@ -176,8 +176,13 @@ def _mock_macos(monkeypatch):
             {"misses": [], "extras": ["秘密"], "licensed": []},
         ),
         (["Café"], ["CAFE"], {"misses": [], "extras": [], "licensed": []}),
+        (
+            ["B"],
+            ["Cafe\u0301-B"],
+            {"misses": [], "extras": ["Cafe\u0301"], "licensed": []},
+        ),
     ],
-    ids=["missing-cyrillic", "extra-japanese", "accent-folded"],
+    ids=["missing-cyrillic", "extra-japanese", "accent-folded", "combining-mark"],
 )
 def test_matcher_handles_non_ascii_text(declared, ocr_lines, expected):
     assert review.diff_text(declared, ocr_lines) == expected

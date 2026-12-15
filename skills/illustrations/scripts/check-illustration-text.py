@@ -168,6 +168,9 @@ def _extra_fragments(
         end = (
             offsets[tokens[last].end() - 1] + 1 if last + 1 < len(tokens) else len(word)
         )
+        # A trailing combining mark folds to nothing but belongs to its letter.
+        while end < len(word) and unicodedata.combining(word[end]):
+            end += 1
         fragments.append(word[start:end])
     return fragments
 
