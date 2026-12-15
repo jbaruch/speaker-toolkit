@@ -398,24 +398,32 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
+_FOOTER_DESCRIPTORS = {
+    "@handle": re.compile(r"(?<!\w)@\w+"),
+    "#conference": re.compile(r"(?<!\w)#\w+"),
+    "#topic": re.compile(r"(?<!\w)#\w+"),
+    "website": re.compile(r"[\w-]+(?:\.[\w-]+)+"),
+}
+
+
 def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     """Footer must include every required element from the speaker profile.
 
-    Profile's `design_rules.footer.elements` is the speaker's footer
-    checklist (handle, conference hashtag, shownotes URL, etc.). Each
-    element token should appear in at least one slide's text overlay or
-    visual — usually the footer rendered into every slide's overlay.
+    Search slide overlays and visuals plus the shared `embedded_footer` for
+    poster-theatrical decks, including decks stamped via `footer_style`.
+    Match profile descriptors by token kind and other elements as
+    case-insensitive substrings after stripping `{placeholder}` text.
     """
     footer = profile.get("design_rules", {}).get("footer") or {}
     elements = footer.get("elements") or []
     if not elements:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
-    # Build one big text-blob from all slide overlays/visuals and search
-    # for each footer element as a literal substring (case-insensitive).
-    blob = " ".join(
-        ((s.text_overlay or "") + " " + (s.visual or "")) for s in outline.slides
-    ).lower()
+    texts = [f"{s.text_overlay or ''} {s.visual or ''}" for s in outline.slides]
+    anchor = outline.style_anchor
+    if anchor and anchor.composition == _os.Composition.poster_theatrical:
+        texts.append(anchor.embedded_footer or "")
+    blob = " ".join(texts).lower()
 
     missing: list[str] = []
     for elem in elements:
@@ -426,12 +434,12 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         elem_l = re.sub(r"\{[^}]+\}", "", elem_l).strip()
         if not elem_l:
             continue
-        if elem_l not in blob:
+        pattern = _FOOTER_DESCRIPTORS.get(elem_l)
+        found = pattern.search(blob) is not None if pattern else elem_l in blob
+        if not found:
             missing.append(elem)
     if missing:
-        return "FAIL", (
-            f"required footer elements not detected in any slide overlay: {missing}"
-        )
+        return "FAIL", f"required footer elements not detected in outline: {missing}"
     return "PASS", f"all required footer elements present ({len(elements)})"
 
 

@@ -104,6 +104,11 @@ Generate the checklist dynamically from `footer.elements[]`:
 
 ### Check
 
+The automated `Branding` result checks the outline's slide text and poster
+footer, including stamped poster footers. A failure lists the missing profile
+elements. See `skills/presentation-creator/scripts/guardrail-check.py` and its
+`check_branding` docstring for descriptor and literal matching.
+
 ```
 [PASS/FAIL] Branding: Footer elements specified for {conference}
 [WARN] Branding: Conference hashtag not yet confirmed — flag for author

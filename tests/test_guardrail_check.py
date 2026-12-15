@@ -550,6 +550,45 @@ def test_branding_warns_when_no_footer_elements(guardrail_check, outline):
     assert label == "WARN"
 
 
+@pytest.mark.parametrize(
+    ("source", "elements", "missing"),
+    [
+        ("baked", ["@handle", "#conference", "#topic", "website"], []),
+        ("baked", ["@handle", "#conference", "port.io", "website"], ["port.io"]),
+        ("stamped", ["speaking.jbaru.ch"], []),
+        ("overlay", ["@JBARUCH {speaker}", "#conference", "website"], []),
+    ],
+    ids=["baked-descriptors", "missing-literal", "stamped-literal", "overlay"],
+)
+def test_branding_footer_sources(
+    guardrail_check, outline_schema, base_data, source, elements, missing
+):
+    data = copy.deepcopy(base_data)
+    footer = "@jbaruch  #AIAgentsSeattle  #ContextEngineering  speaking.jbaru.ch"
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="A brass compass")
+    if source == "overlay":
+        data["slides"][0]["text_overlay"] = footer
+    else:
+        for slide in data["slides"]:
+            slide.pop("image_prompt", None)
+        data["style_anchor"].update(
+            composition="poster-theatrical", embedded_footer=footer
+        )
+        if source == "stamped":
+            data["style_anchor"]["footer_style"] = {}
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": elements}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    if missing:
+        assert label == "FAIL"
+        assert message.endswith(str(missing))
+    else:
+        assert label == "PASS"
+
+
 def test_label_text_does_not_satisfy_footer_branding(
     guardrail_check, outline_schema, base_data
 ):
