@@ -282,6 +282,30 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
+_MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNORECASE)
+_LETTER_RE = re.compile(r"[^\W\d_]")
+_SCHEME_RE = re.compile(r"https?:", re.IGNORECASE)
+
+
+def _cites_marker(text: str) -> bool:
+    """True when a citation marker is followed by a source name.
+
+    The name is the first word, or the second when the first is a plain
+    number ("451 Research"), ignoring any opening quote or bracket. It must
+    contain a letter and must not be a URL, which _cites_url judges.
+    """
+    for match in _MARKER_RE.finditer(text):
+        for word in text[match.end() :].split()[:2]:
+            word = word.lstrip("\"'“‘([")
+            if _SCHEME_RE.match(word):
+                break
+            if _LETTER_RE.search(word):
+                return True
+            if not word.isdigit():
+                break
+    return False
+
+
 _URL_RE = re.compile(r"(?<![A-Za-z0-9_.+-])https?://[^\s<>(){}\"',]+", re.IGNORECASE)
 _HOST_LABEL_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
 
@@ -330,15 +354,10 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         r"\bstudy\b|\baccording to\b|https?://",
         re.IGNORECASE,
     )
-    # A label cites with a marker followed by a source name (a word, which may
-    # start with digits, as in 3M or 451 Research), or a well-formed URL.
-    # Like source_re, this is a heuristic: it cannot judge whether the named
-    # source is real, so a placeholder such as "Source: TBD" still passes.
-    label_source_re = re.compile(
-        r"\b(?:(?:sources?|citation)\s*:\s*|according to\s+)"
-        r"(?![\"'“‘(\[]?\s*https?:)[\"'“‘(\[]?\d*\s?[^\W\d_]",
-        re.IGNORECASE,
-    )
+    # A label cites with a marker followed by a source name (see
+    # _cites_marker), or a well-formed URL (see _cites_url). Like source_re,
+    # this is a heuristic: it cannot judge whether the named source is real,
+    # so a placeholder such as "Source: TBD" still passes.
     missing: list[int] = []
     for s in outline.slides:
         blob = _slide_text_blob(s)
@@ -346,7 +365,7 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         # Labels are visible text: their claims count, but deadpan labels
         # ("Source code", "STUDY (EMPTY)", "LAUNCH (2024)") never cite.
         sourced = source_re.search(blob) or any(
-            label_source_re.search(text) or _cites_url(text) for text in labels
+            _cites_marker(text) or _cites_url(text) for text in labels
         )
         if pct_re.search(" | ".join([blob, *labels])) and not sourced:
             missing.append(s.n)
