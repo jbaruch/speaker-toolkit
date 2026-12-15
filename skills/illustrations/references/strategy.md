@@ -112,8 +112,8 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
   modes: **model-rendered** (Bleed) bakes it into every image, so exact small
   text may be approximated and need a re-roll or `--edit` touch-up;
   **stamped** (Bleed, stamped footer) leaves it out of generation and stamps it
-  identically after, per Step 9. Use the Step 8 model-drawn preview to judge
-  the footer in each style. Stamping happens during deck application.
+  identically after, per Step 9. Confirm the footer mode with the speaker
+  after they see the Step 8 model-drawn preview.
 
 ## Step 6: Narrow the Model Shortlist
 
@@ -262,7 +262,7 @@ across the deck. A model-rendered footer uses editorial lettering with
 
 An image model rendering the same literal footer still varies its font, size,
 spacing and baseline from slide to slide. To take the footer out of its hands
-(Step 5's "Bleed, stamped footer" choice), also set `style_anchor.footer_style` (fields and defaults:
+(the confirmed "Bleed, stamped footer" choice), also set `style_anchor.footer_style` (fields and defaults:
 `skills/presentation-creator/scripts/outline_schema.py` `FooterStyle`; `{}`
 takes them all). Generation then reserves a quiet strip at the bottom and
 renders no footer, and `{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py`

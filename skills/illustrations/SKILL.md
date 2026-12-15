@@ -176,8 +176,8 @@ Ask the speaker — `AskUserQuestion`, never infer — how titles and footers ar
   Editable, uniform font, less integrated. Standard composition; the format
   vocabulary is FULL / IMG+TXT / EXCEPTION + any talk-specific additions.
 
-For either Bleed option, capture the exact footer text for the Step 8
-model-drawn preview.
+For either Bleed option, capture the exact footer text. Confirm the footer
+mode with the speaker after showing the Step 8 model-drawn preview.
 
 Detail: [skills/illustrations/references/strategy.md](references/strategy.md).
 
@@ -246,7 +246,7 @@ composition, also set `style_anchor.composition: poster-theatrical`,
 `style_anchor.embedded_footer: <text>`, and `style_anchor.text_treatment: <how
 the baked title is rendered>` (e.g. "glowing hand-script neon on an in-scene
 surface"). Copy the chosen candidate's `footer_ink` into the anchor when set.
-For the Step 5 stamped-footer choice, also set
+For a confirmed stamped-footer choice, also set
 `style_anchor.footer_style` (`{}` takes the defaults), then read the footer
 passage of this step's strategy reference:
 
