@@ -589,6 +589,36 @@ def test_branding_footer_sources(
         assert label == "PASS"
 
 
+@pytest.mark.parametrize(
+    ("footer_style", "title", "missing"),
+    [
+        ({}, "Port.io architecture", "port.io"),
+        (None, "Open demo.py", "website"),
+    ],
+    ids=["stamped-literal", "baked-website"],
+)
+def test_poster_title_does_not_satisfy_footer_branding(
+    guardrail_check, outline_schema, base_data, footer_style, title, missing
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.pop("image_prompt", None)
+        slide.update(text_overlay="Slide title", visual="A brass compass")
+    data["slides"][0]["text_overlay"] = title
+    data["style_anchor"].update(
+        composition="poster-theatrical",
+        embedded_footer="@jbaruch #AIAgentsSeattle",
+        footer_style=footer_style,
+    )
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["@handle", missing]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith(str([missing]))
+
+
 def test_label_text_does_not_satisfy_footer_branding(
     guardrail_check, outline_schema, base_data
 ):
