@@ -284,14 +284,16 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     """Require a source for numeric claims in titles, overlays, or declared labels.
 
-    Claims include percentages, currency, large integers, and explicit
-    magnitudes. A bare four-digit number shaped like a year (1000-2099) or a
-    24-hour time (0000-2359) is context, never a claim, whatever word follows:
-    telling "1944 marks" from "1944 tests" needs grammar, not a regex. Counts
-    in that range are claims when written with a thousands separator (1,944).
-    The visual is art direction and can name a source alongside the text
-    overlay. Labels only make claims.
-    A report needs an attribution cue such as `source`, `via`, or `(2024)`.
+    Claims include percentages, currency, comma-grouped counts, large
+    integers, and explicit magnitudes: unsourced, they FAIL. A bare
+    four-digit number shaped like a year (1000-2099) or a 24-hour time
+    (0000-2359) is context on its own. Followed by a unit or a word ending
+    in s it may be a count ("1500 developers") or prose ("1944 marks a
+    turning point"); a regex cannot tell a plural from a verb, so those
+    slides WARN for the author to decide instead of failing. The visual is
+    art direction and can name a source alongside the text overlay. Labels
+    only make claims. A report needs an attribution cue such as `source`,
+    `via`, or `(2024)`.
     """
     claim_re = re.compile(
         r"""
@@ -306,22 +308,40 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         """,
         re.IGNORECASE | re.VERBOSE,
     )
+    # Year- or time-shaped number before a unit or an s-ending word.
+    maybe_count_re = re.compile(
+        r"""
+        \b(?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
+        \d{4}\s+(?:[^\W\d_]+s|people|[kmg]b|ms|kg|km)\b
+        """,
+        re.IGNORECASE | re.VERBOSE,
+    )
     source_re = re.compile(
         r"\bsource\b|\bcitation\b|\bref\b|\bvia\b|\(20\d{2}\)|\bsurvey\b|"
         r"\bstudy\b|\baccording to\b|https?://",
         re.IGNORECASE,
     )
     missing: list[int] = []
+    unsure: list[int] = []
     for s in outline.slides:
         claims = " | ".join(
             [s.title, s.text_overlay or "", *(label.text for label in s.labels)]
         )
-        if claim_re.search(claims) and not source_re.search(_slide_text_blob(s)):
+        if source_re.search(_slide_text_blob(s)):
+            continue
+        if claim_re.search(claims):
             missing.append(s.n)
+        elif maybe_count_re.search(claims):
+            unsure.append(s.n)
     if missing:
         return "FAIL", (
             f"{len(missing)} slide(s) with numeric claims and no source mention: "
             f"slides {missing}"
+        )
+    if unsure:
+        return "WARN", (
+            f"{len(unsure)} slide(s) with a year- or time-shaped number that may "
+            f"be an unsourced count: slides {unsure}"
         )
     return "PASS", "all numeric-claim slides reference a source"
 

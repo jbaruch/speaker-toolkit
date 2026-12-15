@@ -145,13 +145,13 @@ Survey data without visible source attribution creates credibility risk.
 The automated check reads the title, text overlay, and declared labels; what
 counts as a numeric claim is defined by `check_data_attribution` in
 `skills/presentation-creator/scripts/guardrail-check.py`. Name sources in
-`visual` or `text_overlay`; a declared label never counts as its source. Write
-counts with a thousands separator (“1,500 developers”) so they read as counts,
-not years or times.
+`visual` or `text_overlay`; a declared label never counts as its source. A
+WARN lists slides with a number the check cannot classify: add a source if it
+is a count, or leave it if it is a year or time.
 
 ```
-[PASS/FAIL] Data attribution: {N} data slides checked, {M} missing sources
-            Slides needing sources: {list}
+[PASS/WARN/FAIL] Data attribution: {N} data slides checked, {M} missing sources
+                 Slides needing sources: {list}
 ```
 
 ---

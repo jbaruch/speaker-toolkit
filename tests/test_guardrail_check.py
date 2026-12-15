@@ -454,17 +454,13 @@ def test_data_attribution_flags_quantities_in_slide_content(
 @pytest.mark.parametrize(
     "text",
     [
-        "In 1944 this changed",
-        "1944 was the year",
-        "SINCE 1944 IS",
-        "Built 1944 as",
-        "1944 marks a turning point",
-        "In 2018 Kubernetes shipped",
-        # Year-shaped counts read as years; write "2,024 users" for a count.
-        "2024 users",
+        "A worn 1944 field manual",
+        "REVIEW TOOLING (1944 MODEL)",
+        "ORDERS FOR MONDAY, 0900",
+        "Report at 0900 hours",
     ],
 )
-def test_data_attribution_ignores_years_before_ordinary_words(
+def test_data_attribution_passes_years_and_times(
     guardrail_check, outline_schema, base_data, text
 ):
     data = copy.deepcopy(base_data)
@@ -472,6 +468,32 @@ def test_data_attribution_ignores_years_before_ordinary_words(
     data["slides"][2]["labels"] = [{"object": "sign", "text": text}]
     outline = outline_schema.Outline.model_validate(data)
 
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1500 developers",
+        "2024 users",
+        "1944 kg",
+        "1944 marks a turning point",
+        "In 2018 Kubernetes shipped",
+    ],
+)
+def test_data_attribution_warns_on_year_shaped_counts(
+    guardrail_check, outline_schema, base_data, text
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][1]["title"] = text
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_data_attribution(outline)
+    assert status == "WARN"
+    assert detail.endswith("slides [2]")
+
+    data["slides"][1]["visual"] = "Source: the 2026 developer survey."
+    outline = outline_schema.Outline.model_validate(data)
     assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
 
 
