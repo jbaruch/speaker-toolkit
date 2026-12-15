@@ -407,6 +407,59 @@ def test_data_attribution_pass_when_source_present(
     assert label == "PASS"
 
 
+def test_data_attribution_field_manual(guardrail_check, outline_schema, base_data):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["title"] = "1899"
+    data["slides"][0]["visual"] = "The front cover of a worn 1944 field manual"
+    data["slides"][1]["labels"] = [
+        {"object": "sign", "text": "REVIEW TOOLING (1944 MODEL)"}
+    ]
+    data["slides"][2]["text_overlay"] = "ORDERS FOR MONDAY, 0900"
+    data["slides"][3]["labels"] = [
+        {"object": "sign", "text": "ASSERTS REAL BEHAVIOR (90%)"}
+    ]
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_data_attribution(outline)
+
+    assert status == "FAIL"
+    assert detail.endswith("slides [5]")
+
+    data["slides"][3]["visual"] = "Include the source name, the testing audit."
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "2024 users",
+        "1944 tests",
+        "0900 users",
+        "1944 kg",
+        "2500",
+        "3,000 tests",
+        "90%",
+        "$5M",
+        "11M",
+        "3 million",
+    ],
+)
+def test_data_attribution_flags_quantities_in_slide_content(
+    guardrail_check, outline_schema, base_data, claim
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["visual"] = f"Illustrate {claim} without rendering text."
+    data["slides"][1]["title"] = claim
+    data["slides"][2]["text_overlay"] = claim
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_data_attribution(outline)
+
+    assert status == "FAIL"
+    assert detail.endswith("slides [2, 3]")
+
+
 # ── Branding ─────────────────────────────────────────────────────────
 
 

@@ -282,21 +282,24 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 
 def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
-    """Heuristic: slides with percentages / large numbers should mention a source.
+    """Require a source for numeric claims in titles, overlays, or declared labels.
 
-    Numeric-claim patterns include percentages, currency, large bare
-    numbers (4+ digits), shorthand magnitudes (11M, 2.5K, 3 million),
-    and spelled-out magnitudes (million/billion/thousand). The source
-    heuristic deliberately excludes bare `report` — phrases like "report
-    alert fatigue" make unsourced claims pass attribution. A claim with
-    a sourced report needs an attribution token like `source`, `via`,
-    a year citation `(2024)`, etc.
+    Claims include percentages, currency, large integers, and explicit
+    magnitudes. A bare plausible year or compact 24-hour time needs a
+    recognized count noun or unit to qualify. The visual is art direction
+    and can name a source alongside the text overlay. Labels only make claims.
+    A report needs an attribution cue such as `source`, `via`, or `(2024)`.
     """
-    pct_re = re.compile(
+    claim_re = re.compile(
         r"""
         \d{1,3}\s*%                # percentage
         | \$\s*\d                  # currency
-        | \d{4,}\b                 # bare 4+ digit number
+        | \b\d{1,3}(?:,\d{3})+\b   # comma-grouped integer
+        | \b
+          (?!(?:(?:[01]\d|2[0-3])[0-5]\d|1\d{3}|20\d{2})\b)
+          \d{4,}\b                # large integer outside HHMM and year ranges
+        | \b\d{4,}\s+(?:users?|tests?|requests?|customers?|people|items?|
+                        bytes?|[kmg]b|ms|seconds?|minutes?|days?|kg|km)\b
         | \b\d+(?:\.\d+)?\s*(?:k|m|b)\b   # 2.5K, 11M, 1.2B
         | \b\d+(?:\.\d+)?\s+(?:million|billion|thousand|trillion)\b
         """,
@@ -309,10 +312,10 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     )
     missing: list[int] = []
     for s in outline.slides:
-        blob = _slide_text_blob(s)
-        # A declared label can make a claim but never cites its source.
-        claims = " | ".join([blob, *(label.text for label in s.labels)])
-        if pct_re.search(claims) and not source_re.search(blob):
+        claims = " | ".join(
+            [s.title, s.text_overlay or "", *(label.text for label in s.labels)]
+        )
+        if claim_re.search(claims) and not source_re.search(_slide_text_blob(s)):
             missing.append(s.n)
     if missing:
         return "FAIL", (

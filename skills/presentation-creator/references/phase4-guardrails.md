@@ -142,9 +142,11 @@ Survey data without visible source attribution creates credibility risk.
 - [ ] Citation ID if available
 - [ ] No orphaned percentages without context ("84% of developers..." — 84% of what survey?)
 
-A numeric claim in a declared slide label counts as a visible claim, but a
-label never counts as its source: deadpan labels routinely imitate citations.
-Put the source name in the slide's `visual` or `text_overlay`.
+Check the title, text overlay, and declared labels for quantities such as
+percentages, currency, large counts, and explicit magnitudes. Treat standalone
+years and 24-hour times as context. A number such as “2024 users” asserts a count.
+Use `visual` for art direction and name sources in `visual` or `text_overlay`.
+Keep attribution outside declared labels.
 
 ```
 [PASS/FAIL] Data attribution: {N} data slides checked, {M} missing sources
