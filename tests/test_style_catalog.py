@@ -120,12 +120,12 @@ def test_delivered_audit_covers_twenty_decks_and_every_new_style(catalog):
     audit = (
         Path(SCRIPTS_ILL).parent / "references" / "delivered-style-seeds.md"
     ).read_text(encoding="utf-8")
-    coverage = re.findall(
+    row = (
         r"^\| \[(2026-[^\]]+)\]\((https://speaking\.jbaru\.ch/[^)]+)\)"
-        r" \| (\d+) \| ([^|]+) \|",
-        audit,
-        re.MULTILINE,
+        r" \| (\d+) \| ([^|]+) \|"
     )
+    original, _, later = audit.partition("### Later correction")
+    coverage = re.findall(row, original, re.MULTILINE)
     assert len(coverage) == 20
     assert len({url for _, url, _, _ in coverage}) == 20
     assert sum(int(pages) for _, _, pages, _ in coverage) == 819
@@ -141,7 +141,13 @@ def test_delivered_audit_covers_twenty_decks_and_every_new_style(catalog):
         r"\]\((https://drive\.google\.com/file/d/[^)]+)\) \| `([0-9a-f]{64})`",
         audit,
     )
-    assert len(fingerprints) == len({url for url, _ in fingerprints}) == 20
+    assert len(fingerprints) == len({url for url, _ in fingerprints}) == 21
+    corrections = re.findall(
+        row, later.partition("## Source fingerprints")[0], re.MULTILINE
+    )
+    assert [
+        (label[:10], pages, entries.strip()) for label, _, pages, entries in corrections
+    ] == [("2026-10-15", "42", "`wartime-technical-manual`")]
     references = {url for url, _ in fingerprints}
     for style in catalog.load_merged()["styles"]:
         if style["slug"] in DELIVERED_SLUGS:
