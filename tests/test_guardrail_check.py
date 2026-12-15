@@ -416,7 +416,7 @@ def test_data_attribution_field_manual(guardrail_check, outline_schema, base_dat
         {"object": "sign", "text": "REVIEW TOOLING (1944 MODEL)"}
     ]
     data["slides"][2]["text_overlay"] = "ORDERS FOR MONDAY, 0900"
-    data["slides"][2]["title"] = "Report at 0900 hours or 1730 HRS"
+    data["slides"][2]["title"] = "Report at 0900 hours, or by 1730 HRS"
     data["slides"][3]["labels"] = [
         {"object": "sign", "text": "ASSERTS REAL BEHAVIOR (90%)"}
     ]
@@ -514,6 +514,8 @@ def test_data_attribution_passes_years_and_times(
         "One city,1500 developers",
         "1980 hours saved",
         "1999 hrs of downtime",
+        "1200 hours saved",
+        "1730 hrs of downtime",
         "1944 \u2014 the year",
         "A worn 1944 field manual",
         "REVIEW TOOLING (1944 MODEL)",

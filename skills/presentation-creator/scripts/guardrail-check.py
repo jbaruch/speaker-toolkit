@@ -316,7 +316,8 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     maybe_count_re = re.compile(
         r"""
         (?<!\d)(?<!\d[.,])             # not inside 3.1415 or 12,3456
-        (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)   # 0900 hours
+        (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)   # "0900 hours" alone
+           \s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w)))
         \d{4}(?!\d)
         (?!\s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w)))
         """,
