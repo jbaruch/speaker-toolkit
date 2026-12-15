@@ -39,7 +39,7 @@ Before each affected step, read the applicable contracts in full.
 
 | File / Reference | Purpose |
 |------------------|---------|
-| `outline.yaml` | Source of truth — `style_anchor` (model, per-format anchors, composition, embedded_footer, footer_ink, text_treatment) + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
+| `outline.yaml` | Source of truth — `style_anchor` + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
 | `speaker-profile.json` → `visual_style_history` | Default style, departures, mode profiles, confirmed visual intents |
 | `speaker-profile.json` → `publishing_process.thumbnail` | Speaker photo path + aesthetic preference |
 | `illustrations/` (alongside outline) | Generated images, builds, model-comparison output |
@@ -161,23 +161,17 @@ Proceed immediately to Step 5.
 
 ## Step 5 — Define Format Vocabulary + Composition
 
-Ask the speaker — `AskUserQuestion`, never infer — how titles and footers are rendered:
+Use `AskUserQuestion` to choose a composition with the speaker:
 
-- **Bleed** — title + footer baked into every image, stylized to the art (the
-  example noir deck). Striking and consistent, but **not editable** after
-  generation. Sets `style_anchor.composition: poster-theatrical` and locks every
-  **illustrated** slide to **FULL** (no IMG+TXT, no safe zones — EXCEPTION/screenshot
-  slides without an `image_prompt` are exempt); the text treatment + footer are
-  recorded in the anchor at Step 9.
-- **Bleed, stamped footer** — Bleed, but the footer is stamped onto every
-  illustrated slide after generation in one exact font, so it is identical on
-  every slide instead of model-drawn. Step 9 also sets `style_anchor.footer_style`.
-- **Overlay** — titles + footers added by PowerPoint over a per-slide safe zone.
-  Editable, uniform font, less integrated. Standard composition; the format
-  vocabulary is FULL / IMG+TXT / EXCEPTION + any talk-specific additions.
+- **Bleed** — the model embeds titles and footers into the art.
+- **Bleed, stamped footer** — the model embeds titles. Deck application stamps
+  identical footers.
+- **Overlay** — PowerPoint adds editable text over per-slide safe zones.
+  Use FULL / IMG+TXT / EXCEPTION and any talk-specific formats.
 
-For either Bleed option, capture the exact footer text. Confirm the footer
-mode with the speaker after showing the Step 8 model-drawn preview.
+Both Bleed options use `poster-theatrical`. Every slide with an `image_prompt`
+is FULL with no safe zone. Capture the footer text and confirm the footer mode
+with the speaker after showing the Step 8 model-drawn preview.
 
 Detail: [skills/illustrations/references/strategy.md](references/strategy.md).
 
