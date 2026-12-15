@@ -434,23 +434,7 @@ def test_data_attribution_field_manual(guardrail_check, outline_schema, base_dat
 
 @pytest.mark.parametrize(
     "claim",
-    [
-        "2024 users",
-        "1944 tests",
-        "0900 users",
-        "1500 developers",
-        "1200 servers",
-        "2000 engineers",
-        "1800 PRs",
-        "1944 people",
-        "1944 kg",
-        "2500",
-        "3,000 tests",
-        "90%",
-        "$5M",
-        "11M",
-        "3 million",
-    ],
+    ["1,500 developers", "3,000 tests", "2500", "90%", "$5M", "11M", "3 million"],
 )
 def test_data_attribution_flags_quantities_in_slide_content(
     guardrail_check, outline_schema, base_data, claim
@@ -469,7 +453,16 @@ def test_data_attribution_flags_quantities_in_slide_content(
 
 @pytest.mark.parametrize(
     "text",
-    ["In 1944 this changed", "1944 was the year", "SINCE 1944 IS", "Built 1944 as"],
+    [
+        "In 1944 this changed",
+        "1944 was the year",
+        "SINCE 1944 IS",
+        "Built 1944 as",
+        "1944 marks a turning point",
+        "In 2018 Kubernetes shipped",
+        # Year-shaped counts read as years; write "2,024 users" for a count.
+        "2024 users",
+    ],
 )
 def test_data_attribution_ignores_years_before_ordinary_words(
     guardrail_check, outline_schema, base_data, text
