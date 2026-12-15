@@ -87,7 +87,7 @@ from footer_stamp import (
     FooterStampError,
     deck_stamp_set,
     require_one_geometry,
-    stamp_footer_file,
+    stamp_footer_file_with_ink,
     stamp_spec,
     stamped_slide,
     unusable_image,
@@ -250,7 +250,9 @@ def build_manifest(
             stamped: list[Path] = []
             for frame in frames:
                 try:
-                    stamped.append(stamp_footer_file(frame, stamped_dir, text, style))
+                    path, ink = stamp_footer_file_with_ink(
+                        frame, stamped_dir, text, style
+                    )
                 except FooterStampError as exc:
                     raise SystemExit(
                         f"ERROR: cannot stamp the footer on slide {parent}'s build "
@@ -263,6 +265,8 @@ def build_manifest(
                         "or replace that frame if it is unreadable, or make the "
                         "directory writable, then re-run"
                     ) from exc
+                stamped.append(path)
+                print(f"  {frame.name}: footer stamped in {ink}", file=sys.stderr)
             frames = stamped
         builds.append(
             {

@@ -1125,6 +1125,36 @@ def test_outline_footer_treatment_requires_schema_4(outline_schema, base_data):
         assert outline.style_anchor.footer_treatment == "deep navy ink"
 
 
+@pytest.mark.parametrize("field", ["light_color", "dark_color"])
+def test_auto_footer_palette_rejects_malformed_colors(outline_schema, field):
+    with pytest.raises(ValidationError, match=field):
+        outline_schema.FooterStyle.model_validate({"color": "auto", field: "#123"})
+
+
+@pytest.mark.parametrize(
+    "footer_style",
+    [{"color": "auto"}, {"light_color": "#FFFFFF"}, {"dark_color": "#000000"}],
+)
+def test_footer_auto_ink_requires_schema_5(outline_schema, base_data, footer_style):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        if slide.get("format") != "FULL":
+            slide.pop("image_prompt", None)
+    data["style_anchor"].update(
+        composition="poster-theatrical",
+        embedded_footer="@speaker",
+        footer_style=footer_style,
+    )
+    for model in (outline_schema.Outline, outline_schema.PartialOutline):
+        with pytest.raises(ValidationError, match="footer_style.*outline schema 5"):
+            model.model_validate({**data, "schema_version": 4})
+        outline = model.model_validate({**data, "schema_version": 5})
+        assert (
+            outline.style_anchor.footer_style.model_dump(include=set(footer_style))
+            == footer_style
+        )
+
+
 def _v1_text(base_data, *, stamp: bool) -> str:
     data = copy.deepcopy(base_data)
     data.pop("schema_version", None)

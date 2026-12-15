@@ -8,10 +8,13 @@ regenerate deterministically — never hand-edit them.
 
 A complete worked example lives at `tests/fixtures/outline-example.yaml`.
 
-New outlines declare root `schema_version: 5`. Each optional field requires its
+New outlines declare root `schema_version: 6`. Each optional field requires its
 introducing version or later. V2 adds `style_anchor.footer_style`, v3 adds
-`slides[].reference_images`, v4 adds four optional `style_anchor` fields, and
-v5 adds `slides[].labels` and `slides[].label_licence`.
+`slides[].reference_images`, v4 adds four optional `style_anchor` fields,
+v5 adds `slides[].labels` and `slides[].label_licence`, and v6 adds
+`footer_style.color: auto` with optional `light_color` and `dark_color` hex
+inks. Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
+[stamped footer settings](../../illustrations/references/title-overlay-rules.md#0-poster-theatrical-composition-opts-out-entirely).
 
 - `footer_treatment` is non-blank free text that replaces the default
   model-drawn footer styling. The exact single-line footer text still comes

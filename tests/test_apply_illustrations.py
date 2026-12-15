@@ -681,9 +681,11 @@ def test_main_reports_one_json_object_on_stdout(
     make_deck(3).save(str(deck))
     illust_dir = tmp_path / "illustrations"
     illust_dir.mkdir()
-    Image.new("RGB", (1536, 864), (30, 40, 50)).save(illust_dir / "slide-02.jpg")
+    Image.new("RGB", (1536, 864), "#EEEEEE").save(illust_dir / "slide-02.jpg")
     outline = _poster_outline_with_footer_style(
-        tmp_path, "@jbaruch    speaking.jbaru.ch", {}
+        tmp_path,
+        "@jbaruch    speaking.jbaru.ch",
+        {"color": "auto", "dark_color": "#111111"},
     )
     monkeypatch.setattr(
         "sys.argv",
@@ -697,8 +699,9 @@ def test_main_reports_one_json_object_on_stdout(
     assert summary["ok"] is True
     assert summary["updated"] == 1 and summary["eligible"] == 1
     assert summary["results"][0]["footer_stamped"] is True
+    assert summary["results"][0]["footer_ink"] == "#111111"
     assert summary["backgrounds_manifest"] is not None
-    assert "poster FULL" in captured.err
+    assert "footer stamped in #111111" in captured.err
 
 
 def test_poster_slides_of_mixed_size_are_refused_before_any_stamp(

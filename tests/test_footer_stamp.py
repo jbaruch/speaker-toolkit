@@ -156,6 +156,84 @@ def test_a_strip_that_would_hide_the_footer_is_refused(stamp, tmp_path):
     assert not (tmp_path / "footer-stamped" / "slide-05.png").exists()
 
 
+@pytest.mark.parametrize(
+    "box_color,scene_color,expected_ink",
+    [
+        ((235, 232, 225), (20, 30, 40), "#1A1A1A"),
+        ((20, 30, 40), (235, 232, 225), "#F2EFE6"),
+    ],
+)
+def test_auto_ink_samples_the_footer_box_and_keeps_the_glyph_geometry(
+    stamp, tmp_path, box_color, scene_color, expected_ink
+):
+    image = _scene(scene_color)
+    mask = stamp.footer_mask(image.size, FOOTER, STYLE)
+    image.paste(box_color, mask.getbbox())
+    raw = _save(image, tmp_path / "slide.png")
+    auto = {**STYLE, "color": "auto"}
+
+    written, ink = stamp.stamp_footer_file_with_ink(
+        raw, tmp_path / "auto", FOOTER, auto
+    )
+
+    assert ink == expected_ink
+    expected = image.copy()
+    expected.paste(tuple(bytes.fromhex(expected_ink[1:])), mask=mask)
+    with Image.open(written) as actual:
+        assert actual.tobytes() == expected.tobytes()
+        assert stamp.verify_footer(actual, FOOTER, auto) == (True, 1.0)
+    assert stamp.stamp_footer(image, FOOTER, auto).tobytes() == expected.tobytes()
+
+
+def test_auto_ink_prefers_the_light_entry_on_an_exact_tie(stamp, tmp_path):
+    raw = _save(_scene((20, 30, 40)), tmp_path / "slide.png")
+    auto = {**STYLE, "color": "auto", "light_color": "#FFFFFF", "dark_color": "#ffffff"}
+    _, ink = stamp.stamp_footer_file_with_ink(raw, tmp_path / "auto", FOOTER, auto)
+    assert ink == "#FFFFFF"
+
+
+def test_auto_ink_samples_background_pixels_that_the_glyphs_will_cover(stamp, tmp_path):
+    image = _scene((110, 110, 110))
+    mask = stamp.footer_mask(image.size, FOOTER, STYLE)
+    # The exposed gray favors light ink, while the whole box favors dark.
+    image.paste("white", mask=mask)
+    raw = _save(image, tmp_path / "slide.png")
+
+    _, ink = stamp.stamp_footer_file_with_ink(
+        raw, tmp_path / "auto", FOOTER, {**STYLE, "color": "auto"}
+    )
+
+    assert ink == "#1A1A1A"
+
+
+def test_fixed_ink_ignores_palette_overrides_byte_for_byte(stamp, tmp_path):
+    raw = _save(_scene((20, 30, 40)), tmp_path / "slide.png")
+    fixed = {**STYLE, "color": "#abcDEF"}
+    legacy = stamp.stamp_footer_file(raw, tmp_path / "legacy", FOOTER, fixed)
+    with_palette = stamp.stamp_footer_file(
+        raw,
+        tmp_path / "palette",
+        FOOTER,
+        {**fixed, "light_color": "#FFFFFF", "dark_color": "#000000"},
+    )
+    assert with_palette.read_bytes() == legacy.read_bytes()
+
+
+def test_auto_ink_failure_names_both_inks_and_writes_nothing(stamp, tmp_path):
+    raw = _save(_scene((128, 128, 128)), tmp_path / "slide.png")
+    auto = {**STYLE, "color": "auto", "light_color": "#999999", "dark_color": "#666666"}
+    destination = tmp_path / "auto"
+
+    with pytest.raises(stamp.FooterStampError, match="would be invisible") as exc:
+        stamp.stamp_footer_file(raw, destination, FOOTER, auto)
+
+    detail = str(exc.value)
+    assert all(
+        value in detail for value in ("#999999", "#666666", "slide.png", "regenerate")
+    )
+    assert not destination.exists()
+
+
 def test_geometry_that_pushes_glyphs_off_the_frame_is_refused(stamp):
     """Descenders below a baseline at the very bottom edge would be clipped."""
     with pytest.raises(stamp.FooterStampError, match="outside the"):

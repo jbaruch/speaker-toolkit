@@ -5,11 +5,10 @@ its font, size, weight, spacing and baseline from slide to slide. With
 `style_anchor.footer_style` set, generation leaves the footer out and this
 module draws it: one real font, sized to span `target_width_pct` of the slide
 (a short footer stops at `MAX_HEIGHT_PCT` of its height instead),
-centred, its baseline `baseline_from_bottom_pct` above the bottom edge, in
-`color`. Glyphs are rasterized without antialiasing, so every glyph pixel is
-the footer colour and none blends with the scene: the same text and style on a
-frame of the same size produce identical footer pixels over any scene, and a
-regenerated slide cannot change them. Geometry whose glyphs would leave the
+centred, its baseline `baseline_from_bottom_pct` above the bottom edge. The
+ink is either a fixed `color` or picked for each source image with `auto`.
+Glyphs are rasterized without antialiasing, so the same text and geometry on
+frames of the same size cover identical pixels. Geometry whose glyphs leave the
 frame is refused. Glyph size and baseline follow the frame, so a deck's stamped
 images must share one size (`require_one_geometry`); a mixed set is refused
 before anything is stamped.
@@ -46,6 +45,7 @@ STYLE_FIELDS = frozenset(
         "color",
     }
 )
+PALETTE_FIELDS = frozenset({"light_color", "dark_color"})
 MIN_FONT_SIZE = 4
 # A short footer fitted to the target width alone would grow taller than any
 # quiet strip; the fitted size also keeps the glyphs within this share of the
@@ -175,10 +175,12 @@ def stamped_slide(slide: Any) -> bool:
 
 
 def _require_style(style: Mapping[str, Any]) -> None:
-    if set(style) != STYLE_FIELDS:
+    fields = set(style)
+    if not STYLE_FIELDS <= fields <= STYLE_FIELDS | PALETTE_FIELDS:
         raise FooterStampError(
-            f"footer style must carry exactly {sorted(STYLE_FIELDS)}; got "
-            f"{sorted(style)} — pass outline_schema.FooterStyle.model_dump()"
+            f"footer style must carry exactly {sorted(STYLE_FIELDS)} plus any "
+            f"palette fields {sorted(PALETTE_FIELDS)}; got {sorted(style)} — "
+            "pass outline_schema.FooterStyle.model_dump()"
         )
 
 
@@ -271,17 +273,36 @@ def _luminance(color: tuple[float, ...]) -> float:
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
-def footer_contrast(image: Image.Image, text: str, style: Mapping[str, Any]) -> float:
-    """Contrast ratio of the footer colour against the ground around its glyphs.
-
-    The ground is the mean colour of the pixels inside the footer's bounding box
-    that no glyph covers, read from ``image`` as it stands.
-    """
-    rgb = image.convert("RGB")
-    mask = footer_mask(rgb.size, text, style)
+def _footer_box(mask: Image.Image) -> tuple[int, int, int, int]:
     box = mask.getbbox()
     if box is None:
         raise FooterStampError("footer text renders no glyphs; check embedded_footer")
+    return box
+
+
+def _contrast_ratio(color: str, ground_luminance: float) -> float:
+    lighter, darker = sorted((_luminance(_rgb(color)), ground_luminance), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _palette(style: Mapping[str, Any]) -> tuple[str, str]:
+    return style.get("light_color", "#F2EFE6"), style.get("dark_color", "#1A1A1A")
+
+
+def _auto_ink(
+    rgb: Image.Image, mask: Image.Image, style: Mapping[str, Any]
+) -> tuple[str, float]:
+    mean = ImageStat.Stat(rgb.crop(_footer_box(mask))).mean
+    luminance = _luminance(tuple(mean))
+    # max keeps the first candidate on an exact tie.
+    return max(
+        ((color, _contrast_ratio(color, luminance)) for color in _palette(style)),
+        key=lambda candidate: candidate[1],
+    )
+
+
+def _ground_contrast(rgb: Image.Image, mask: Image.Image, color: str) -> float:
+    box = _footer_box(mask)
     ground = ImageChops.invert(mask.crop(box))
     if ground.getbbox() is None:
         raise FooterStampError(
@@ -289,10 +310,17 @@ def footer_contrast(image: Image.Image, text: str, style: Mapping[str, Any]) -> 
             "to contrast with"
         )
     mean = ImageStat.Stat(rgb.crop(box), mask=ground).mean
-    lighter, darker = sorted(
-        (_luminance(_rgb(style["color"])), _luminance(tuple(mean))), reverse=True
+    return _contrast_ratio(color, _luminance(tuple(mean)))
+
+
+def footer_contrast(image: Image.Image, text: str, style: Mapping[str, Any]) -> float:
+    """Contrast against the exposed ground for a stamp on the source image."""
+    rgb = image.convert("RGB")
+    mask = footer_mask(rgb.size, text, style)
+    color = (
+        _auto_ink(rgb, mask, style)[0] if style["color"] == "auto" else style["color"]
     )
-    return (lighter + 0.05) / (darker + 0.05)
+    return _ground_contrast(rgb, mask, color)
 
 
 def reserved_strip_pct(
@@ -317,7 +345,13 @@ def stamp_footer(
     if not text.strip():
         raise FooterStampError("footer text is empty; set style_anchor.embedded_footer")
     stamped = image.convert("RGB")
-    stamped.paste(_rgb(style["color"]), mask=footer_mask(stamped.size, text, style))
+    mask = footer_mask(stamped.size, text, style)
+    color = (
+        _auto_ink(stamped, mask, style)[0]
+        if style["color"] == "auto"
+        else style["color"]
+    )
+    stamped.paste(_rgb(color), mask=mask)
     return stamped
 
 
@@ -334,50 +368,78 @@ def verify_footer(
 ) -> tuple[bool, float]:
     """Whether ``image`` carries this footer, visibly, and the matching share.
 
-    Every glyph pixel must be exactly the footer colour, and the colour must
-    reach `MIN_CONTRAST_RATIO` against the ground around the glyphs.
+    Every glyph pixel must carry the same permitted ink, which must contrast
+    with the exposed ground. To verify a specific auto choice, pass it as
+    `style["color"]`; the original pixels beneath the ink are unavailable here.
     """
     rgb = image.convert("RGB")
     inked = footer_mask(rgb.size, text, style)
-    red, green, blue = ImageChops.difference(
-        rgb, Image.new("RGB", rgb.size, _rgb(style["color"]))
-    ).split()
-    worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    exact = worst.point(_EXACT)
     inked_count = inked.histogram()[255]
     if inked_count == 0:
         return False, 0.0
+    colors = _palette(style) if style["color"] == "auto" else (style["color"],)
+    best_share = 0.0
+    for color in colors:
+        share = _matching_share(rgb, inked, inked_count, color)
+        if share == 1:
+            return _ground_contrast(rgb, inked, color) >= MIN_CONTRAST_RATIO, share
+        best_share = max(best_share, share)
+    return False, best_share
+
+
+def _matching_share(
+    rgb: Image.Image, inked: Image.Image, inked_count: int, color: str
+) -> float:
+    red, green, blue = ImageChops.difference(
+        rgb, Image.new("RGB", rgb.size, _rgb(color))
+    ).split()
+    worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    exact = worst.point(_EXACT)
     matched = ImageChops.multiply(exact, inked).histogram()[255]
-    share = matched / inked_count
-    if matched != inked_count:
-        return False, share
-    return footer_contrast(rgb, text, style) >= MIN_CONTRAST_RATIO, share
+    return matched / inked_count
 
 
 def stamp_footer_file(
     source: Path, directory: Path, text: str, style: Mapping[str, Any]
 ) -> Path:
     """Stamp ``source`` into ``directory/<stem>.png`` and verify the written file."""
+    return stamp_footer_file_with_ink(source, directory, text, style)[0]
+
+
+def stamp_footer_file_with_ink(
+    source: Path, directory: Path, text: str, style: Mapping[str, Any]
+) -> tuple[Path, str]:
+    """Stamp and verify a PNG, returning its path and the ink that was written."""
     destination = directory / f"{source.stem}{STAMPED_SUFFIX}"
     with Image.open(source) as image:
-        contrast = footer_contrast(image, text, style)
-        if contrast < MIN_CONTRAST_RATIO:
-            raise FooterStampError(
-                f"the footer colour {style['color']} reaches only {contrast:.1f}:1 "
-                f"against {source.name}'s footer strip (minimum "
-                f"{MIN_CONTRAST_RATIO:.0f}:1), so the stamp would be invisible; "
-                "pick a contrasting footer_style.color or regenerate the slide "
-                "with a quieter strip"
-            )
-        stamped = stamp_footer(image, text, style)
+        stamped = image.convert("RGB")
+    mask = footer_mask(stamped.size, text, style)
+    color = style["color"]
+    ink_description = color
+    if color == "auto":
+        color, box_contrast = _auto_ink(stamped, mask, style)
+        light, dark = _palette(style)
+        ink_description = f"{color} (selected from {light} and {dark})"
+        contrast = min(box_contrast, _ground_contrast(stamped, mask, color))
+    else:
+        contrast = _ground_contrast(stamped, mask, color)
+    if contrast < MIN_CONTRAST_RATIO:
+        raise FooterStampError(
+            f"the footer colour {ink_description} reaches only {contrast:.1f}:1 "
+            f"against {source.name}'s footer strip (minimum "
+            f"{MIN_CONTRAST_RATIO:.0f}:1), so the stamp would be invisible; "
+            "pick a contrasting footer_style.color or regenerate the slide "
+            "with a quieter strip"
+        )
+    stamped.paste(_rgb(color), mask=mask)
     directory.mkdir(parents=True, exist_ok=True)
     stamped.save(destination, format="PNG")
     with Image.open(destination) as written:
-        ok, share = verify_footer(written, text, style)
+        ok, share = verify_footer(written, text, {**style, "color": color})
     if not ok:
         raise FooterStampError(
             f"stamped footer on {destination.name} matched only {share:.0%} of "
             "its glyph pixels after writing; re-run apply, and check the disk "
             "if it recurs"
         )
-    return destination
+    return destination, color
