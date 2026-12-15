@@ -168,7 +168,7 @@ Use `AskUserQuestion` to choose a composition with the speaker:
 
 - **Bleed** — the model embeds titles and footers into the art.
 - **Bleed, stamped footer** — the model embeds titles. Deck application stamps
-  identical footers.
+  footers with identical geometry (identical ink too, unless `color: auto`).
 - **Overlay** — PowerPoint adds editable text over per-slide safe zones.
   Use FULL / IMG+TXT / EXCEPTION and any talk-specific formats.
 
