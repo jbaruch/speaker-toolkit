@@ -48,6 +48,7 @@ CROSS_SKILL_SCRIPTS: dict[str, tuple[str, tuple[str, ...]]] = {
         (),
     ),
     "illustrations/scripts/build-expansion-manifest.py": ("presentation-creator", ()),
+    "illustrations/scripts/check-illustration-text.py": ("presentation-creator", ()),
     "illustrations/scripts/generate-illustrations.py": ("presentation-creator", ()),
     "illustrations/scripts/image_cli_process.py": ("vault-ingress", ()),
     "presentation-creator/scripts/generate-qr.py": ("vault-ingress", ()),

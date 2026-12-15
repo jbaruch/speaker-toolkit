@@ -1420,29 +1420,12 @@ def test_parse_poster_composition_and_footer(generate_illustrations, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "composition,title_free,expected_sha",
-    [
-        (
-            "standard",
-            False,
-            "70f6a18f2b457d812bdbf8cc8de71e53c723ae44fcb16a947704a09f775eb001",
-        ),
-        (
-            "poster-theatrical",
-            False,
-            "92aadd348ddcf59530674fd820add641b1988e2613dfe820205b0cc95a602848",
-        ),
-        (
-            "poster-theatrical",
-            True,
-            "70f6a18f2b457d812bdbf8cc8de71e53c723ae44fcb16a947704a09f775eb001",
-        ),
-    ],
+    "composition,title_free",
+    [("standard", False), ("poster-theatrical", False), ("poster-theatrical", True)],
 )
-def test_prompts_without_declared_slide_text_keep_original_bytes(
-    generate_illustrations, composition, title_free, expected_sha
+def test_prompt_restricts_text_even_without_labels(
+    generate_illustrations, composition, title_free
 ):
-    # Hashes captured from the pre-label prompt assembler at 7b5fdb4.
     outline = {"anchors": {"FULL": "Ink drawing."}, "composition": composition}
     slide = {
         "title": "Slide name",
@@ -1451,11 +1434,13 @@ def test_prompts_without_declared_slide_text_keep_original_bytes(
         "format": "FULL",
         "prompt": "[STYLE ANCHOR]. A door and a book.",
     }
-    for fields in ({}, {"labels": []}):
-        prompt, _, _ = generate_illustrations._slide_prompt_and_references(
-            outline, slide | fields
-        )
-        assert hashlib.sha256(prompt.encode("utf-8")).hexdigest() == expected_sha
+    prompt, _, _ = generate_illustrations._slide_prompt_and_references(outline, slide)
+    assert "Stamps, seals, signage, and form fields are text" in prompt
+    assert "the declared title, declared labels, footer, and corner marking" in prompt
+    assert "Leave writing surfaces blank or use only these declared strings." in prompt
+    assert ('Render the title "Case Matters!"' in prompt) == (
+        composition == "poster-theatrical" and not title_free
+    )
 
 
 @pytest.mark.parametrize("composition", ["standard", "poster-theatrical"])
@@ -1486,8 +1471,8 @@ def test_generation_uses_verbatim_labels_only_on_the_declaring_slide(
 
     assert f"On or pointing to wooden door:\n{label}\n" in prompt
     assert "explicitly requests these verbatim labels" in prompt
-    assert "Render no other legible words" in prompt
-    assert "Treat explicitly requested labels" in prompt
+    assert "The only legible text allowed" in prompt
+    assert "Treat declared labels" in prompt
     assert "Keep each label outside the title." in prompt
     assert label not in outline["anchors"]["FULL"]
     assert label not in next_prompt
@@ -1517,9 +1502,9 @@ def test_label_licence_bounds_additional_text(
         in prompt
     )
     assert "Keep them outside the title. Add no new objects." in prompt
-    assert "Render no other legible words." in prompt
-    assert "text allowed by this slide's licence" in prompt
-    assert "leave incidental signs blank" not in prompt
+    assert "Stamps, seals, signage, and form fields are text" in prompt
+    assert "use only declared strings and these licensed text elements." in prompt
+    assert "any licensed text elements as part of the scene" in prompt
 
 
 def test_poster_embed_directive_includes_title_and_footer(generate_illustrations):
@@ -1557,7 +1542,8 @@ def test_poster_embed_directive_omits_footer_when_absent(generate_illustrations)
     gi = generate_illustrations
     d = gi.apply_poster_embed_directive("a scene", "Title only", None)
     assert "Title only" in d
-    assert "footer" not in d.lower()
+    assert "FOOTER -- EXACT" not in d
+    assert "FOOTER STRIP" not in d
 
 
 def test_poster_embed_directive_idempotent(generate_illustrations):
@@ -2127,8 +2113,8 @@ def test_default_poster_footer_prompt_matches_the_original_bytes(
         "Keep one consistent baseline 3.8% above the lower edge. The footer must occupy "
         "approximately 82% of the slide width and must look like stable editorial page "
         "furniture, not part of the scene. Preserve capitalization and spelling exactly. "
-        "Do not render any other footer text. Render no other legible words anywhere "
-        "in the scene except text explicitly requested by the slide; leave incidental signs blank."
+        "Do not render any other footer text."
+        + generate_illustrations.POSTER_NO_INVENTED_TEXT
     )
     prompt = generate_illustrations.apply_poster_embed_directive(
         "A scene.", "A title", "@speaker • Q&A"
@@ -2220,9 +2206,9 @@ def test_a_title_less_stamped_slide_still_reserves_its_footer_strip(
     assert '"@jbaruch"' in rendered and "FOOTER -- EXACT" in rendered
     assert gi.POSTER_NO_INVENTED_TEXT in rendered
     assert gi.apply_poster_embed_directive(rendered, "", "@jbaruch") == rendered
-    # Nothing to direct without a title or a footer.
+    # A title-free, footer-free plate still gets the text restriction.
     assert gi.apply_poster_embed_directive("A quiet scene.", "", None) == (
-        "A quiet scene."
+        "A quiet scene." + gi.POSTER_NO_INVENTED_TEXT
     )
 
 

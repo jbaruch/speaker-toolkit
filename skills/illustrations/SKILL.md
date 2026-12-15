@@ -286,7 +286,9 @@ Use the 2K default for Nano Banana 3 and Gemini 3 Pro Image. Pass
 `--image-size 4K` only when the speaker asks. For references, sizes, and
 versioned renders, see [generation.md](references/generation.md).
 
-Review with the author. For targeted corrections use `--fix` (preserves the
+Run the [post-render text check](references/generation.md#post-render-text-check)
+before reviewing the illustrations with the author. Bring reported differences
+and any OCR failure to that review. For targeted corrections use `--fix` (preserves the
 near-good output); for additions use full regeneration; for removals use
 `--edit`. The edit-vs-regenerate asymmetry rule ([illustration-rules](references/illustration-rules.md) §1)
 governs which to pick. Save iteration versions (`v2`, `v3`) instead of
