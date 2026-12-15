@@ -666,14 +666,19 @@ def _slide_prompt_and_references(outline, slide):
             f" {subject} Match {'its' if len(style) == 1 else 'their'} drawing style "
             f"and paper, draw any recurring characters exactly as they appear in {source}"
         )
-        if poster and outline.get("footer_style") is not None:
-            prompt += ". Keep the reserved footer strip clear for the stamped footer."
-        else:
+        footer_style = outline.get("footer_style")
+        if poster and outline.get("embedded_footer") and footer_style is None:
             prompt += (
                 f", and copy {'its' if len(style) == 1 else 'their'} footer exactly: "
                 "same text, typeface, size, colour, alignment and position. "
                 "Only the scene and title change."
             )
+        else:
+            prompt += f". Do not render any footer or other text from {source}."
+            if poster and footer_style is not None:
+                prompt += (
+                    " Keep the reserved footer strip clear for the stamped footer."
+                )
     return apply_compose_only_directive(prompt), fmt, [*likeness, *style]
 
 
@@ -1326,7 +1331,14 @@ def _call_openai_generate(prompt, model, api_key, size=OPENAI_DEFAULT_SIZE):
 
 
 def _call_openai_edit(
-    input_paths, prompt, model, api_key, size=OPENAI_DEFAULT_SIZE, mask_png=None
+    input_paths,
+    prompt,
+    model,
+    api_key,
+    size=OPENAI_DEFAULT_SIZE,
+    mask_png=None,
+    *,
+    style_reference_bytes=None,
 ):
     """Call OpenAI /images/edits with one or more input images.
 
@@ -1338,8 +1350,7 @@ def _call_openai_edit(
     field = "image" if len(input_paths) == 1 else "image[]"
     files = []
     for input_path in input_paths:
-        with open(input_path, "rb") as f:
-            image_bytes = f.read()
+        image_bytes = _reference_bytes(input_path, style_reference_bytes)
         ext = os.path.splitext(input_path)[1].lower()
         files.append(
             (field, os.path.basename(input_path), ext_to_mime(ext), image_bytes)
@@ -1381,15 +1392,30 @@ def _call_openai_edit(
 # --- Vendor-Agnostic Dispatchers ---
 
 
-def _inline_image_part(path):
+def _reference_bytes(path, style_reference_bytes):
+    if style_reference_bytes is not None and path in style_reference_bytes:
+        return style_reference_bytes[path]
+    return Path(path).read_bytes()
+
+
+def _inline_image_part(path, style_reference_bytes=None):
     """One Gemini generateContent part carrying a local image as inline data."""
-    with open(path, "rb") as f:
-        data = base64.b64encode(f.read()).decode("utf-8")
+    data = base64.b64encode(_reference_bytes(path, style_reference_bytes)).decode(
+        "utf-8"
+    )
     mime = ext_to_mime(os.path.splitext(path)[1].lower())
     return {"inlineData": {"mimeType": mime, "data": data}}
 
 
-def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
+def generate_image(
+    prompt,
+    model,
+    keys,
+    slide_format=None,
+    reference_images=(),
+    *,
+    style_reference_bytes=None,
+):
     """Generate a fresh image via the appropriate vendor endpoint.
 
     Args:
@@ -1403,6 +1429,8 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             image inputs: OpenAI through /images/edits, Gemini as inline parts
             ahead of the prompt. Imagen has no image input and is refused. The
             render stays on the API lane (cli_likeness_reference_unverified).
+        style_reference_bytes: optional mapping of deck reference paths to bytes
+            captured before the run's first render.
 
     Returns:
         tuple (image_bytes, mime_type) on success, or (None, error_message) on failure.
@@ -1444,7 +1472,12 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             return ImageRender(None, str(error), lane)
     if family == "openai" and references:
         data, detail = _call_openai_edit(
-            references, prompt, model, keys["openai"], size=sizing["openai_size"]
+            references,
+            prompt,
+            model,
+            keys["openai"],
+            size=sizing["openai_size"],
+            style_reference_bytes=style_reference_bytes,
         )
     elif family == "openai":
         data, detail = _call_openai_generate(
@@ -1455,7 +1488,7 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             prompt, model, keys["gemini"], aspect_ratio=sizing["imagen_aspect"]
         )
     else:
-        parts = [_inline_image_part(path) for path in references]
+        parts = [_inline_image_part(path, style_reference_bytes) for path in references]
         aspect_ratio, image_size = _gemini_geometry(slide_format, model, options)
         data, detail = _call_gemini(
             parts + [{"text": prompt}],
@@ -1817,6 +1850,18 @@ def enforce_render_gate(outline_path):
 # --- Main Commands ---
 
 
+def _snapshot_style_references(outline):
+    """Capture deck references before rendering can overwrite any of them."""
+    try:
+        return {
+            path: Path(path).read_bytes()
+            for path in dict.fromkeys(outline.get("style_references", []))
+        }
+    except OSError as exc:
+        print(f"ERROR: Cannot read a deck style reference: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None):
     """Generate illustrations for selected slides."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
@@ -1873,6 +1918,7 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
             )
             sys.exit(1)
 
+    style_reference_bytes = _snapshot_style_references(outline)
     for i, num in enumerate(to_generate):
         slide = slides_by_num[num]
         prompt, eff_format, references = _slide_prompt_and_references(outline, slide)
@@ -1883,7 +1929,12 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
             print(f"  Reference images: {names}")
 
         image_bytes, result = generate_image(
-            prompt, model, keys, eff_format, reference_images=references
+            prompt,
+            model,
+            keys,
+            eff_format,
+            reference_images=references,
+            style_reference_bytes=style_reference_bytes,
         )
 
         if image_bytes is None:
@@ -1955,12 +2006,17 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
     print()
 
     results = []
-
+    style_reference_bytes = _snapshot_style_references(outline)
     for i, model in enumerate(models):
         print(f"[{i + 1}/{len(models)}] {model}...", end=" ", flush=True)
 
         render = generate_image(
-            prompt, model, keys, eff_format, reference_images=references
+            prompt,
+            model,
+            keys,
+            eff_format,
+            reference_images=references,
+            style_reference_bytes=style_reference_bytes,
         )
         image_bytes, result = render
         selected = render.lane if isinstance(render, ImageRender) else None

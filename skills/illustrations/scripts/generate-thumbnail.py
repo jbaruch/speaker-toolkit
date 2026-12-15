@@ -307,7 +307,9 @@ _PORTRAIT_STYLIZE_PROMPT_TEMPLATE = (
 )
 
 
-def stylize_portrait(speaker_b64, speaker_mime, anchor, model, api_key):
+def stylize_portrait(
+    speaker_b64, speaker_mime, anchor, model, api_key, *, image_size=None
+):
     """Pre-stylize the speaker photo to match a deck illustration style anchor.
 
     Returns (stylized_b64, stylized_mime) on success, or raises RuntimeError on
@@ -319,7 +321,7 @@ def stylize_portrait(speaker_b64, speaker_mime, anchor, model, api_key):
         {"inlineData": {"mimeType": speaker_mime, "data": speaker_b64}},
         {"text": prompt},
     ]
-    image_bytes, result = call_gemini(parts, model, api_key)
+    image_bytes, result = call_gemini(parts, model, api_key, image_size=image_size)
     if image_bytes is None:
         # Either FILTER, HTTP, or OTHER. Caller decides how to surface; we
         # don't soften the prompt for stylization because the prompt is
@@ -665,6 +667,8 @@ def compose_thumbnail(args):
     if args.subtitle:
         print(f'Subtitle: "{args.subtitle}"')
 
+    image_size = getattr(args, "image_size", None)
+
     # Pre-stylize portrait to match the deck's illustration anchor when set.
     # This makes the composition step's input photo already palette-matched
     # to the anchor, fixing the "skin tones beside sepia" mismatch that both
@@ -690,6 +694,7 @@ def compose_thumbnail(args):
                 args.portrait_style,
                 model,
                 api_key,
+                image_size=image_size,
             )
         except RuntimeError as e:
             print(f"ERROR: {e}", file=sys.stderr)
@@ -726,7 +731,7 @@ def compose_thumbnail(args):
             model,
             api_key,
             aspect_ratio=SLIDE_ASPECT_RATIO,
-            image_size=getattr(args, "image_size", None),
+            image_size=image_size,
         )
         if image_bytes is not None:
             if softness != "default":

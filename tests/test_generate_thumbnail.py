@@ -285,7 +285,7 @@ def test_stylize_portrait_returns_stylized_bytes(generate_thumbnail, monkeypatch
     base64-encoded stylized bytes + the response mime type."""
     captured = {}
 
-    def fake_call_gemini(parts, model, api_key):
+    def fake_call_gemini(parts, model, api_key, *, image_size=None):
         captured["parts"] = parts
         return b"STYLIZED_BYTES", "image/png"
 
@@ -314,7 +314,7 @@ def test_stylize_portrait_raises_on_filter_rejection(generate_thumbnail, monkeyp
     the prompt is already minimal. Surface as a RuntimeError; don't soften."""
     import pytest
 
-    def fake_call_gemini(parts, model, api_key):
+    def fake_call_gemini(parts, model, api_key, *, image_size=None):
         return None, generate_thumbnail._ERR_FILTER + "blocked"
 
     monkeypatch.setattr(generate_thumbnail, "call_gemini", fake_call_gemini)
@@ -334,7 +334,7 @@ def test_stylize_portrait_raises_on_http_error(generate_thumbnail, monkeypatch):
     call doesn't help (the prompt has no viral-styling demands to drop)."""
     import pytest
 
-    def fake_call_gemini(parts, model, api_key):
+    def fake_call_gemini(parts, model, api_key, *, image_size=None):
         return None, generate_thumbnail._ERR_HTTP + "429: rate limited"
 
     monkeypatch.setattr(generate_thumbnail, "call_gemini", fake_call_gemini)
@@ -354,7 +354,7 @@ def test_stylize_portrait_error_message_is_actionable(generate_thumbnail, monkey
     guidance (shorter anchor / pre-stylize manually)."""
     import pytest
 
-    def fake_call_gemini(parts, model, api_key):
+    def fake_call_gemini(parts, model, api_key, *, image_size=None):
         return None, generate_thumbnail._ERR_FILTER + "blocked"
 
     monkeypatch.setattr(generate_thumbnail, "call_gemini", fake_call_gemini)
@@ -410,7 +410,9 @@ def test_compose_thumbnail_two_pass_threads_stylized_portrait(
 
     # Patch stylize_portrait to return identifiable bytes so the composition
     # call's inlineData.data is verifiable.
-    def fake_stylize(speaker_b64, speaker_mime, anchor, model, api_key):
+    def fake_stylize(
+        speaker_b64, speaker_mime, anchor, model, api_key, *, image_size=None
+    ):
         # Confirm the original photo bytes reach the stylize step
         import base64
 
@@ -509,9 +511,23 @@ def test_compose_thumbnail_skips_pre_stylize_when_no_anchor(
     assert captured_photo[0] == expected_b64
 
 
-@pytest.mark.parametrize("image_size", [None, "4K"])
-def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
-    generate_thumbnail, monkeypatch, tmp_path, capsys, image_size
+@pytest.mark.parametrize(
+    "image_size,portrait_style,reject_size",
+    [
+        (None, False, False),
+        ("4K", False, True),
+        ("1K", True, False),
+        ("4K", True, True),
+    ],
+)
+def test_thumbnail_cli_requests_image_size_and_reports_rejected_size(
+    generate_thumbnail,
+    monkeypatch,
+    tmp_path,
+    capsys,
+    image_size,
+    portrait_style,
+    reject_size,
 ):
     gt = generate_thumbnail
     source = tmp_path / "source.png"
@@ -534,7 +550,7 @@ def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
 
     def fake_urlopen(req, timeout=None):
         requests.append(json.loads(req.data))
-        if image_size:
+        if reject_size:
             raise urllib.error.HTTPError(
                 req.full_url,
                 400,
@@ -558,25 +574,33 @@ def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
         "--vault",
         str(tmp_path),
     ]
-    expected_config = {"aspectRatio": "16:9", "imageSize": "2K"}
+    if portrait_style:
+        argv += ["--portrait-style", "Sepia pen-and-ink"]
     if image_size:
         argv += ["--image-size", image_size]
-        expected_config["imageSize"] = image_size
     monkeypatch.setattr(gt.sys, "argv", argv)
 
-    if image_size:
+    if reject_size:
         with pytest.raises(SystemExit) as exc:
             gt.main()
         assert exc.value.code == 1
-        assert '400: {"error":"Unsupported image size 4K"}' in capsys.readouterr().err
+        error = capsys.readouterr().err
+        assert '400: {"error":"Unsupported image size 4K"}' in error
+        if portrait_style:
+            assert "Portrait pre-stylization failed" in error
         assert not output.exists()
     else:
         gt.main()
         with Image.open(output) as thumbnail:
             assert thumbnail.size == (1280, 720)
 
-    (payload,) = requests
-    assert payload["generationConfig"]["imageConfig"] == expected_config
+    size = image_size or "2K"
+    expected_configs = [{"imageSize": size}] if portrait_style else []
+    if not portrait_style or not reject_size:
+        expected_configs.append({"aspectRatio": "16:9", "imageSize": size})
+    assert [payload["generationConfig"]["imageConfig"] for payload in requests] == (
+        expected_configs
+    )
 
 
 def _make_large_image_bytes():

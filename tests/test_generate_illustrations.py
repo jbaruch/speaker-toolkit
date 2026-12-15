@@ -2157,8 +2157,8 @@ def _write_reference_outline(
 ):
     """One bio-plate slide with likeness photos written beside the outline.
 
-    `poster` is None for a standard deck, or "model-footer" / "stamped" for a
-    poster-theatrical deck with an embedded footer.
+    `poster` is None for a standard deck, or "model-footer", "stamped", or
+    "no-footer" for a poster-theatrical deck.
     """
     for rel in references:
         photo = tmp_path / rel
@@ -2177,7 +2177,9 @@ def _write_reference_outline(
         slide["text_overlay"] = "Meet Your Guide"
         poster_args = {
             "composition": "poster-theatrical",
-            "embedded_footer": "@jbaruch • speaking.jbaru.ch",
+            "embedded_footer": (
+                None if poster == "no-footer" else "@jbaruch • speaking.jbaru.ch"
+            ),
             "footer_style": {} if poster == "stamped" else None,
         }
     return _write_outline(tmp_path, model=model, slides=[slide], **poster_args)
@@ -2595,19 +2597,28 @@ def test_style_explore_renders_without_references_and_says_so(
 
 
 @pytest.mark.parametrize(
-    "model,style_count,with_likeness",
+    "model,style_count,with_likeness,poster",
     [
-        ("gemini-nano-banana-3", 1, False),
-        ("gemini-nano-banana-3", 2, True),
-        ("gpt-image-2.6-flare", 1, True),
+        ("gemini-nano-banana-3", 1, False, "model-footer"),
+        ("gemini-nano-banana-3", 2, True, "model-footer"),
+        ("gpt-image-2.6-flare", 1, True, "model-footer"),
+        ("gemini-nano-banana-3", 1, False, None),
+        ("gemini-nano-banana-3", 1, False, "no-footer"),
+        ("gemini-nano-banana-3", 1, False, "stamped"),
     ],
 )
 def test_deck_style_references_follow_likeness_in_provider_payload(
-    generate_illustrations, monkeypatch, tmp_path, model, style_count, with_likeness
+    generate_illustrations,
+    monkeypatch,
+    tmp_path,
+    model,
+    style_count,
+    with_likeness,
+    poster,
 ):
     gi = generate_illustrations
     likeness = ("photos/speaker.jpg",) if with_likeness else ()
-    outline = _write_reference_outline(tmp_path, model, likeness, poster="model-footer")
+    outline = _write_reference_outline(tmp_path, model, likeness, poster=poster)
     heroes = []
     for i in range(style_count):
         path = tmp_path / f"hero-{i}.png"
@@ -2648,7 +2659,14 @@ def test_deck_style_references_follow_likeness_in_provider_payload(
     assert (gi.LIKENESS_REFERENCE_DIRECTIVE in prompt) is with_likeness
     if with_likeness:
         assert f"the first 1 for likeness, followed by {style_count}" in prompt
-    if style_count == 1:
+    if poster != "model-footer":
+        assert "Match its drawing style and paper" in prompt
+        assert "draw any recurring characters exactly as they appear in it" in prompt
+        assert "Do not render any footer or other text from it." in prompt
+        assert "copy its footer exactly" not in prompt
+        if poster == "stamped":
+            assert "Keep the reserved footer strip clear" in prompt
+    elif style_count == 1:
         assert (
             "The attached reference image is another slide from this same deck. Match "
             "its drawing style and paper, draw any recurring characters exactly as "
@@ -2661,6 +2679,55 @@ def test_deck_style_references_follow_likeness_in_provider_payload(
             in prompt
         )
         assert "they appear in them, and copy their footer exactly" in prompt
+
+
+@pytest.mark.parametrize("model", ["gemini-nano-banana-3", "gpt-image-2.6-flare"])
+def test_regenerating_hero_keeps_original_style_reference_bytes(
+    generate_illustrations, monkeypatch, tmp_path, model
+):
+    gi = generate_illustrations
+    hero = tmp_path / "illustrations" / "slide-01.png"
+    hero.parent.mkdir()
+    original = _PHOTOS["photos/speaker-side.png"]
+    hero.write_bytes(original)
+    outline = _write_outline(
+        tmp_path,
+        model=model,
+        style_references=[str(hero.relative_to(tmp_path))],
+        slides=[
+            {
+                "n": n,
+                "chapter": "c",
+                "title": title,
+                "format": "FULL",
+                "image_prompt": f"Illustrate {title}.",
+            }
+            for n, title in enumerate(("Hero", "Follow-up"), start=1)
+        ],
+    )
+    _write_manifest(tmp_path, [model])
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setattr(gi.time, "sleep", lambda _: None)
+    attached = []
+
+    def fake_urlopen(req, timeout=None):
+        if attached:
+            assert hero.read_bytes() == _RENDERED
+        if model.startswith("gpt-"):
+            attached.extend(
+                content for _, name, _, content in _multipart_parts(req) if name
+            )
+            return _FakeResponse(_OPENAI_RESPONSE)
+        parts = json.loads(req.data)["contents"][0]["parts"]
+        attached.append(__import__("base64").b64decode(parts[0]["inlineData"]["data"]))
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    gi.run_generate(str(outline), ["all"])
+
+    assert attached == [original, original]
+    assert (hero.parent / "slide-02.png").read_bytes() == _RENDERED
 
 
 def test_gemini_build_reuses_base_request_without_attaching_style_references(
