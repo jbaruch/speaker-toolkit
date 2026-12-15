@@ -37,13 +37,13 @@ pages, while the page count records the complete inspected deck.
 |---|---:|---|---|
 | [2026-04-01 · Amsterdam · Never Trust a Monkey](https://speaking.jbaru.ch/talks/2026-04-01-vdams26-monkey/) | 29 | `halftone-editorial-comic` | Pages 7, 17, 22 and 24 use black-contour cartoons and dot screening; text cards use condensed italic comic lettering. Photographs and screenshots are embedded content. |
 | [2026-04-01 · Amsterdam · Coding Fast and Slow](https://speaking.jbaru.ch/talks/2026-04-01-vdams26-coding-fast-and-slow/) | 78 | `halftone-editorial-comic` | Pages 27, 38 and 59 show expressive cartoons, saturated color and visible halftone dots. Page 38 was checked individually. Speech balloons and panel geometry are not anchor requirements. |
-| [2026-04-14 · Arc of AI · AI-Native Developer](https://speaking.jbaru.ch/talks/2026-04-14-arcofai26-ai-native-dev/) | 58 | `wartime-technical-manual` | Cream aged paper, sepia/black crosshatching and technical-print capitals; page 18 checked individually. Blue annotations and red warnings are conditional, not mandatory page furniture. |
+| [2026-04-14 · Arc of AI · AI-Native Developer](https://speaking.jbaru.ch/talks/2026-04-14-arcofai26-ai-native-dev/) | 58 | `wartime-technical-manual` | Cream aged paper, sepia/black crosshatching and technical-print capitals; page 18 checked individually. Its deadpan leader-line labels are the style's label convention (corrected 2026-12-14, #623). |
 | [2026-04-14 · Arc of AI · Codepocalypse Now](https://speaking.jbaru.ch/talks/2026-04-14-arcofai26-codepocalypse-now/) | 33 | `midnight-terminal` | Dark-indigo ground, pale monospaced text, restrained flat charts and syntax accents; page 12 is representative. This is a typographic mode, not painted-illustration evidence. |
 | [2026-04-16 · Arc of AI · Back To The Future](https://speaking.jbaru.ch/talks/2026-04-16-arcofai-bttf-2026/) | 66 | `synthwave-line-art-comic` | Continuous cel-shaded outlines, cyan edge light and orange italic display type; page 19 checked individually. Film characters, vehicles and circuit borders are excluded. |
 | [2026-04-16 · Arc of AI · RoboCoders](https://speaking.jbaru.ch/talks/2026-04-16-arcofai26-robocoders-judgment-day/) | 17 | `midnight-terminal` | Navy/amber monospaced presentation with embedded lavender sketch diagrams; page 13 checked individually. The diagrams are an embedded mode, not pixel-art evidence. |
 | [2026-04-22 · JCON · Never Trust a Monkey](https://speaking.jbaru.ch/talks/2026-04-22-jcon-eu-2026-monkey/) | 101 | `halftone-editorial-comic` | Pages 33, 73, 76, 77 and 80 corroborate the print-cartoon treatment. Screenshots, photos and memes interrupt but do not redefine the reusable visual language. |
 | [2026-05-07 · Devoxx UK · 300 Tokens](https://speaking.jbaru.ch/talks/2026-05-07-devoxx-uk-2026-300-tokens/) | 34 | `midnight-terminal` | Sparse near-black ground, pale monospaced text and red/blue/yellow/green chapter accents, especially pages 7–18 and 25–32. Thin rules and footer text are not automatic decorations. |
-| [2026-05-14 · GeeCON · You're Absolutely Right](https://speaking.jbaru.ch/talks/geecon-2026-absolutely-right/) | 75 | `wartime-technical-manual` | Pages 9, 24–26, 38 and 61 corroborate sepia instructional linework and weathered paper. Numbered figures, military seals, stamps and recurring robots stay scene-specific. |
+| [2026-05-14 · GeeCON · You're Absolutely Right](https://speaking.jbaru.ch/talks/geecon-2026-absolutely-right/) | 75 | `wartime-technical-manual` | Pages 9, 24–26, 38 and 61 corroborate sepia instructional linework and weathered paper. Numbered figures and military seals stay scene-specific; the goofy robot cast is part of the style's conventions (#623). |
 | [2026-05-22 · KotlinConf · RoboCoders](https://speaking.jbaru.ch/talks/2026-05-22-kotlinconf-26-robocoders-judgment-day/) | 19 | `neon-pixel-arcade`, `midnight-terminal` | Illustrated stages on pages 9, 10, 12, 15 and 16 use neon arcade rendering; intervening slides use the navy terminal mode. Scoreboards, fighters and team colors remain conditional scene choices. |
 | [2026-05-26 · JNation · Codepocalypse Now](https://speaking.jbaru.ch/talks/2026-05-26-codepocalypse-jnation-2026/) | 12 | `neon-pixel-arcade` | Neon cybercity/arcade illustrations with cyan, violet and magenta, interleaved with white text bands. The bands do not prove editable PDF layers or require a duplicate style. |
 | [2026-05-26 · JNation · RoboCoders](https://speaking.jbaru.ch/talks/2026-05-26-jnation-2026-robocoders-judgment-day/) | 17 | `neon-pixel-arcade`, `midnight-terminal` | Page 10 checked individually: stepped sprite edges and CRT scanline texture are visible. Terminal prose is a separate mode; not every page is arcade art. |
@@ -55,6 +55,16 @@ pages, while the page count records the complete inspected deck.
 | [2026-06-18 · Voxxed Luxembourg · Never Trust a Monkey](https://speaking.jbaru.ch/talks/voxxed-lu-2026-monkey/) | 98 | `halftone-editorial-comic` | Pages 35, 75, 78, 79 and 82 corroborate the print-cartoon treatment. The short branded orange-stripe insert is not promoted to a reusable signature style. |
 | [2026-06-25 · AgentCon St. Louis · Skill Issue](https://speaking.jbaru.ch/talks/agentcon-st-louis-2026-skill-issue/) | 18 | `primary-brick-diorama` | Independently inspected deck retains the same studded material and primary-color treatment, including page 8; changed shownotes and closing artwork do not create a second style. |
 | [2026-09-03 · JavaZone · 300 Tokens](https://speaking.jbaru.ch/talks/2026-09-03-javazone-2026-300-tokens/) | 33 | `midnight-terminal` | Independently inspected near-black, monospaced variant corroborates Devoxx UK. Chapter colors and thin rules are content-level conventions; no illustrated style is invented from the title. |
+
+### Later correction: BaselOne 2026
+
+The 2026-12-14 correction of `wartime-technical-manual` (#623) draws its robot
+cast from one delivery outside the original window. All 42 pages were inspected
+on a contact sheet, and page 21 individually; its public download (no account cookies) is fingerprinted below.
+
+| Delivery / public shownotes | Pages | Catalog entries | Visual evidence and exclusions |
+|---|---:|---|---|
+| [2026-10-15 · BaselOne · Engineering Context So AI Stops Guessing](https://speaking.jbaru.ch/talks/baselone-2026-context/) | 42 | `wartime-technical-manual` | Pages 1–21 are sepia technical-manual plates and pages 22–41 are the same engraving in dusk blue. Page 21 shows the robot cast: riveted 1940s bodies, army boots, varied head silhouettes and one prop per job (judge wig, investigator magnifier, foreman hard hat and clipboard, architect plans). HERDR signage, the human officer and talk-specific props are scene content. |
 
 ## Source fingerprints
 
@@ -88,3 +98,4 @@ downloads. Rendering outputs remained private.
 | [Voxxed Luxembourg](https://drive.google.com/file/d/11mGbaAvS_HWAWuUBFXUeYJxNWJOdqBx8/view) | `1cc22c044d5b66f3be7f251a4dc9033e024f75f33fbf2e7139da3a7ec1b4ea77` |
 | [AgentCon St. Louis](https://drive.google.com/file/d/1YTRSxWWEh1ukHRccs7b_eVJ8jiBq3AN5/view) | `e98a17fbf06ac0f8186e12c876dc42fa8376f3197ddc0755cb69f8c981c7dcf8` |
 | [JavaZone](https://drive.google.com/file/d/1M0JDvLyqiVkRDN7dk5ENjWsJDaAfXFWe/view) | `1ca0a4655e9676701e823b6f6d7ed985d9db99d12c91be4cdcb9ec6afd1136c3` |
+| [BaselOne Context](https://drive.google.com/file/d/1uwSElspATMPy6cIdQ7bmA8JxDZAKkuoO/view) | `9445c73fc472a9f9c5a023d7255957b8e3da8b53e86fa475e5319508d2446a77` |
