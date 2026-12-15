@@ -1,10 +1,6 @@
 # Changelog
 
-See [GitHub Releases](https://github.com/jbaruch/speaker-toolkit/releases) for other releases.
-
-## 0.25.14 — 2026-12-14
-
-- fix(illustrations): Render Nano Banana 3 decks at slide geometry with deck-driven text and style references (#614, #615, #616, #617, #618)
+Releases after this point are listed at https://github.com/jbaruch/speaker-toolkit/releases. Entries below are the earlier history.
 
 ## 0.25.2 — 2026-12-12
 
