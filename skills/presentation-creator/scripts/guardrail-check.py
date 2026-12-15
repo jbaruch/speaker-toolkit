@@ -398,26 +398,66 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
+# A hashtag, but not a CSS hex colour with a digit (#0f0, #1a2b, #1a2b3c,
+# #1a2b3c4d); all-letter tags such as #DDD or #ADD stay hashtags.
+_HASHTAG = re.compile(
+    r"(?<!\w)#(?!(?=[0-9a-f]*\d)(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b)\w+"
+)
+_FOOTER_DESCRIPTORS = {
+    "@handle": re.compile(r"(?<!\w)@\w+"),
+    "#conference": _HASHTAG,
+    "#topic": _HASHTAG,
+    "website": re.compile(r"[\w-]+(?:\.[\w-]+)+"),
+}
+
+
 def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     """Footer must include every required element from the speaker profile.
 
-    Profile's `design_rules.footer.elements` is the speaker's footer
-    checklist (handle, conference hashtag, shownotes URL, etc.). Each
-    element token should appear in at least one slide's text overlay or
-    visual — usually the footer rendered into every slide's overlay.
+    Poster-theatrical decks use only the shared `embedded_footer`, whether
+    baked into the artwork or stamped via `footer_style`. Other decks search
+    slide text overlays, where their footer is rendered; the visual is art
+    direction (colours such as #DDD are not hashtags).
+    `@handle` and `website` require the profile's own `speaker.handle` and
+    `speaker.website` when set. Otherwise match descriptors by token kind,
+    one distinct token per descriptor, and other elements as
+    case-insensitive substrings after stripping `{placeholder}` text.
     """
     footer = profile.get("design_rules", {}).get("footer") or {}
     elements = footer.get("elements") or []
     if not elements:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
-    # Build one big text-blob from all slide overlays/visuals and search
-    # for each footer element as a literal substring (case-insensitive).
-    blob = " ".join(
-        ((s.text_overlay or "") + " " + (s.visual or "")) for s in outline.slides
-    ).lower()
+    anchor = outline.style_anchor
+    if anchor and anchor.composition == _os.Composition.poster_theatrical:
+        # A poster deck's only footer is the embedded one, if any.
+        blob = (anchor.embedded_footer or "").lower()
+    else:
+        blob = " ".join(s.text_overlay or "" for s in outline.slides).lower()
 
     missing: list[str] = []
+    # Descriptors of one kind (#conference, #topic) each need their own token.
+    used: dict[str, set[str]] = {}
+    speaker = profile.get("speaker") or {}
+    handle = (speaker.get("handle") or "").strip().lower().lstrip("@")
+    site = re.sub(
+        r"^(?:https?://)?(?:www\.)?|/+$",
+        "",
+        (speaker.get("website") or "").strip().lower(),
+    )
+    # Whole tokens only: @jbaruch2 is not @jbaruch, examplex.io is not x.io.
+    known_values = {
+        "@handle": re.compile(rf"(?<!\w)@{re.escape(handle)}(?!\w)")
+        if handle
+        else None,
+        "website": (
+            re.compile(
+                rf"(?<![\w.-])(?:https?://)?(?:www\.)?{re.escape(site)}(?![\w-]|\.\w)"
+            )
+            if site
+            else None
+        ),
+    }
     for elem in elements:
         elem_l = (elem or "").lower().strip()
         if not elem_l:
@@ -426,12 +466,23 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         elem_l = re.sub(r"\{[^}]+\}", "", elem_l).strip()
         if not elem_l:
             continue
-        if elem_l not in blob:
+        known = known_values.get(elem_l)
+        pattern = _FOOTER_DESCRIPTORS.get(elem_l)
+        if known:
+            # The profile names the speaker's own handle or site: require it.
+            found = known.search(blob) is not None
+        elif pattern:
+            taken = used.setdefault(pattern.pattern, set())
+            token = next((t for t in pattern.findall(blob) if t not in taken), None)
+            found = token is not None
+            if token is not None:
+                taken.add(token)
+        else:
+            found = elem_l in blob
+        if not found:
             missing.append(elem)
     if missing:
-        return "FAIL", (
-            f"required footer elements not detected in any slide overlay: {missing}"
-        )
+        return "FAIL", f"required footer elements not detected in outline: {missing}"
     return "PASS", f"all required footer elements present ({len(elements)})"
 
 

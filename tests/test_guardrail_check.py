@@ -550,6 +550,215 @@ def test_branding_warns_when_no_footer_elements(guardrail_check, outline):
     assert label == "WARN"
 
 
+@pytest.mark.parametrize(
+    ("source", "elements", "missing"),
+    [
+        ("baked", ["@handle", "#conference", "#topic", "website"], []),
+        ("baked", ["@handle", "#conference", "port.io", "website"], ["port.io"]),
+        ("stamped", ["speaking.jbaru.ch"], []),
+        ("overlay", ["@JBARUCH {speaker}", "#conference", "website"], []),
+    ],
+    ids=["baked-descriptors", "missing-literal", "stamped-literal", "overlay"],
+)
+def test_branding_footer_sources(
+    guardrail_check, outline_schema, base_data, source, elements, missing
+):
+    data = copy.deepcopy(base_data)
+    footer = "@jbaruch  #AIAgentsSeattle  #ContextEngineering  speaking.jbaru.ch"
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="A brass compass")
+    if source == "overlay":
+        data["slides"][0]["text_overlay"] = footer
+    else:
+        for slide in data["slides"]:
+            slide.pop("image_prompt", None)
+        data["style_anchor"].update(
+            composition="poster-theatrical", embedded_footer=footer
+        )
+        if source == "stamped":
+            data["style_anchor"]["footer_style"] = {}
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": elements}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    if missing:
+        assert label == "FAIL"
+        assert message.endswith(str(missing))
+    else:
+        assert label == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("footer_style", "title", "missing"),
+    [
+        ({}, "Port.io architecture", "port.io"),
+        (None, "Open demo.py", "website"),
+    ],
+    ids=["stamped-literal", "baked-website"],
+)
+def test_poster_title_does_not_satisfy_footer_branding(
+    guardrail_check, outline_schema, base_data, footer_style, title, missing
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.pop("image_prompt", None)
+        slide.update(text_overlay="Slide title", visual="A brass compass")
+    data["slides"][0]["text_overlay"] = title
+    data["style_anchor"].update(
+        composition="poster-theatrical",
+        embedded_footer="@jbaruch #AIAgentsSeattle",
+        footer_style=footer_style,
+    )
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["@handle", missing]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith(str([missing]))
+
+
+@pytest.mark.parametrize("footer", [None, ""])
+def test_poster_deck_without_footer_fails_branding(
+    guardrail_check, outline_schema, base_data, footer
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.pop("image_prompt", None)
+        slide.update(text_overlay="Port.io architecture", visual="A brass compass")
+    data["style_anchor"].update(
+        composition="poster-theatrical", embedded_footer=footer, footer_style=None
+    )
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["port.io"]}}}
+
+    assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
+
+
+def test_one_hashtag_does_not_satisfy_two_hashtag_descriptors(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.pop("image_prompt", None)
+        slide.update(text_overlay="Slide title", visual="A #1a2b3c compass")
+    data["style_anchor"].update(
+        composition="poster-theatrical", embedded_footer="@jbaruch #AIAgentsSeattle"
+    )
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith("['#topic']")
+
+    data["style_anchor"]["embedded_footer"] = "@jbaruch #Devoxx #DDD"
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
+
+
+def test_visual_colour_is_not_a_footer_hashtag(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="Grey #DDD ink on paper")
+    data["slides"][0]["text_overlay"] = "#AIAgentsSeattle"
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith("['#topic']")
+
+
+@pytest.mark.parametrize("colour", ["#0f0", "#1a2b", "#1a2b3c", "#1a2b3c4d"])
+def test_overlay_hex_colour_is_not_a_hashtag(
+    guardrail_check, outline_schema, base_data, colour
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay=f"Ink {colour} on paper", visual="A brass compass")
+    data["slides"][0]["text_overlay"] = "#AIAgentsSeattle"
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith("['#topic']")
+
+
+def test_profile_website_and_handle_are_required_literally(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Open demo.py with @Override", visual="A compass")
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {
+        "speaker": {"handle": "jbaruch", "website": "https://speaking.jbaru.ch/"},
+        "design_rules": {"footer": {"elements": ["@handle", "website"]}},
+    }
+
+    label, message = guardrail_check.check_branding(outline, profile)
+    assert label == "FAIL"
+    assert message.endswith("['@handle', 'website']")
+
+    data["slides"][0]["text_overlay"] = "@JBaruch · speaking.jbaru.ch"
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("website", "overlay", "status"),
+    [
+        ("https://x.io/talks", "@jbaruch2 x.io/talks2", "FAIL"),
+        ("x.io", "@jbaruch examplex.io", "FAIL"),
+        ("x.io", "@jbaruch x.io.example.com", "FAIL"),
+        ("x.io", "@jbaruch, x.io.", "PASS"),
+        ("www.x.io", "@jbaruch x.io", "PASS"),
+        ("HTTPS://WWW.X.IO/", "@JBaruch x.io", "PASS"),
+        ("x.io", "@jbaruch https://www.x.io/", "PASS"),
+    ],
+)
+def test_profile_values_match_whole_tokens(
+    guardrail_check, outline_schema, base_data, website, overlay, status
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="A compass")
+    data["slides"][0]["text_overlay"] = overlay
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {
+        "speaker": {"handle": "@jbaruch", "website": website},
+        "design_rules": {"footer": {"elements": ["@handle", "website"]}},
+    }
+
+    assert guardrail_check.check_branding(outline, profile)[0] == status
+
+
+def test_standard_deck_branding_ignores_embedded_footer(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="A brass compass")
+    data["slides"][0]["text_overlay"] = "example.com"
+    data["style_anchor"].update(composition=None, embedded_footer="port.io")
+    outline = outline_schema.Outline.model_validate(data)
+
+    def branding(element):
+        profile = {"design_rules": {"footer": {"elements": [element]}}}
+        return guardrail_check.check_branding(outline, profile)[0]
+
+    assert branding("example.com") == "PASS"
+    assert branding("port.io") == "FAIL"
+
+
 def test_label_text_does_not_satisfy_footer_branding(
     guardrail_check, outline_schema, base_data
 ):
