@@ -43,7 +43,7 @@ are not generated and keep their own treatment:
 - With `style_anchor.footer_style`, `build-expansion-manifest.py` stamps the same
   footer onto that slide's build frames.
 - Stamped glyphs cover the same pixels on every slide and frame. Set
-  `footer_style.color: auto` (outline schema 5) to select the higher-contrast
+  `footer_style.color: auto` (outline schema 6) to select the higher-contrast
   ink against the mean WCAG relative luminance of the source pixels in each
   image's footer box and use that same mean for the minimum contrast check.
   The palette defaults to `light_color: "#F2EFE6"` and `dark_color: "#1A1A1A"`.

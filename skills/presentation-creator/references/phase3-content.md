@@ -29,7 +29,7 @@ inks. Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
 Every outline carries the root stamp: no reader defaults a missing one.
 presentation-creator owns the file and migrates an older one before consuming
 it: the validation command above, its first read of any outline, restamps an
-integer schema version 1 through 4 to 5 in place and reports the migration on
+integer schema version 1 through 5 to 6 in place and reports the migration on
 stderr before validation. `--migrate outline.yaml` runs that restamp
 alone. An outline written before versioning has the schema 1 shape: add
 `schema_version: 1` as its first root key, then validate. Other skills' readers
