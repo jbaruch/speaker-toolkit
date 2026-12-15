@@ -287,10 +287,11 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     Claims include percentages, currency, comma-grouped counts, large
     integers, and explicit magnitudes: unsourced, they FAIL. A bare
     four-digit number shaped like a year (1000-2099) or a 24-hour time
-    (0000-2359) is context on its own. Followed by a word it may be a count
-    ("1500 test cases") or prose ("1944 field manual"); a regex cannot tell
-    which, so those slides WARN for the author to decide instead of
-    failing. A 24-hour time before "hours" or "hrs" stays context. The visual is
+    (0000-2359) is context when it stands alone: at the end of a field,
+    before closing punctuation, or a time before "hours"/"hrs". Followed by
+    anything else it may be a count ("1500 test cases") or prose ("1944
+    field manual"); a regex cannot tell which, so those slides WARN for the
+    author to decide instead of failing. "1500+" is a claim. The visual is
     art direction and can name a source alongside the text overlay. Labels
     only make claims. A report needs an attribution cue such as `source`,
     `via`, or `(2024)`.
@@ -303,16 +304,19 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         | \b
           (?!(?:(?:[01]\d|2[0-3])[0-5]\d|1\d{3}|20\d{2})\b)
           \d{4,}\b                # large integer outside HHMM and year ranges
+        | \b\d{4,}\+               # 1500+
         | \b\d+(?:\.\d+)?\s*(?:k|m|b)\b   # 2.5K, 11M, 1.2B
         | \b\d+(?:\.\d+)?\s+(?:million|billion|thousand|trillion)\b
         """,
         re.IGNORECASE | re.VERBOSE,
     )
-    # Year- or time-shaped number followed by a word: maybe a count.
+    # A four-digit number that does not stand alone: maybe a count. Alone
+    # means at the end of the field, before closing punctuation, or a time
+    # before "hours"/"hrs".
     maybe_count_re = re.compile(
         r"""
-        \b(?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
-        \d{4}\s+(?:[^\W_]|\.\w)   # word, digit-led (3D) or .NET
+        (?<![\d.,])\d{4}(?!\d)
+        (?!\s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w))|\s+(?:hours|hrs)\b)
         """,
         re.IGNORECASE | re.VERBOSE,
     )

@@ -437,7 +437,16 @@ def test_data_attribution_field_manual(guardrail_check, outline_schema, base_dat
 
 @pytest.mark.parametrize(
     "claim",
-    ["1,500 developers", "3,000 tests", "2500", "90%", "$5M", "11M", "3 million"],
+    [
+        "1,500 developers",
+        "3,000 tests",
+        "2500",
+        "1500+ developers",
+        "90%",
+        "$5M",
+        "11M",
+        "3 million",
+    ],
 )
 def test_data_attribution_flags_quantities_in_slide_content(
     guardrail_check, outline_schema, base_data, claim
@@ -470,6 +479,8 @@ def test_data_attribution_keeps_fields_apart(
     [
         "1944",
         "REVIEW TOOLING (1944)",
+        "Since 1944, nothing changed.",
+        "Pi is 3.1415 rad",
         "ORDERS FOR MONDAY, 0900",
         "Report at 0900 hours",
     ],
@@ -499,6 +510,8 @@ def test_data_attribution_passes_years_and_times(
         "1500 .NET developers",
         "1500\u00a0developers",
         "1500\ndevelopers",
+        "1500-strong team",
+        "1944 \u2014 the year",
         "A worn 1944 field manual",
         "REVIEW TOOLING (1944 MODEL)",
         "1944 marks a turning point",

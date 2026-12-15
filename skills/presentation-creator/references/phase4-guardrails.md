@@ -479,7 +479,7 @@ GUARDRAIL CHECK — {talk title} — {date}
 [PASS/WARN/FAIL] Act 1 ratio: {%} (limit: {max}%)
 [PASS/FAIL] Branding: {status}
 [PASS/FAIL] Profanity: {register} applied, {on-slide count} on-slide
-[PASS/FAIL] Data attribution: {N} slides checked, {M} issues
+[PASS/WARN/FAIL] Data attribution: {N} slides checked, {M} issues
 [PASS/FAIL] Time-sensitive: {count} items
 [PASS/FAIL] Closing: summary={y/n} CTA={y/n} social={y/n}
 [PASS/FAIL] Cut lines: {present/missing}
