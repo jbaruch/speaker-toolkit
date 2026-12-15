@@ -1,0 +1,225 @@
+"""Illustration text review with fixed OCR responses in place of Apple Vision."""
+
+import json
+from pathlib import Path
+from subprocess import CompletedProcess
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from PIL import Image
+
+from conftest import CURRENT_OUTLINE_SCHEMA_VERSION, _import_script
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "illustrations" / "scripts"
+review = _import_script(
+    SCRIPTS / "check-illustration-text.py", "check_illustration_text"
+)
+
+
+def test_matcher_reports_both_directions_and_keeps_repeated_text_visible():
+    actual = review.diff_text(
+        ["Reset the main switch", "A#12 @ 90%", "ABCDE", "Missing item"],
+        ["Reset the", "main", "swltch", "a #12@90%", "ABCDF", "abcdf", "DRAFT"],
+    )
+    assert actual == {
+        "misses": ["Missing item"],
+        "extras": ["abcdf", "DRAFT"],
+        "licensed": [],
+    }
+
+
+def test_matcher_limits_line_windows_and_does_not_spend_licence_on_matched_lines():
+    actual = review.diff_text(
+        ["ALPHA BRAVO CHARLIE DELTA", "ONE TWO THREE FOUR FIVE"],
+        ["Alpha", "Bravo", "Charlie", "Delta", "Fictional sign", "Extra seal"],
+        licence=1,
+    )
+    assert actual == {
+        "misses": ["ONE TWO THREE FOUR FIVE"],
+        "extras": ["Extra seal"],
+        "licensed": ["Fictional sign"],
+    }
+    actual = review.diff_text(
+        ["AAAA BBBB CCCC DDDD EEEE"],
+        ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"],
+    )
+    # Four equal-length chunks already score over 0.80. A fifth cannot be consumed.
+    assert actual["extras"] == ["EEEE"]
+
+
+def _outline(tmp_path, composition, *, footer_style=False):
+    fixture = Path(__file__).parent / "fixtures" / "outline-example.yaml"
+    data = yaml.safe_load(fixture.read_text())
+    anchor = {
+        "model": "imagen-4",
+        "full": "Ink",
+        "imgtxt": "Ink",
+        "conventions": "Black ink on paper",
+        "composition": composition,
+        "embedded_footer": "Speaker @ 2026",
+    }
+    if footer_style:
+        anchor["footer_style"] = {}
+    slide = {
+        "n": 0,
+        "chapter": "main",
+        "title": "Planning title",
+        "format": "FULL",
+        "image_prompt": "A storefront.",
+        "labels": [{"object": "storefront", "text": "Corner #1"}],
+    }
+    outline = tmp_path / "outline.yaml"
+    outline.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": CURRENT_OUTLINE_SCHEMA_VERSION,
+                "talk": data["talk"],
+                "slides": [
+                    slide | {"text_overlay": "Visible Title"},
+                    slide | {"n": 1, "text_overlay": " NoNe "},
+                    slide | {"n": 2},
+                    {
+                        "n": 3,
+                        "chapter": "main",
+                        "title": "Unillustrated slide",
+                        "format": "FULL",
+                    },
+                ],
+                "style_anchor": anchor,
+            }
+        )
+    )
+    return outline
+
+
+def _mock_macos(monkeypatch):
+    monkeypatch.setattr(
+        review, "sys", SimpleNamespace(platform="darwin", stderr=review.sys.stderr)
+    )
+    monkeypatch.setattr(review.shutil, "which", lambda _: "/usr/bin/swift")
+
+
+@pytest.mark.parametrize(
+    "composition,footer_style",
+    [("poster-theatrical", True), ("poster-theatrical", False), ("standard", False)],
+)
+def test_cli_projects_declared_strings_and_scans_each_plate(
+    tmp_path, monkeypatch, capsys, composition, footer_style
+):
+    outline = _outline(tmp_path, composition, footer_style=footer_style)
+    folder = tmp_path / "illustrations"
+    folder.mkdir()
+    images = [folder / f"slide-{i:02d}.png" for i in range(3)]
+    for image in images:
+        Image.new("RGB", (800, 450), "black").save(image)
+    _mock_macos(monkeypatch)
+    before = [image.read_bytes() for image in images]
+
+    def run(argv, **kwargs):
+        assert argv[0] == "/usr/bin/swift"
+        script = Path(argv[1])
+        assert script.name == "illustration-ocr.swift"
+        assert script.read_bytes() == (SCRIPTS / script.name).read_bytes()
+        scanned = list(map(Path, argv[2:]))
+        assert len(scanned) == 3
+        if footer_style:
+            for path in scanned:
+                with Image.open(path) as image:
+                    assert image.getbbox() is not None
+        else:
+            assert scanned == images
+        return CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                [
+                    {"lines": ["Visible Title", "Corner #1", "Speaker @ 2026"]},
+                    {"lines": ["Corner #1", "Speaker @ 2026", "DRAFT"]},
+                    {"lines": ["Corner #1"]},
+                ]
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(review.subprocess, "run", run)
+    assert review.main([str(outline)]) == 1
+    result = capsys.readouterr()
+    reports = json.loads(result.out)
+    assert [row["slide"] for row in reports] == [0, 1, 2]
+    assert [row["image"] for row in reports] == list(map(str, images))
+    assert [row["misses"] for row in reports] == [
+        [],
+        [],
+        ["Planning title", "Speaker @ 2026"]
+        if composition == "poster-theatrical"
+        else [],
+    ]
+    assert [row["extras"] for row in reports] == (
+        [[], ["DRAFT"], []]
+        if composition == "poster-theatrical"
+        else [["Visible Title", "Speaker @ 2026"], ["Speaker @ 2026", "DRAFT"], []]
+    )
+    assert result.err == ""
+    assert [image.read_bytes() for image in images] == before
+
+
+@pytest.mark.parametrize(
+    "returncode,stdout,stderr,expected_exit,diagnostic",
+    [
+        (0, '[{"lines": ["Corner #1"]}]', "", 0, ""),
+        (0, '[{"error": "Unreadable image"}]', "", 2, "Unreadable image"),
+        (1, "", "Swift toolchain missing", 2, "Swift toolchain missing"),
+        (0, "[]", "", 2, "invalid OCR batch"),
+        (0, '[{"lines": [42]}]', "", 2, "invalid OCR row"),
+        (0, "invalid", "", 2, "invalid JSON"),
+    ],
+)
+def test_cli_handles_vision_results_for_a_versioned_image(
+    tmp_path, monkeypatch, capsys, returncode, stdout, stderr, expected_exit, diagnostic
+):
+    outline = _outline(tmp_path, "standard")
+    candidate = tmp_path / "slide-01-v2.png"
+    _mock_macos(monkeypatch)
+
+    def run(argv, **kwargs):
+        assert argv[2:] == [str(candidate)]
+        return CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(review.subprocess, "run", run)
+    assert review.main([str(outline), str(candidate)]) == expected_exit
+    result = capsys.readouterr()
+    if diagnostic:
+        assert diagnostic in result.err
+    if expected_exit == 0 or diagnostic == "Unreadable image":
+        assert json.loads(result.out) == [
+            {
+                "slide": 1,
+                "image": str(candidate),
+                "misses": [],
+                "extras": [],
+                "licensed": [],
+                **({"error": diagnostic} if expected_exit else {}),
+            }
+        ]
+    else:
+        assert result.out == ""
+
+
+@pytest.mark.parametrize(
+    "platform,swift,diagnostic",
+    [
+        ("linux", "/usr/bin/swift", "Run on macOS"),
+        ("darwin", None, "xcode-select --install"),
+        ("darwin", "/usr/bin/swift", "Generate the missing image"),
+    ],
+)
+def test_preflight_refusals(tmp_path, monkeypatch, capsys, platform, swift, diagnostic):
+    outline = _outline(tmp_path, "standard")
+    _mock_macos(monkeypatch)
+    monkeypatch.setattr(review.sys, "platform", platform)
+    monkeypatch.setattr(review.shutil, "which", lambda _: swift)
+    assert review.main([str(outline)]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert diagnostic in result.err

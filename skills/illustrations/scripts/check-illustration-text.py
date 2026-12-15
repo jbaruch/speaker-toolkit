@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Review base or versioned slide illustrations against outline.yaml using macOS Vision.
+
+Without image arguments, review each prompt-bearing slide's base image from
+illustrations/ alongside the outline. Explicit slide-NN[-vM] images select what
+to review. Output a JSON array with slide, image, misses, extras and licensed
+text for each image. An unreadable image gets an error field. Exit 0 for a clean
+review, 1 for text differences, or 2 when review could not complete.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from difflib import SequenceMatcher
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+
+from footer_stamp import FooterStampError, stamp_footer_file, stamp_spec
+
+_SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(
+    0,
+    str(
+        _SKILL.with_name(_SKILL.name.replace("illustrations", "presentation-creator"))
+        / "scripts"
+    ),
+)
+from outline_schema import (  # noqa: E402  (path inserted above)
+    Composition,
+    OutlineVersionError,
+    Slide,
+    StyleAnchor,
+    load_outline_partial,
+    require_current_outline,
+)
+
+# Issue #632 calibration, using the top Vision candidate for each OCR line.
+MATCH_RATIO = 0.80
+MAX_LINES = 4
+_NON_TEXT = re.compile(r"[^A-Z0-9%@#]")
+_IMAGE_NAME = re.compile(r"slide-(\d+)(?:-v\d+)?\.(?:jpe?g|png|webp|gif)")
+
+
+class ReviewError(ValueError):
+    """The requested review could not be completed."""
+
+
+def _declared_text(slide: Slide, anchor: StyleAnchor | None) -> list[str]:
+    """Collect text rendered on the plate or added by its footer stamp.
+
+    Standard titles are PowerPoint overlays. For poster plates the generator
+    uses the literal overlay, falls back to the title, and honors "none".
+    Schema 6 has no separate corner-marking field. Declare it as a label or
+    as part of the footer.
+    """
+    declared = [label.text for label in slide.labels]
+    if anchor and anchor.composition == Composition.poster_theatrical:
+        overlay = (slide.text_overlay or "").strip()
+        title = overlay or slide.title
+        if overlay.lower() != "none" and title.strip():
+            declared.insert(0, title)
+        if anchor.embedded_footer and anchor.embedded_footer.strip():
+            declared.append(anchor.embedded_footer)
+    return declared
+
+
+def diff_text(
+    declared: list[str], ocr_lines: list[str], licence: int = 0
+) -> dict[str, list[str]]:
+    """Match each declaration to one disjoint adjacent OCR window.
+
+    Prefer higher scores and then shorter windows, so an exact line does not
+    absorb nearby extras and a repeated OCR occurrence remains reviewable.
+    Treat unmatched OCR lines as individual elements for the licence allowance.
+    """
+    expected = [_NON_TEXT.sub("", value.upper()) for value in declared]
+    lines = [_NON_TEXT.sub("", line.upper()) for line in ocr_lines]
+    candidates: list[tuple[float, int, int, int]] = []
+    for start, line in enumerate(lines):
+        if not line:
+            continue
+        for stop in range(start + 1, min(len(lines), start + MAX_LINES) + 1):
+            if not lines[stop - 1]:
+                break
+            text = "".join(lines[start:stop])
+            for i, value in enumerate(expected):
+                score = SequenceMatcher(None, value, text, autojunk=False).ratio()
+                if score >= MATCH_RATIO:
+                    candidates.append((-score, stop - start, start, i))
+
+    found: set[int] = set()
+    covered: set[int] = set()
+    for _, length, start, i in sorted(candidates):
+        window = range(start, start + length)
+        if i not in found and covered.isdisjoint(window):
+            found.add(i)
+            covered.update(window)
+    unmatched = [
+        line for i, line in enumerate(ocr_lines) if lines[i] and i not in covered
+    ]
+    return {
+        "misses": [value for i, value in enumerate(declared) if i not in found],
+        "extras": unmatched[licence:],
+        "licensed": unmatched[:licence],
+    }
+
+
+def _select_images(
+    slides: dict[int, Slide], folder: Path, images: list[Path]
+) -> list[tuple[int, Path]]:
+    if images:
+        selected = []
+        for image in images:
+            match = _IMAGE_NAME.fullmatch(image.name)
+            if not match or int(match[1]) not in slides:
+                raise ReviewError(
+                    f"{image} does not name a slide illustration declared in the outline. "
+                    "Pass a slide-NN or slide-NN-vM image for an illustrated slide."
+                )
+            selected.append((int(match[1]), image))
+        return selected
+
+    if not slides:
+        raise ReviewError("The outline has no illustrated slides to review.")
+    selected = []
+    for n in slides:
+        stem = f"slide-{n:02d}"
+        matches = sorted(
+            p
+            for p in folder.glob(f"{stem}.*")
+            if _IMAGE_NAME.fullmatch(p.name) and p.is_file()
+        )
+        if len(matches) != 1:
+            raise ReviewError(
+                f"Expected one base image for slide {n} in {folder}, found {len(matches)}. "
+                "Generate the missing image or pass the image paths to review explicitly."
+            )
+        selected.append((n, matches[0]))
+    return selected
+
+
+def _scan(swift: str, script: Path, images: list[Path]) -> list[list[str] | str]:
+    result = subprocess.run(
+        [swift, str(script), *map(str, images)], capture_output=True, text=True
+    )
+    if result.returncode:
+        raise ReviewError(
+            f"Apple Vision OCR exited {result.returncode}. "
+            f"Check the Swift toolchain and retry. {result.stderr.strip()}"
+        )
+    if result.stderr:
+        print(result.stderr.rstrip(), file=sys.stderr)
+    rows = json.loads(result.stdout)
+    if not isinstance(rows, list) or len(rows) != len(images):
+        raise ReviewError(
+            "Apple Vision returned an invalid OCR batch. Retry the review."
+        )
+    detections: list[list[str] | str] = []
+    for row in rows:
+        if isinstance(row, dict):
+            error = row.get("error")
+            if isinstance(error, str):
+                detections.append(error)
+                continue
+            lines = row.get("lines")
+            if isinstance(lines, list) and all(isinstance(line, str) for line in lines):
+                detections.append(lines)
+                continue
+        raise ReviewError("Apple Vision returned an invalid OCR row. Retry the review.")
+    return detections
+
+
+def _review(outline_path: Path, images: list[Path], swift: str) -> int:
+    require_current_outline(outline_path)
+    outline = load_outline_partial(outline_path)
+    slides = {slide.n: slide for slide in outline.slides if slide.image_prompt}
+    selected = _select_images(slides, outline_path.parent / "illustrations", images)
+    stamp = stamp_spec(outline.style_anchor)
+    reports = []
+    with TemporaryDirectory(prefix="illustration-ocr-") as work_dir:
+        work = Path(work_dir)
+        # Like shorts_plan.vision_script, copy to a runnable .swift filename
+        # in the work folder. The package stays read-only.
+        script = work / "illustration-ocr.swift"
+        shutil.copyfile(Path(__file__).with_name(script.name), script)
+        inputs: list[Path] = []
+        pending = []
+        for n, image in selected:
+            report: dict[str, Any] = {
+                "slide": n,
+                "image": str(image),
+                "misses": [],
+                "extras": [],
+                "licensed": [],
+            }
+            reports.append(report)
+            try:
+                source = (
+                    stamp_footer_file(image, work / str(len(reports)), *stamp)
+                    if stamp
+                    else image
+                )
+            except (FooterStampError, OSError) as exc:
+                report["error"] = f"Cannot stamp the review image: {exc}"
+                continue
+            pending.append(report)
+            inputs.append(source)
+
+        for report, detection in zip(
+            pending, _scan(swift, script, inputs) if inputs else []
+        ):
+            if isinstance(detection, str):
+                report["error"] = detection
+                continue
+            slide = slides[report["slide"]]
+            report.update(
+                diff_text(
+                    _declared_text(slide, outline.style_anchor),
+                    detection,
+                    slide.label_licence or 0,
+                )
+            )
+
+    print(json.dumps(reports, ensure_ascii=False))
+    if any("error" in report for report in reports):
+        for report in reports:
+            if "error" in report:
+                print(
+                    f"ERROR: {report['image']}: {report['error']}. "
+                    "Check the image and regenerate it if needed.",
+                    file=sys.stderr,
+                )
+        return 2
+    return int(any(report["misses"] or report["extras"] for report in reports))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("outline", type=Path, help="Path to outline.yaml")
+    parser.add_argument("images", type=Path, nargs="*")
+    args = parser.parse_args(argv)
+    if sys.platform != "darwin":
+        print(
+            "ERROR: Illustration OCR needs Apple Vision. Run on macOS.", file=sys.stderr
+        )
+        return 2
+    swift = shutil.which("swift")
+    if not swift:
+        print(
+            "ERROR: Swift is unavailable. Install the macOS command line tools with xcode-select --install.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        return _review(args.outline, args.images, swift)
+    except OutlineVersionError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+    except (ValidationError, yaml.YAMLError) as exc:
+        print(f"ERROR: Fix the outline at {args.outline}: {exc}", file=sys.stderr)
+    except json.JSONDecodeError as exc:
+        print(
+            f"ERROR: Apple Vision returned invalid JSON. Retry the review: {exc}",
+            file=sys.stderr,
+        )
+    except (OSError, ReviewError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

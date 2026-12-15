@@ -233,9 +233,15 @@ POSTER_FOOTER_STRIP_TEMPLATE = (
     "continue the scene's ground there quietly in an even tone. A footer is "
     "added to that strip afterwards."
 )
+SCENE_TEXT_LIMIT = (
+    " Stamps, seals, signage, and form fields are text, including when they "
+    "appear on props or in the background. The only legible text allowed is "
+    "the declared title, declared labels, footer, and corner marking that this "
+    "slide explicitly asks you to draw."
+)
 POSTER_NO_INVENTED_TEXT = (
-    " Render no other legible words anywhere in the scene except text explicitly "
-    "requested by the slide; leave incidental signs blank."
+    SCENE_TEXT_LIMIT
+    + " Leave writing surfaces blank or use only these declared strings."
 )
 
 # Canonical MIME <-> extension mapping
@@ -513,8 +519,9 @@ def apply_poster_embed_directive(
     """
     # The footer is directed whether or not the slide has a title to embed:
     # a stamped footer's quiet strip, or the canonical model-rendered block.
+    text_rule = scene_text_rule or POSTER_NO_INVENTED_TEXT
     if not title_text and not footer_text:
-        return prompt + scene_text_rule
+        return prompt if prompt.endswith(text_rule) else prompt + text_rule
     # Each directive block this function appends, so a rerun replaces them all.
     for marker in ("EMBEDDED TEXT", "FOOTER STRIP", "FOOTER -- EXACT"):
         if marker in prompt:
@@ -559,7 +566,7 @@ def apply_poster_embed_directive(
                 f" Give the footer a cap height of about {footer_cap_height_pct:g}% "
                 "of the frame height."
             )
-    return prompt + directive + (scene_text_rule or POSTER_NO_INVENTED_TEXT)
+    return prompt + directive + text_rule
 
 
 # Style anchors are injected into EVERY slide's prompt, so anything in them
@@ -580,9 +587,9 @@ COMPOSE_ONLY_DIRECTIVE = (
 )
 COMPOSE_ONLY_WITH_SCENE_TEXT = (
     " COMPOSE ONLY THE SCENE -- CRITICAL COMPOSITION RULE: Render only the "
-    "subjects and objects this slide's scene names. Treat explicitly requested "
-    "labels and any text allowed by this slide's licence as part of the scene. "
-    "Keep them associated with things already in the scene. Do not add objects, "
+    "subjects and objects this slide's scene names. Treat declared labels and "
+    "any licensed text elements as part of the scene. Keep them associated "
+    "with things already in the scene. Do not add objects, "
     "deck-wide decorative elements, or elements from other slides."
 )
 
@@ -609,15 +616,14 @@ def apply_compose_only_directive(prompt, *, scene_text=False):
 
 def _scene_text_rule(slide):
     licence = slide.get("label_licence")
-    if not (slide.get("labels") or licence):
-        return ""
     if licence:
         elements, pronoun = ("element", "it") if licence == 1 else ("elements", "them")
         return (
-            f" In addition to explicitly requested text, you may add up to "
+            SCENE_TEXT_LIMIT + f" The slide's licence also permits up to "
             f"{licence} small style-native text {elements} on things already in "
             f"this scene. Keep {pronoun} outside the title. Add no new objects. "
-            "Render no other legible words."
+            "Leave writing surfaces blank or use only declared strings and these "
+            "licensed text elements."
         )
     return POSTER_NO_INVENTED_TEXT
 
@@ -726,7 +732,9 @@ def _slide_prompt_and_references(outline, slide):
                 prompt += (
                     " Keep the reserved footer strip clear for the stamped footer."
                 )
-    prompt = apply_compose_only_directive(prompt, scene_text=bool(scene_text_rule))
+    prompt = apply_compose_only_directive(
+        prompt, scene_text=bool(slide.get("labels") or slide.get("label_licence"))
+    )
     return prompt, fmt, [*likeness, *style]
 
 
@@ -2407,7 +2415,8 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 prompt += scene_text_rule
             prompt = apply_safe_zone_directive(prompt, safe_zone)
             prompt = apply_compose_only_directive(
-                _append_declared_labels(prompt, slide), scene_text=bool(scene_text_rule)
+                _append_declared_labels(prompt, slide),
+                scene_text=bool(slide.get("labels") or slide.get("label_licence")),
             )
             for model in candidates["models"]:
                 plan.append((style["name"], fmt, model, prompt, eff_format))
