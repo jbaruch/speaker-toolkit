@@ -675,6 +675,22 @@ def test_visual_colour_is_not_a_footer_hashtag(
     assert message.endswith("['#topic']")
 
 
+def test_overlay_hex_colour_is_not_a_hashtag(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Ink #1a2b3c on paper", visual="A brass compass")
+    data["slides"][0]["text_overlay"] = "#AIAgentsSeattle"
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith("['#topic']")
+
+
 def test_standard_deck_branding_ignores_embedded_footer(
     guardrail_check, outline_schema, base_data
 ):
