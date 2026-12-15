@@ -323,14 +323,17 @@ def _cites_marker(text: str) -> bool:
 
 
 def _strip_leading_marks(text: str) -> str:
-    """Drop leading punctuation and symbols, keeping currency signs.
+    """Drop leading punctuation and symbols, keeping currency and percent signs.
 
     "(Gartner", "@pewresearch", "*Pew*", ".NET" and "— Pew" keep their
-    names; "$84M" keeps its "$" so the amount is never read as a name.
+    names; "$84M" and "84 % YoY" keep their signs so an amount is never read
+    as a name.
     """
     index = 0
     while index < len(text) and not (
-        text[index].isalnum() or unicodedata.category(text[index]) == "Sc"
+        text[index].isalnum()
+        or text[index] in "%‰"
+        or unicodedata.category(text[index]) == "Sc"
     ):
         index += 1
     return text[index:]
