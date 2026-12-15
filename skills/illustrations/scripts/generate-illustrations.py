@@ -255,7 +255,7 @@ _MIME_EXT_MAP = {
 _EXT_MIME_MAP = {v: k for k, v in _MIME_EXT_MAP.items()}
 _EXT_MIME_MAP[".jpeg"] = "image/jpeg"  # common alias
 
-_VERSION_RE = re.compile(r"-v(\d+)")
+_VERSION_RE = re.compile(r"-v(\d+)\.\w+$")  # match file basenames only
 
 _cli_vault_path = None  # set by main() from --vault arg
 
@@ -892,7 +892,7 @@ def select_edit_input(output_dir, slide_num, source=None):
     newer = sorted(
         os.path.basename(f)
         for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
-        if _VERSION_RE.search(f)
+        if _VERSION_RE.search(os.path.basename(f))
         and os.path.splitext(f)[1].lower() in IMAGE_EXTENSIONS
         and os.path.isfile(f)
         and os.path.getmtime(f) > base_mtime
@@ -949,7 +949,11 @@ def next_version(output_dir, slide_num):
     existing = glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
     if not existing:
         return 2
-    versions = [int(m.group(1)) for f in existing if (m := _VERSION_RE.search(f))]
+    versions = [
+        int(m.group(1))
+        for f in existing
+        if (m := _VERSION_RE.search(os.path.basename(f)))
+    ]
     return max(versions, default=1) + 1
 
 
@@ -2887,8 +2891,15 @@ def main():
     add_image_lane_arguments(parser)
     add_gemini_image_size_argument(parser)
     args = parser.parse_args()
-    if args.source is not None and not (args.edit or args.fix):
-        parser.error("--from applies only to --edit and --fix")
+    actions = [
+        flag
+        for flag in ("edit", "build", "fix", "compare", "style_explore")
+        if getattr(args, flag)
+    ]
+    if args.check_style_explore:
+        actions.append("check_style_explore")
+    if args.source is not None and actions not in (["edit"], ["fix"]):
+        parser.error("--from needs exactly one of --edit or --fix")
     lane_options = ImageProviderOptions(
         args.image_lane, args.allow_cli_native, gemini_image_size=args.image_size
     )

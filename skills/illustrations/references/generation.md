@@ -205,8 +205,8 @@ for the macOS validation procedure.
 | `-v 2 5 9` | Generate without overwriting the base image | `slide-NN-vM.ext` |
 
 `--edit` and `--fix` start from the promoted base image `slide-NN.ext`, the
-one the deck and `--build` use, even when newer `-vM` experiments exist; the
-script names those on stderr. To work on an experiment instead, pass
+same one `--build` uses, even when newer `-vM` experiments exist; the script
+names those on stderr. To work on an experiment instead, pass
 `--from PATH` (for example `--from illustrations/slide-05-v2.jpg`).
 
 `--edit` and `--fix` auto-append the safety suffixes (`DO NOT add any new

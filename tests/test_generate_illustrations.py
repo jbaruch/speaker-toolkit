@@ -3154,3 +3154,62 @@ def test_main_rejects_empty_from_without_edit_or_fix(
         gi.main()
 
     assert exc.value.code == 2
+
+
+def test_from_experiment_in_versioned_parent_dir_is_never_overwritten(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    # A "-v1" parent directory and a "-vintage" file are not slide versions.
+    gi = generate_illustrations
+    output_dir = tmp_path / "talk-v1" / "illustrations"
+    output_dir.mkdir(parents=True)
+    base = output_dir / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    os.utime(base, (1_000, 1_000))
+    experiment = output_dir / "slide-05-v2.png"
+    experiment.write_bytes(b"experiment")
+    os.utime(experiment, (500, 500))
+    vintage = output_dir / "slide-05-vintage.jpg"
+    vintage.write_bytes(b"not a version")
+    os.utime(vintage, (2_000, 2_000))
+    inputs = []
+    _stub_edit(gi, monkeypatch, output_dir, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat", source=str(experiment))
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(experiment), str(base)]
+    assert experiment.read_bytes() == b"experiment"
+    assert (output_dir / "slide-05-v3.png").read_bytes() == b"edited"
+    assert (output_dir / "slide-05-v4.png").read_bytes() == b"edited"
+    warning = capsys.readouterr().err
+    assert "slide-05-v3.png newer" in warning
+    assert "vintage" not in warning
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--fix", "5", "hat", "--build", "5"],
+        ["--edit", "5", "hat", "--fix", "5", "hat"],
+        ["--fix", "5", "hat", "--compare", "5"],
+        ["--edit", "5", "hat", "--check-style-explore"],
+    ],
+)
+def test_main_rejects_from_with_conflicting_actions(
+    generate_illustrations, monkeypatch, tmp_path, arguments
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    called = []
+    for mode in ("run_fix", "run_edit", "run_build", "run_compare"):
+        monkeypatch.setattr(gi, mode, lambda *a, **kw: called.append(a))
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), *arguments, "--from", "x.jpg"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+    assert called == []
