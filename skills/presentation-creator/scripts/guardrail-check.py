@@ -287,8 +287,9 @@ _MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNO
 # A URL scheme, even a garbled one ("https//x", "https ://x", "https //x");
 # a bare word such as "HTTP Archive" is a name.
 _SCHEME_RE = re.compile(r"https?\s*(?::|//)", re.IGNORECASE)
-# A spelled-out magnitude after a number ("84 million") is never a name, but
-# "Million Insights" is. "84M" stays ambiguous with "3M".
+# A spelled-out magnitude is an amount ("84 million", "million users") unless
+# it opens a capitalized name ("Million Insights"). "84M" stays ambiguous
+# with "3M".
 _MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
 
 
@@ -303,7 +304,8 @@ def _cites_marker(text: str) -> bool:
     for match in _MARKER_RE.finditer(text):
         tail = text[match.end() :]
         checked = 0
-        for found in re.finditer(r"\S+", tail):
+        found_words = list(re.finditer(r"\S+", tail))
+        for position, found in enumerate(found_words):
             word = _strip_leading_marks(found.group())
             if checked and word != found.group():
                 break  # after a number, "/ month" or "(YoY)" annotates it
@@ -312,11 +314,20 @@ def _cites_marker(text: str) -> bool:
             rest = _strip_leading_marks(tail[found.start() :])
             if _SCHEME_RE.match(_strip_digits(rest)):
                 break
-            after_number = checked == 1 or word[:1].isdigit()
-            if _starts_with_name(word) and not (
-                after_number and _MAGNITUDE_RE.match(word)
-            ):
-                return True
+            if _starts_with_name(word):
+                if not _MAGNITUDE_RE.match(word):
+                    return True
+                # "Million Insights" names a source; "84 million" and
+                # "million users" are amounts.
+                after_number = checked == 1 or word[:1].isdigit()
+                following = found_words[position + 1 : position + 2]
+                if (
+                    not after_number
+                    and word[:1].isupper()
+                    and following
+                    and following[0].group()[:1].isupper()
+                ):
+                    return True
             checked += 1
             if not word.isdigit() or checked == 2:
                 break
