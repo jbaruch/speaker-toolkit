@@ -75,7 +75,8 @@ order:
 
 1. **Expand builds** — if any slide has progressive-reveal builds, expand them
    FIRST. Emit the manifest and the expanded notes map in one call, passing the
-   pre-expansion notes JSON (see Inject Speaker Notes below for its format):
+   pre-expansion `notes.json` that `notes-map.py` renders (see Inject Speaker
+   Notes below):
 
    ```bash
    "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/build-expansion-manifest.py" \
@@ -212,11 +213,19 @@ Template placeholders have fixed sizes. To avoid overflow:
 **IMPORTANT:** Speaker notes MUST be injected as a separate batch pass AFTER all
 slides exist — never inline during slide creation.
 
-Save the notes map as JSON (`{"0": "", "1": "Brief intro.", ...}`, 0-based slide
-indices on the deck as built from the outline), one line per `script` item. A
-`cue: "BUILD NN"` item becomes its own line `[BUILD NN]`, exactly: the build
-expansion splits a build slide's note at those lines. Then inject via the real
-PowerPoint app — it writes valid notes OOXML,
+Render the notes map from the outline; never hand-write it:
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/notes-map.py" \
+    outline.yaml > notes.json
+```
+
+It prints `{"0": "...", "1": "...", ...}`, keyed by 0-based slide position on
+the deck as built from the outline. Each note holds the lines and delivery
+directions the presenter uses, with `[BUILD NN]` markers where the build
+expansion splits a build slide's note. Slide-change and production-only cues
+are left out. It exits nonzero and names the problem when the outline cannot be
+read or is not the current schema. Then inject via the real PowerPoint app — it writes valid notes OOXML,
 so the `<p:notesMasterIdLst>` Keynote patch the old python-pptx pass needed is no
 longer required (see [deck-editing-rules](deck-editing-rules.md)):
 
