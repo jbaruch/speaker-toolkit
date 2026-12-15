@@ -144,7 +144,9 @@ Survey data without visible source attribution creates credibility risk.
 
 Check the title, text overlay, and declared labels for quantities such as
 percentages, currency, large counts, and explicit magnitudes. Treat standalone
-years and 24-hour times as context. A number such as “2024 users” asserts a count.
+years and 24-hour times as context, including times like “0900 hours”. Counts
+such as “2024 users” and measurements such as “1944 kg” need attribution. See
+`skills/presentation-creator/scripts/guardrail-check.py` (`check_data_attribution`).
 Use `visual` for art direction and name sources in `visual` or `text_overlay`.
 Keep attribution outside declared labels.
 

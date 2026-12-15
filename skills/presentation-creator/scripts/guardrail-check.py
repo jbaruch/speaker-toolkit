@@ -285,8 +285,9 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     """Require a source for numeric claims in titles, overlays, or declared labels.
 
     Claims include percentages, currency, large integers, and explicit
-    magnitudes. A bare plausible year or compact 24-hour time needs a
-    recognized count noun or unit to qualify. The visual is art direction
+    magnitudes. A year- or time-shaped number qualifies before a word ending
+    in s (case-insensitive) or an explicit unit. A valid compact 24-hour time
+    followed by hours or hrs stays time context. The visual is art direction
     and can name a source alongside the text overlay. Labels only make claims.
     A report needs an attribution cue such as `source`, `via`, or `(2024)`.
     """
@@ -298,8 +299,9 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         | \b
           (?!(?:(?:[01]\d|2[0-3])[0-5]\d|1\d{3}|20\d{2})\b)
           \d{4,}\b                # large integer outside HHMM and year ranges
-        | \b\d{4,}\s+(?:users?|tests?|requests?|customers?|people|items?|
-                        bytes?|[kmg]b|ms|seconds?|minutes?|days?|kg|km)\b
+        | \b
+          (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
+          \d{4}\s+(?:[^\W\d_]+s|[kmg]b|ms|kg|km|byte|second|minute|day)\b
         | \b\d+(?:\.\d+)?\s*(?:k|m|b)\b   # 2.5K, 11M, 1.2B
         | \b\d+(?:\.\d+)?\s+(?:million|billion|thousand|trillion)\b
         """,
