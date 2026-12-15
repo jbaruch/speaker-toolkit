@@ -315,8 +315,10 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     # before "hours"/"hrs".
     maybe_count_re = re.compile(
         r"""
-        (?<![\d.,])\d{4}(?!\d)
-        (?!\s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w))|\s+(?:hours|hrs)\b)
+        (?<!\d)(?<!\d[.,])             # not inside 3.1415 or 12,3456
+        (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)   # 0900 hours
+        \d{4}(?!\d)
+        (?!\s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w)))
         """,
         re.IGNORECASE | re.VERBOSE,
     )
