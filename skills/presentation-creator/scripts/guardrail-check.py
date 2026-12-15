@@ -283,7 +283,7 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 
 _MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNORECASE)
-_LETTER_RE = re.compile(r"[^\W\d_]")
+_NAME_START_RE = re.compile(r"\d*[^\W\d_]")
 _SCHEME_RE = re.compile(r"https?:", re.IGNORECASE)
 
 
@@ -292,14 +292,15 @@ def _cites_marker(text: str) -> bool:
 
     The name is the first word, or the second when the first is a plain
     number ("451 Research"), ignoring any opening quote or bracket. It must
-    contain a letter and must not be a URL, which _cites_url judges.
+    start with a letter (digits may lead, as in 3M) and must not be a URL,
+    which _cites_url judges.
     """
     for match in _MARKER_RE.finditer(text):
         for word in text[match.end() :].split()[:2]:
-            word = word.lstrip("\"'“‘([")
+            word = word.lstrip("\"'“‘([<")
             if _SCHEME_RE.match(word):
                 break
-            if _LETTER_RE.search(word):
+            if _NAME_START_RE.match(word):
                 return True
             if not word.isdigit():
                 break
