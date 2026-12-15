@@ -675,12 +675,13 @@ def test_visual_colour_is_not_a_footer_hashtag(
     assert message.endswith("['#topic']")
 
 
+@pytest.mark.parametrize("colour", ["#0f0", "#1a2b", "#1a2b3c", "#1a2b3c4d"])
 def test_overlay_hex_colour_is_not_a_hashtag(
-    guardrail_check, outline_schema, base_data
+    guardrail_check, outline_schema, base_data, colour
 ):
     data = copy.deepcopy(base_data)
     for slide in data["slides"]:
-        slide.update(text_overlay="Ink #1a2b3c on paper", visual="A brass compass")
+        slide.update(text_overlay=f"Ink {colour} on paper", visual="A brass compass")
     data["slides"][0]["text_overlay"] = "#AIAgentsSeattle"
     outline = outline_schema.Outline.model_validate(data)
     profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
