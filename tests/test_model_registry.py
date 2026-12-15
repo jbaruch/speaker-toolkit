@@ -11,6 +11,7 @@ import pytest
         ("GPT-IMAGE-2.5-FLARE", "gpt-image-2.5-flare-2026-09-08", "openai"),
         ("Nano-Banana-Pro", "gemini-3-pro-image", "gemini"),
         ("nano-banana-2.1", "gemini-nano-banana-2.1", "gemini"),
+        ("nano-banana-3", "gemini-nano-banana-3", "gemini"),
         ("gpt-image-2.6-flare", "gpt-image-2.6-flare", "openai"),
         # The roster carries no Imagen model, but the family still dispatches.
         ("imagen-9.9-future", "imagen-9.9-future", "imagen"),
@@ -213,6 +214,14 @@ def test_model_attributes_via_alias(model_registry):
     assert model_registry.model_attributes("totally-unknown") is None
 
 
+def test_nano_banana_3_enters_at_strong(model_registry):
+    attrs = model_registry.model_attributes("nano-banana-3")
+    assert attrs is not None
+    assert attrs["display"] == "Gemini Nano Banana 3"
+    assert attrs["quality"] == "high"
+    assert attrs["edit"] == "strong"
+
+
 # --- Shortlist ranking ---
 
 
@@ -400,11 +409,10 @@ def test_shortlist_deduplicates_priorities(model_registry):
 
 
 def test_freshness_fresh_when_recent(model_registry):
-    reviewed = date.fromisoformat(model_registry.REGISTRY_LAST_REVIEWED)
-    result = model_registry.check_freshness(today=reviewed)
+    result = model_registry.check_freshness(today=date(2026, 12, 14))
     assert result["age_days"] == 0
     assert result["stale"] is False
-    assert result["last_reviewed"] == model_registry.REGISTRY_LAST_REVIEWED
+    assert result["last_reviewed"] == "2026-12-14"
 
 
 def test_freshness_stale_after_thirty_days(model_registry, monkeypatch):
@@ -423,5 +431,5 @@ def test_freshness_boundary_not_stale_at_thirty_days(model_registry, monkeypatch
 
 
 def test_freshness_includes_full_roster(model_registry):
-    result = model_registry.check_freshness()
+    result = model_registry.check_freshness(today=date(2026, 12, 14))
     assert [m["id"] for m in result["models"]] == model_registry.COMPARE_MODELS

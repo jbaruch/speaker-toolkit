@@ -88,25 +88,28 @@ chained invocation.
 
 ## Step 2 — Check Image-Model Freshness
 
-Run the deterministic precheck first, then report its verdict in one line —
-never skip this step silently:
+Run the freshness precheck.
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/model_registry.py" --check-freshness
 ```
 
-The script emits JSON: `last_reviewed`, `age_days`, `stale`, and the full
-`models` roster (ids, aliases, attributes). State the verdict before
-proceeding (e.g. "Registry reviewed 2026-06-02, 0 days old — fresh").
+Report `last_reviewed`, `age_days`, and the `stale` verdict from the JSON in
+one line before proceeding.
 
-- **`stale: true`** — use `WebSearch` to identify the current flagship image
-  models from Google (Gemini image) and OpenAI (`gpt-image-*`), plus
-  any other vendor with a public image API. Reconcile the registry in
-  `{speaker_toolkit_root}/skills/illustrations/scripts/model_registry.py`: add new flagships, drop
-  discontinued ones, refresh the attribute tiers, bump `REGISTRY_LAST_REVIEWED`.
-  "Nano Banana" is Google's codename for the Gemini image line (Nano Banana
-  Pro = Gemini 3 Pro Image) — fold a codename into the matching entry's
-  `aliases`, never add it as a separate model. The speaker approves the edits.
+- **`stale: true`**
+  - Use `WebSearch` across all vendors for image models released after `last_reviewed`.
+  - For each, research repeatable small text (e.g., identical slide footers
+    without `footer_style` stamping), style and layout across separate
+    generations, reference-image limits, masked or object-level edit stability,
+    and native sizes and aspect ratios (16:9).
+  - Report vendor claims as unverified pending a real render. Promote edit
+    tiers only after a successful chained build.
+  - List models without an API or a family adapter in the report only.
+  - Propose registry edits. Add supported flagships, drop discontinued models,
+    refresh tiers, and bump `REGISTRY_LAST_REVIEWED`. Fold codenames into the
+    matching entry's `aliases` (Nano Banana Pro = Gemini 3 Pro Image). The
+    speaker approves the edits.
 - **`stale: false`** — the roster is current; do not web-search.
 
 For Generation mode entering an existing outline, also confirm the outline's
