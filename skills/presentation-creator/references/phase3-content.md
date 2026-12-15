@@ -205,7 +205,9 @@ keep `text_overlay: "none"`. Put visible copy in the fields the layout renders.
   without text carriers, use humour visually or not at all.
 - Write requested on-image text verbatim. Put the title in `text_overlay` and
   record each in-scene label with its named object in `labels`. Keep these
-  requests local to the slide. End `image_prompt` with a tone cue in the
+  requests local to the slide. A label with a number needs its source named in
+  `visual` or `text_overlay`; a label never counts as the source. End
+  `image_prompt` with a tone cue in the
   deck's register, such as “Dry, understated.” Never explain a joke, label it
   as a joke, or cap the humour with instructions like “no other jokes.”
 - Welcome incidental detail in the style's idiom. Flag it only if it competes

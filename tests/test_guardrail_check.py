@@ -450,154 +450,33 @@ def test_unsourced_claim_in_label_fails_attribution(
     assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
 
 
-def test_sourced_claim_in_label_passes_attribution(
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Source: JetBrains Developer Ecosystem Survey (2024) — 84%",
+        "Source: Gartner",
+        "https://www.jetbrains.com/lp/devecosystem-2024/",
+        "Source code",
+    ],
+)
+def test_labels_never_supply_attribution(
+    guardrail_check, outline_schema, base_data, label
+):
+    """Deadpan labels imitate citations, so only slide text can cite."""
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "Adoption: 84%"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": label}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
+
+
+def test_label_claim_sourced_in_slide_text_passes(
     guardrail_check, outline_schema, base_data
 ):
     data = copy.deepcopy(base_data)
-    data["slides"][0]["labels"] = [
-        {
-            "object": "chart",
-            "text": "Source: JetBrains Developer Ecosystem Survey (2024) — 84%",
-        }
-    ]
+    data["slides"][0]["text_overlay"] = "Source: JetBrains Developer Ecosystem Survey"
+    data["slides"][0]["labels"] = [{"object": "chart", "text": "ADOPTION (84%)"}]
     outline = outline_schema.Outline.model_validate(data)
 
     assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
-
-
-@pytest.mark.parametrize(
-    "label",
-    [
-        "Source:",
-        "Citation: ",
-        "According to",
-        "https://",
-        "https://x..",
-        "Source: — 84%",
-        "Citation: ...",
-        "Source: 2024",
-        "Source: (2024)",
-        "According to 2024",
-        "Source: https://",
-        "Source: 2024 https://",
-        "Source: 2024 https://x..",
-        "Source: (2024) https://",
-        "Source: <https://>",
-        "Source: 2024 <https://bad_host.com>",
-        "Source: $84M",
-        "Source: 84%YoY",
-        "Citation: 84 million",
-        "Source: https//example.org",
-        "Source: 2024https://",
-        "Source: 3https://x",
-        "Source: [ 2024https:// ]",
-        "Source: [ 84 million/year ]",
-        "Source: 84 million+",
-        "Source: 84million",
-        "Source: 84 % YoY",
-        "Source: 84 %YoY",
-        "Source: 84 % of developers",
-        "Source: <https //example.org>",
-        "Source: — https //",
-        "Source: https //example.org",
-        "Source: 84 / month",
-        "Source: 2024 (YoY)",
-        "Source: 84 ％ growth",
-        "Source: — ½",
-        "Source: million users",
-        "Source: Million users",
-        "Source: million",
-        "Source: １２https://",
-        "Source: https ://example.org",
-        'Source: 2024 "https://',
-        "Source: 2024 (https://x..",
-        "https://-.com",
-        "https://bad_host.com",
-        "https://example.com..invalid",
-        "https://example.com:abc",
-        "https://example.com:99999/report",
-        "https://[example.com]/",
-        "https://[2001:db8::1]",
-        "https://example.com[bad]/report",
-        "xhttps://example.com/report",
-        "LAUNCH (2024)",
-    ],
-)
-def test_label_marker_without_a_source_name_does_not_cite(
-    guardrail_check, outline_schema, base_data, label
-):
-    data = copy.deepcopy(base_data)
-    data["slides"][0]["text_overlay"] = "Adoption: 84%"
-    data["slides"][0]["labels"] = [{"object": "sign", "text": label}]
-    outline = outline_schema.Outline.model_validate(data)
-
-    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
-
-
-@pytest.mark.parametrize(
-    "label",
-    [
-        "Source: Gartner",
-        "According to JetBrains",
-        "https://www.jetbrains.com/lp/devecosystem-2024/",
-        "source: 451 Research",
-        "Source: 3M",
-        'Source: "Gartner"',
-        "Sources: Gartner",
-        "Source: “Gartner”",
-        "Source: (IDC)",
-        "Source: 2024 https://www.jetbrains.com/lp/devecosystem-2024/",
-        "Source:Gartner",
-        "Source: [ Gartner ]",
-        "Source: HTTP Archive",
-        "Source: HTTP Archive Web Almanac",
-        "Source: .NET Foundation",
-        "Source: @pewresearch",
-        "Source: — Pew Research",
-        "Source: *Pew*",
-        "Source: _Gartner_",
-        "Source: #1 Research",
-        "Source: ¿Quién?",
-        "Source: Pew 2024",
-        "Source: Million Insights",
-        "Source: Thousand Eyes",
-        "Source: <https://www.jetbrains.com/lp/devecosystem-2024/>",
-        "According to “The State of Developer Ecosystem”",
-        "Source: https://www.jetbrains.com/lp/devecosystem-2024/",
-        "https://example.com.",
-        "(https://example.com.)",
-        "https://example.com, 2025",
-        "(https://www.pewresearch.org),see results",
-        "See <https://www.pewresearch.org> for details.",
-        "(https://www.example.com…)",
-        "[https://example.com/report]",
-        "詳見https://example.com/report",
-        "https://example.com/report?category[]=survey",
-        "https://bücher.de",
-        "https://example.xn--p1ai",
-        "https://Data.Example.com:8443/report?x=1#y",
-    ],
-)
-def test_label_with_a_named_source_cites(
-    guardrail_check, outline_schema, base_data, label
-):
-    data = copy.deepcopy(base_data)
-    data["slides"][0]["text_overlay"] = "Adoption: 84%"
-    data["slides"][0]["labels"] = [{"object": "sign", "text": label}]
-    outline = outline_schema.Outline.model_validate(data)
-
-    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
-
-
-@pytest.mark.parametrize(
-    "labels", [["Source:", "Source code"], ["Source code", "Source:"]]
-)
-def test_label_markers_do_not_borrow_text_from_other_labels(
-    guardrail_check, outline_schema, base_data, labels
-):
-    data = copy.deepcopy(base_data)
-    data["slides"][0]["text_overlay"] = "Adoption: 84%"
-    data["slides"][0]["labels"] = [{"object": "sign", "text": t} for t in labels]
-    outline = outline_schema.Outline.model_validate(data)
-
-    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"

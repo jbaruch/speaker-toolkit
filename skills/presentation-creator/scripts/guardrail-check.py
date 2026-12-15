@@ -24,10 +24,8 @@ from __future__ import annotations
 import json
 import re
 import sys
-import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import urlsplit
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -283,110 +281,6 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
-_MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNORECASE)
-# A URL scheme, even a garbled one ("https//x", "https ://x", "https //x");
-# a bare word such as "HTTP Archive" is a name.
-_SCHEME_RE = re.compile(r"https?\s*(?::|//)", re.IGNORECASE)
-# A spelled-out magnitude is an amount ("84 million", "million users") unless
-# it opens a capitalized name ("Million Insights"). "84M" stays ambiguous
-# with "3M".
-_MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
-
-
-def _cites_marker(text: str) -> bool:
-    """True when a citation marker is followed by a source name.
-
-    The name is the first word, or the second when the first is a plain
-    number ("451 Research"), ignoring the first word's leading punctuation. It must
-    start with a letter (digits may lead, as in 3M) and must not be a URL,
-    which _cites_url judges.
-    """
-    for match in _MARKER_RE.finditer(text):
-        tail = text[match.end() :]
-        checked = 0
-        found_words = list(re.finditer(r"\S+", tail))
-        for position, found in enumerate(found_words):
-            word = _strip_leading_marks(found.group())
-            if checked and word != found.group():
-                break  # after a number, "/ month" or "(YoY)" annotates it
-            if not word:
-                continue
-            rest = _strip_leading_marks(tail[found.start() :])
-            if _SCHEME_RE.match(_strip_digits(rest)):
-                break
-            if _starts_with_name(word):
-                if not _MAGNITUDE_RE.match(word):
-                    return True
-                # "Million Insights" names a source; "84 million" and
-                # "million users" are amounts.
-                after_number = checked == 1 or word[:1].isdigit()
-                following = found_words[position + 1 : position + 2]
-                if (
-                    not after_number
-                    and word[:1].isupper()
-                    and following
-                    and following[0].group()[:1].isupper()
-                ):
-                    return True
-            checked += 1
-            if not word.isdigit() or checked == 2:
-                break
-    return False
-
-
-def _strip_leading_marks(text: str) -> str:
-    """Drop leading punctuation and symbols, keeping currency and percent signs.
-
-    "(Gartner", "@pewresearch", "*Pew*", ".NET" and "— Pew" keep their
-    names; "$84M" and "84 % YoY" keep their signs so an amount is never read
-    as a name.
-    """
-    index = 0
-    while index < len(text) and not (
-        text[index].isalnum()
-        or text[index] in "%‰％"
-        or unicodedata.category(text[index]) == "Sc"
-    ):
-        index += 1
-    return text[index:]
-
-
-def _starts_with_name(word: str) -> bool:
-    """True when the word starts with a letter, optionally after digits (3M)."""
-    rest = _strip_digits(word)
-    return bool(rest) and rest[0].isalpha()
-
-
-def _strip_digits(text: str) -> str:
-    """Drop leading decimal digits in any script."""
-    index = 0
-    while index < len(text) and text[index].isdigit():
-        index += 1
-    return text[index:]
-
-
-_URL_RE = re.compile(r"(?<![A-Za-z0-9_.+-])https?://[^\s<>(){}\"',]+", re.IGNORECASE)
-_HOST_LABEL_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
-
-
-def _cites_url(text: str) -> bool:
-    """True when the text holds an http(s) URL with a valid host and port."""
-    for match in _URL_RE.finditer(text):
-        try:
-            url = match.group().rstrip(".;:!?…'\"]")
-            parts = urlsplit(url)
-            if "[" in parts.netloc or "]" in parts.netloc:
-                continue
-            parts.port  # raises ValueError for a malformed or out-of-range port
-            host = (parts.hostname or "").encode("idna").decode("ascii")
-        except (ValueError, UnicodeError):
-            continue
-        labels = host.split(".")
-        if len(labels) >= 2 and all(_HOST_LABEL_RE.fullmatch(lab) for lab in labels):
-            return True
-    return False
-
-
 def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     """Heuristic: slides with percentages / large numbers should mention a source.
 
@@ -413,20 +307,12 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         r"\bstudy\b|\baccording to\b|https?://",
         re.IGNORECASE,
     )
-    # A label cites with a marker followed by a source name (see
-    # _cites_marker), or a well-formed URL (see _cites_url). Like source_re,
-    # this is a heuristic: it cannot judge whether the named source is real,
-    # so a placeholder such as "Source: TBD" still passes.
     missing: list[int] = []
     for s in outline.slides:
         blob = _slide_text_blob(s)
-        labels = [label.text for label in s.labels]
-        # Labels are visible text: their claims count, but deadpan labels
-        # ("Source code", "STUDY (EMPTY)", "LAUNCH (2024)") never cite.
-        sourced = source_re.search(blob) or any(
-            _cites_marker(text) or _cites_url(text) for text in labels
-        )
-        if pct_re.search(" | ".join([blob, *labels])) and not sourced:
+        # A declared label can make a claim but never cites its source.
+        claims = " | ".join([blob, *(label.text for label in s.labels)])
+        if pct_re.search(claims) and not source_re.search(blob):
             missing.append(s.n)
     if missing:
         return "FAIL", (
