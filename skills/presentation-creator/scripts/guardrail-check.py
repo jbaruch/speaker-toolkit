@@ -290,7 +290,7 @@ def _cites_url(text: str) -> bool:
     """True when the text holds an http(s) URL with a valid host and port."""
     for match in _URL_RE.finditer(text):
         try:
-            url = match.group().rstrip(".;:!?…'\"")
+            url = match.group().rstrip(".;:!?…'\"]")
             if "[" in url or "]" in url:
                 continue
             parts = urlsplit(url)
