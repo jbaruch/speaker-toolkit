@@ -970,3 +970,29 @@ def test_the_codecs_a_real_container_uses_are_allowed(deckops_doctor, tmp_path):
         assert r["readable"] is True, name
         assert r["has_module"] is True, name
         assert r["has_stamp_macro"] is True, name
+
+
+def test_a_resolving_canonical_symlink_is_not_a_broken_link(deckops_doctor, tmp_path):
+    real = tmp_path / "elsewhere" / "DeckOps.pptm"
+    real.parent.mkdir()
+    real.write_bytes(b"")
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.symlink_to(real)
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["exists"] is True
+    assert report["container"]["broken_link"] is False
+
+
+def test_main_exits_zero_for_container_not_found(
+    deckops_doctor, tmp_path, capsys, on_darwin, monkeypatch
+):
+    """A closed PowerPoint is a verdict, not a failure to reach one."""
+    monkeypatch.setattr(
+        deckops_doctor, "run_probe", lambda scripts_dir: {"state": "not_running"}
+    )
+    rc = deckops_doctor.main(["--vault-root", str(tmp_path)])
+    out = capsys.readouterr()
+    assert rc == 0
+    assert json.loads(out.out)["status"] == "container_not_found"
+    assert "elsewhere" in out.err
