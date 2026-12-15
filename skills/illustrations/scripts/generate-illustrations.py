@@ -871,7 +871,7 @@ def find_base_image(output_dir, slide_num):
 def select_edit_input(output_dir, slide_num, source=None):
     """Pick the image --edit / --fix starts from, or exit with an error.
 
-    The default is the promoted base image, the one the deck and --build use.
+    The default is the promoted base image, the same one --build uses.
     `source` (from --from) names an experiment to work on instead. Versioned
     files newer than the base are reported on stderr so the choice is visible.
     """
@@ -2894,7 +2894,7 @@ def main():
     actions = [
         flag
         for flag in ("edit", "build", "fix", "compare", "style_explore")
-        if getattr(args, flag)
+        if getattr(args, flag) is not None
     ]
     if args.check_style_explore:
         actions.append("check_style_explore")

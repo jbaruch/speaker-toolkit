@@ -3193,6 +3193,7 @@ def test_from_experiment_in_versioned_parent_dir_is_never_overwritten(
         ["--fix", "5", "hat", "--build", "5"],
         ["--edit", "5", "hat", "--fix", "5", "hat"],
         ["--fix", "5", "hat", "--compare", "5"],
+        ["--fix", "5", "hat", "--compare", "0"],
         ["--edit", "5", "hat", "--check-style-explore"],
     ],
 )
