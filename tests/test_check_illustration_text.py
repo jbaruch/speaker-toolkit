@@ -167,6 +167,23 @@ def _mock_macos(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("declared", "ocr_lines", "expected"),
+    [
+        (["Привет"], [], {"misses": ["Привет"], "extras": [], "licensed": []}),
+        (
+            ["TITLE"],
+            ["TITLE", "秘密"],
+            {"misses": [], "extras": ["秘密"], "licensed": []},
+        ),
+        (["Café"], ["CAFE"], {"misses": [], "extras": [], "licensed": []}),
+    ],
+    ids=["missing-cyrillic", "extra-japanese", "accent-folded"],
+)
+def test_matcher_handles_non_ascii_text(declared, ocr_lines, expected):
+    assert review.diff_text(declared, ocr_lines) == expected
+
+
+@pytest.mark.parametrize(
     "composition,footer_style",
     [("poster-theatrical", True), ("poster-theatrical", False), ("standard", False)],
 )

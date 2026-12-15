@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from collections import defaultdict, deque
 from difflib import SequenceMatcher
 from itertools import groupby
@@ -47,7 +48,8 @@ from outline_schema import (  # noqa: E402  (path inserted above)
 
 MATCH_RATIO = 0.80
 MIN_FUZZY_LENGTH = 5
-_TEXT_TOKEN = re.compile(r"[A-Z0-9]+|[%@#]")
+# Letters and digits in any script, plus the symbols footers carry.
+_TEXT_TOKEN = re.compile(r"[^\W_]+|[%@#]")
 _IMAGE_NAME = re.compile(r"slide-(\d+)(?:-v\d+)?\.(?:jpe?g|png|webp|gif)")
 OcrPosition = tuple[int, int, int]
 DeclarationOccurrence = tuple[str, int]
@@ -139,6 +141,16 @@ def _match_fuzzy(
     return set(matched_ocr)
 
 
+def _fold_char(char: str) -> str:
+    """Uppercase without accents, so OCR "CAFE" matches declared "Café"."""
+    decomposed = unicodedata.normalize("NFKD", char)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).upper()
+
+
+def _fold(text: str) -> str:
+    return "".join(_fold_char(char) for char in text)
+
+
 def _extra_fragments(
     word: str, tokens: list[re.Match[str]], indices: list[int]
 ) -> list[str]:
@@ -146,8 +158,8 @@ def _extra_fragments(
         return [word]
 
     # Map offsets back to the original spelling, including characters whose
-    # uppercase form expands. Keep punctuation attached to unmatched runs.
-    offsets = [index for index, char in enumerate(word) for _ in char.upper()]
+    # folded form expands or drops accents. Keep punctuation attached to unmatched runs.
+    offsets = [index for index, char in enumerate(word) for _ in _fold_char(char)]
     fragments = []
     for _, run in groupby(enumerate(indices), key=lambda pair: pair[1] - pair[0]):
         token_indices = [index for _, index in run]
@@ -166,12 +178,12 @@ def diff_text(
     """Match token occurrences and group undeclared text by OCR line."""
     expected: dict[str, deque[int]] = defaultdict(deque)
     for declaration_index, value in enumerate(declared):
-        for token in _TEXT_TOKEN.findall(value.upper()):
+        for token in _TEXT_TOKEN.findall(_fold(value)):
             expected[token].append(declaration_index)
 
     # Keep source words and token spans so extras retain their OCR spelling.
     lines = [
-        [(word, list(_TEXT_TOKEN.finditer(word.upper()))) for word in line.split()]
+        [(word, list(_TEXT_TOKEN.finditer(_fold(word)))) for word in line.split()]
         for line in ocr_lines
     ]
     unmatched_ocr: dict[str, list[OcrPosition]] = defaultdict(list)
