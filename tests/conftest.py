@@ -567,6 +567,11 @@ def extract_script():
 
 
 @pytest.fixture(scope="session")
+def notes_map():
+    return _import_script(os.path.join(SCRIPTS_PC, "notes-map.py"), "notes_map")
+
+
+@pytest.fixture(scope="session")
 def extract_slides():
     return _import_script(
         os.path.join(SCRIPTS_PC, "extract-slides.py"), "extract_slides"
