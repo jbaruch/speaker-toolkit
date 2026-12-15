@@ -81,6 +81,23 @@ python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrati
 Output lands in `illustrations/model-comparison/`. The roster, vendor aliases,
 and per-model attributes live in `skills/illustrations/scripts/model_registry.py`.
 
+## Per-Slide Illustration Brief
+
+- Let the title and one to three dominant elements carry the argument at first
+  glance. Reward a second look with small text or visual detail in the style's
+  idiom.
+- Put humour on the things carrying the argument. Use their natural text
+  carriers, such as neon signs in noir. Use visual humour through the
+  subjects' actions or appearance in styles without text carriers.
+- Write the requested text verbatim in the slide brief. Declare scene labels
+  as `labels` entries with `object` and `text` in `outline.yaml`. End
+  `image_prompt` with a tone cue in the deck's register, such as “Warm, wry.”
+  Avoid explaining, labelling, or capping the humour.
+- Welcome unrequested detail that fits the style. Flag it only if it competes
+  with the title or contradicts the slide. To permit additional small text,
+  set a positive integer `label_licence`. It applies only to existing things
+  in that scene, outside the title.
+
 ## Deck Style References
 
 Put approved hero slide paths in `style_anchor.style_references` (outline

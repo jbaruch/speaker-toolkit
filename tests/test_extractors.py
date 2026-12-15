@@ -1,11 +1,88 @@
-"""Tests for extract-script.py and extract-slides.py against the fixture outline."""
+"""Tests for the script, slide, and label extractors."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "outline-example.yaml"
+LABEL_EXTRACTOR = (
+    FIXTURE.parents[2] / "skills/presentation-creator/scripts/extract-labels.py"
+)
+
+
+def _extract_labels(*args):
+    return subprocess.run(
+        [sys.executable, str(LABEL_EXTRACTOR), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_labels_sheet_groups_chapters_and_preserves_order(tmp_path):
+    data = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
+    data["slides"][0]["labels"] = [{"object": "clock", "text": "9:03"}]
+    data["slides"][2]["labels"] = [
+        {"object": "door", "text": 'Usage: "by appointment"'},
+        {"object": "book", "text": "À rendre"},
+    ]
+    data["slides"][3]["labels"] = [{"object": "ledger", "text": "BALANCE: 0"}]
+    del data["slides"][3]["text_overlay"]
+    data["slides"][6]["label_licence"] = 1
+    path = tmp_path / "outline.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    result = _extract_labels(str(path))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "> Generated from `outline.yaml`. Do not edit.\n\n"
+        "# Demo Talk — Labels\n\n"
+        "## The Setup\n\n"
+        "### Slide 1\n\n"
+        "- 9:03 <- clock\n\n"
+        "### Slide 3 — Two missing pieces.\n\n"
+        '- Usage: "by appointment" <- door\n'
+        "- À rendre <- book\n\n"
+        "## The Turn\n\n"
+        "### Slide 5 — Call to Adventure\n\n"
+        "- BALANCE: 0 <- ledger\n"
+    )
+
+
+def test_labels_sheet_with_no_declared_labels():
+    result = _extract_labels(str(FIXTURE))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "> Generated from `outline.yaml`. Do not edit.\n\n"
+        "# Demo Talk — Labels\n\n"
+        "No declared slide labels.\n"
+    )
+
+
+def test_labels_extractor_reports_invalid_outline_without_output(tmp_path):
+    data = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
+    data["slides"][0]["labels"] = [{"object": "door", "text": ""}]
+    path = tmp_path / "outline.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    result = _extract_labels(str(path))
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert str(path) in result.stderr
+    assert "slides.0.labels.0.text" in result.stderr
+
+
+def test_labels_extractor_reports_usage_without_an_outline():
+    result = _extract_labels()
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "extract-labels.py <outline.yaml>" in result.stderr
 
 
 @pytest.fixture(scope="session")

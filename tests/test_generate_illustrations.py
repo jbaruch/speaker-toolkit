@@ -1419,6 +1419,109 @@ def test_parse_poster_composition_and_footer(generate_illustrations, tmp_path):
     assert r["slides"][0]["text"] == "One team, one bench"
 
 
+@pytest.mark.parametrize(
+    "composition,title_free,expected_sha",
+    [
+        (
+            "standard",
+            False,
+            "70f6a18f2b457d812bdbf8cc8de71e53c723ae44fcb16a947704a09f775eb001",
+        ),
+        (
+            "poster-theatrical",
+            False,
+            "92aadd348ddcf59530674fd820add641b1988e2613dfe820205b0cc95a602848",
+        ),
+        (
+            "poster-theatrical",
+            True,
+            "70f6a18f2b457d812bdbf8cc8de71e53c723ae44fcb16a947704a09f775eb001",
+        ),
+    ],
+)
+def test_prompts_without_declared_slide_text_keep_original_bytes(
+    generate_illustrations, composition, title_free, expected_sha
+):
+    # Hashes captured from the pre-label prompt assembler at 7b5fdb4.
+    outline = {"anchors": {"FULL": "Ink drawing."}, "composition": composition}
+    slide = {
+        "title": "Slide name",
+        "text": "Case Matters!",
+        "title_free": title_free,
+        "format": "FULL",
+        "prompt": "[STYLE ANCHOR]. A door and a book.",
+    }
+    for fields in ({}, {"labels": []}):
+        prompt, _, _ = generate_illustrations._slide_prompt_and_references(
+            outline, slide | fields
+        )
+        assert hashlib.sha256(prompt.encode("utf-8")).hexdigest() == expected_sha
+
+
+@pytest.mark.parametrize("composition", ["standard", "poster-theatrical"])
+def test_generation_uses_verbatim_labels_only_on_the_declaring_slide(
+    generate_illustrations, tmp_path, composition
+):
+    gi = generate_illustrations
+    label = 'Entrée "B" · 9:00'
+    slide = {
+        "n": 1,
+        "chapter": "c",
+        "title": "Planning title",
+        "text_overlay": "Case Matters!",
+        "format": "FULL",
+        "image_prompt": "[STYLE ANCHOR] A wooden door. Warm, wry.",
+    }
+    path = _write_outline(
+        tmp_path,
+        composition=composition,
+        slides=[
+            slide | {"labels": [{"object": "wooden door", "text": label}]},
+            slide | {"n": 2},
+        ],
+    )
+    outline = gi.parse_outline(path)
+    prompt, _, _ = gi._slide_prompt_and_references(outline, outline["slides"][0])
+    next_prompt, _, _ = gi._slide_prompt_and_references(outline, outline["slides"][1])
+
+    assert f"On or pointing to wooden door:\n{label}\n" in prompt
+    assert "explicitly requests these verbatim labels" in prompt
+    assert "Render no other legible words" in prompt
+    assert "Treat explicitly requested labels" in prompt
+    assert "Keep each label outside the title." in prompt
+    assert label not in outline["anchors"]["FULL"]
+    assert label not in next_prompt
+    if composition == "poster-theatrical":
+        assert 'Render the title "Case Matters!"' in prompt
+
+
+@pytest.mark.parametrize(
+    "composition,title_free",
+    [("standard", False), ("poster-theatrical", False), ("poster-theatrical", True)],
+)
+def test_label_licence_bounds_additional_text(
+    generate_illustrations, composition, title_free
+):
+    outline = {"anchors": {}, "composition": composition}
+    slide = {
+        "title": "Case Matters!",
+        "title_free": title_free,
+        "format": "FULL",
+        "prompt": "A door and a book.",
+        "label_licence": 2,
+    }
+    prompt, _, _ = generate_illustrations._slide_prompt_and_references(outline, slide)
+
+    assert (
+        "up to 2 small style-native text elements on things already in this scene"
+        in prompt
+    )
+    assert "Keep them outside the title. Add no new objects." in prompt
+    assert "Render no other legible words." in prompt
+    assert "text allowed by this slide's licence" in prompt
+    assert "leave incidental signs blank" not in prompt
+
+
 def test_poster_embed_directive_includes_title_and_footer(generate_illustrations):
     gi = generate_illustrations
     d = gi.apply_poster_embed_directive(
@@ -2595,6 +2698,43 @@ def test_style_explore_renders_without_references_and_says_so(
     assert references is None
     assert gi.LIKENESS_REFERENCE_DIRECTIVE not in prompt
     assert "declares reference_images" in capsys.readouterr().err
+
+
+def test_style_explore_carries_the_sample_slides_labels_and_licence(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    path = _write_outline(
+        tmp_path,
+        slides=[
+            {
+                "n": 1,
+                "chapter": "c",
+                "title": "First slide",
+                "format": "FULL",
+                "image_prompt": "[STYLE ANCHOR] A coat rack.",
+                "labels": [{"object": "coat rack", "text": "Reserved for winter"}],
+                "label_licence": 1,
+            }
+        ],
+    )
+    candidates = _candidates(
+        slides={"FULL": 1},
+        models=["gemini-3-pro-image"],
+        styles=[{"name": "Engraving", "anchors": {"FULL": "copperplate engraving"}}],
+    )
+    prompts = []
+    monkeypatch.setattr(gi.time, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(
+        gi,
+        "generate_image",
+        lambda prompt, *a, **k: (prompts.append(prompt), (b"x", "image/png"))[1],
+    )
+    gi.run_style_explore(str(path), _write_candidates(tmp_path, candidates))
+
+    assert len(prompts) == 1
+    assert "On or pointing to coat rack:\nReserved for winter\n" in prompts[0]
+    assert "up to 1 small style-native text elements" in prompts[0]
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,7 @@
 """Outline schema — the source-of-truth document for a talk.
 
 `outline.yaml` is the single hand-edited (well, agent-edited) artifact per talk.
-`narrative.md`, `rhetorical-review.md`, `script.md`, and `slides.md` are
+`narrative.md`, `rhetorical-review.md`, `script.md`, `slides.md`, and `labels.md` are
 generated from it by separate extractor scripts.
 
 Pattern IDs are validated against the closed enum discovered from
@@ -815,6 +815,18 @@ class Interlude(_StrictModel):
     applied_patterns: list[AppliedPattern] = Field(default_factory=list)
 
 
+class SlideLabel(_StrictModel):
+    object: str
+    text: str
+
+    @field_validator("object", "text")
+    @classmethod
+    def _nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value
+
+
 class Slide(_StrictModel):
     n: int = Field(ge=0)
     cuttable: bool = False
@@ -825,6 +837,12 @@ class Slide(_StrictModel):
     visual: str | None = None
     text_overlay: str | None = None
     image_prompt: str | None = None
+    labels: list[SlideLabel] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    label_licence: int | None = Field(
+        default=None, strict=True, ge=1, exclude_if=lambda value: value is None
+    )
     safe_zone: SafeZone | None = None
     # Likeness references (schema 3): real photos of a person this slide's
     # illustration depicts, relative to the talk directory or absolute. Fresh
@@ -842,6 +860,13 @@ class Slide(_StrictModel):
     placeholders: list[str] = Field(default_factory=list)
     big_idea: bool = False
     thesis: Literal["preview", "payoff"] | None = None
+
+    @field_validator("label_licence", mode="before")
+    @classmethod
+    def _licence_must_be_an_integer(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("label_licence must be a positive integer or be omitted")
+        return value
 
     @field_validator("reference_images")
     @classmethod
@@ -941,13 +966,14 @@ def deck_positions(slides: list["Slide"]) -> dict[int, int]:
 
 # Outline root schema. v2 adds the optional `style_anchor.footer_style`; v3 adds
 # `slides[].reference_images`; v4 adds poster treatments, cap heights, and deck
-# style references. Every outline
+# style references; v5 adds per-slide labels and a bounded text licence. Every outline
 # carries its root stamp. Older outlines load read-only and only the owner's
 # migration (`migrate_outline`) rewrites them.
-OUTLINE_SCHEMA_VERSION = 4
+OUTLINE_SCHEMA_VERSION = 5
 FOOTER_STYLE_OUTLINE_SCHEMA_VERSION = 2
 REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION = 3
 STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION = 4
+SLIDE_TEXT_OUTLINE_SCHEMA_VERSION = 5
 
 _MISSING_STAMP_FIX = (
     f"a new outline starts with `schema_version: {OUTLINE_SCHEMA_VERSION}`, and "
@@ -1003,6 +1029,16 @@ def _check_outline_version_and_poster(
                 raise ValueError(
                     f"style_anchor.{field} belongs to outline schema {version}; "
                     f"set the root schema_version: {version}"
+                )
+    if schema_version < SLIDE_TEXT_OUTLINE_SCHEMA_VERSION:
+        for field in ("labels", "label_licence"):
+            carriers = [s.n for s in slides if field in s.model_fields_set]
+            if carriers:
+                version = SLIDE_TEXT_OUTLINE_SCHEMA_VERSION
+                raise ValueError(
+                    f"slides[].{field} (slide(s) {', '.join(map(str, carriers))}) "
+                    f"belongs to outline schema {version}; set the root "
+                    f"schema_version: {version}"
                 )
     if (
         style_anchor is not None
@@ -1398,7 +1434,7 @@ def require_current_outline(path: Path | str) -> None:
 def migrate_outline(path: Path | str) -> dict[str, object]:
     """Restamp an older outline at the current schema, as its owner, in place.
 
-    v2 through v4 each add an optional field, so the migration rewrites only
+    v2 through v5 add optional fields, so the migration rewrites only
     the root stamp. Comments, quoting and line endings are preserved. The
     result must load at the current version before it replaces the file
     atomically; a missing stamp or a layout this cannot restamp is refused.
