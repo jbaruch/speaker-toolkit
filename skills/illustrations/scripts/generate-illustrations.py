@@ -17,7 +17,7 @@ Usage:
     python3 generate-illustrations.py <outline.yaml> --build 5
     python3 generate-illustrations.py <outline.yaml> --build all
     python3 generate-illustrations.py <outline.yaml> --fix 5 "Make the road wider"
-    python3 generate-illustrations.py <outline.yaml> --fix 5 "..." --from slide-05-v2.jpg
+    python3 generate-illustrations.py <outline.yaml> --fix 5 "..." --from illustrations/slide-05-v2.jpg
     python3 generate-illustrations.py <outline.yaml> -v 2 5 9
 
 Likeness references:
@@ -875,7 +875,7 @@ def select_edit_input(output_dir, slide_num, source=None):
     `source` (from --from) names an experiment to work on instead. Versioned
     files newer than the base are reported on stderr so the choice is visible.
     """
-    if source:
+    if source is not None:
         if not os.path.isfile(source):
             print(f"ERROR: --from image not found: {source}", file=sys.stderr)
             sys.exit(1)
@@ -892,7 +892,10 @@ def select_edit_input(output_dir, slide_num, source=None):
     newer = sorted(
         os.path.basename(f)
         for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
-        if _VERSION_RE.search(f) and os.path.getmtime(f) > base_mtime
+        if _VERSION_RE.search(f)
+        and os.path.splitext(f)[1].lower() in IMAGE_EXTENSIONS
+        and os.path.isfile(f)
+        and os.path.getmtime(f) > base_mtime
     )
     if newer:
         print(
@@ -2555,6 +2558,7 @@ def run_edit(outline_path, slide_num, edit_prompt, *, source=None, lane_options=
     # Save as versioned output (never overwrite)
     ver = next_version(output_dir, slide_num)
 
+    os.makedirs(output_dir, exist_ok=True)  # --from may name a file elsewhere
     image_bytes, result = edit_image(input_path, edit_prompt, model, keys, eff_format)
 
     if image_bytes is None:
@@ -2782,6 +2786,7 @@ def run_fix(outline_path, slide_num, fix_prompt, *, source=None, lane_options=No
     print(f"Fix: {fix_prompt}")
     print(f"Output: slide-{slide_num:02d}-v{ver}")
 
+    os.makedirs(output_dir, exist_ok=True)  # --from may name a file elsewhere
     image_bytes, result = edit_image(input_path, fix_prompt, model, keys, eff_format)
 
     if image_bytes is None:
@@ -2882,7 +2887,7 @@ def main():
     add_image_lane_arguments(parser)
     add_gemini_image_size_argument(parser)
     args = parser.parse_args()
-    if args.source and not (args.edit or args.fix):
+    if args.source is not None and not (args.edit or args.fix):
         parser.error("--from applies only to --edit and --fix")
     lane_options = ImageProviderOptions(
         args.image_lane, args.allow_cli_native, gemini_image_size=args.image_size

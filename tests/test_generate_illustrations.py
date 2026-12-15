@@ -3090,3 +3090,67 @@ def test_main_rejects_from_without_edit_or_fix(
         gi.main()
 
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_from_outside_missing_output_dir_saves_result(
+    generate_illustrations, monkeypatch, tmp_path, mode
+):
+    # --from works before illustrations/ exists; the paid edit is not lost.
+    gi = generate_illustrations
+    source = tmp_path / "elsewhere.jpg"
+    source.write_bytes(b"experiment")
+    output_dir = tmp_path / "illustrations"
+    inputs = []
+    _stub_edit(gi, monkeypatch, output_dir, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat", source=str(source))
+
+    assert inputs == [str(source)]
+    assert (output_dir / "slide-05-v2.png").read_bytes() == b"edited"
+
+
+def test_fix_empty_from_is_an_error_not_the_base(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_fix("ignored.yaml", 5, "change the hat", source="")
+
+    assert exc.value.code == 1
+    assert inputs == []
+
+
+def test_warning_ignores_non_images_and_dangling_links(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    gi = generate_illustrations
+    base = tmp_path / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    os.utime(base, (1_000, 1_000))
+    (tmp_path / "slide-05-v2.json").write_text("{}")
+    (tmp_path / "slide-05-v3.jpg").symlink_to(tmp_path / "gone.jpg")
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_main_rejects_empty_from_without_edit_or_fix(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    monkeypatch.setattr(gi.sys, "argv", ["generate", str(outline), "all", "--from", ""])
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
