@@ -344,11 +344,48 @@ def test_an_unreachable_macro_with_a_container_open_is_not_setup_required(
     )
 
 
-def test_powerpoint_closed_with_no_container_anywhere_is_setup_required(deckops_doctor):
+def test_powerpoint_closed_with_no_canonical_container_is_not_setup_required(
+    deckops_doctor,
+):
+    """#640: a closed PowerPoint names no open container, so an empty canonical
+    path cannot prove first use; a working container may live elsewhere."""
     assert (
         _verdict(deckops_doctor, container_exists=False, probe={"state": "not_running"})
-        == "setup_required"
+        == "container_not_found"
     )
+
+
+def test_container_not_found_next_step_offers_both_paths(
+    deckops_doctor, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        deckops_doctor, "run_probe", lambda scripts_dir: {"state": "not_running"}
+    )
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), False, "darwin")
+    assert report["status"] == "container_not_found"
+    assert report["setup_complete"] is False
+    assert str(report["container"]["canonical_path"]) in report["next_step"]
+    assert "elsewhere" in report["next_step"]
+    assert "deck-editing-setup.md" in report["next_step"]
+
+
+def test_a_dangling_canonical_symlink_is_reported_as_a_broken_link(
+    deckops_doctor, tmp_path
+):
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.symlink_to(tmp_path / "gone" / "DeckOps.pptm")
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["exists"] is False
+    assert report["container"]["broken_link"] is True
+
+
+def test_a_real_canonical_container_is_not_a_broken_link(deckops_doctor, tmp_path):
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"")
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["broken_link"] is False
 
 
 def test_report_flags_a_container_open_off_the_canonical_path(deckops_doctor, tmp_path):
@@ -933,3 +970,29 @@ def test_the_codecs_a_real_container_uses_are_allowed(deckops_doctor, tmp_path):
         assert r["readable"] is True, name
         assert r["has_module"] is True, name
         assert r["has_stamp_macro"] is True, name
+
+
+def test_a_resolving_canonical_symlink_is_not_a_broken_link(deckops_doctor, tmp_path):
+    real = tmp_path / "elsewhere" / "DeckOps.pptm"
+    real.parent.mkdir()
+    real.write_bytes(b"")
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.symlink_to(real)
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["exists"] is True
+    assert report["container"]["broken_link"] is False
+
+
+def test_main_exits_zero_for_container_not_found(
+    deckops_doctor, tmp_path, capsys, on_darwin, monkeypatch
+):
+    """A closed PowerPoint is a verdict, not a failure to reach one."""
+    monkeypatch.setattr(
+        deckops_doctor, "run_probe", lambda scripts_dir: {"state": "not_running"}
+    )
+    rc = deckops_doctor.main(["--vault-root", str(tmp_path)])
+    out = capsys.readouterr()
+    assert rc == 0
+    assert json.loads(out.out)["status"] == "container_not_found"
+    assert "elsewhere" in out.err
