@@ -692,6 +692,27 @@ def test_overlay_hex_colour_is_not_a_hashtag(
     assert message.endswith("['#topic']")
 
 
+def test_profile_website_and_handle_are_required_literally(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Open demo.py with @Override", visual="A compass")
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {
+        "speaker": {"handle": "jbaruch", "website": "https://speaking.jbaru.ch/"},
+        "design_rules": {"footer": {"elements": ["@handle", "website"]}},
+    }
+
+    label, message = guardrail_check.check_branding(outline, profile)
+    assert label == "FAIL"
+    assert message.endswith("['@handle', 'website']")
+
+    data["slides"][0]["text_overlay"] = "@JBaruch · speaking.jbaru.ch"
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
+
+
 def test_standard_deck_branding_ignores_embedded_footer(
     guardrail_check, outline_schema, base_data
 ):

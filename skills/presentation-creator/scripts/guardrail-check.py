@@ -418,8 +418,9 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     baked into the artwork or stamped via `footer_style`. Other decks search
     slide text overlays, where their footer is rendered; the visual is art
     direction (colours such as #DDD are not hashtags).
-    Match profile descriptors by token kind, one distinct token per
-    descriptor, and other elements as
+    `@handle` and `website` require the profile's own `speaker.handle` and
+    `speaker.website` when set. Otherwise match descriptors by token kind,
+    one distinct token per descriptor, and other elements as
     case-insensitive substrings after stripping `{placeholder}` text.
     """
     footer = profile.get("design_rules", {}).get("footer") or {}
@@ -437,6 +438,13 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     missing: list[str] = []
     # Descriptors of one kind (#conference, #topic) each need their own token.
     used: dict[str, set[str]] = {}
+    speaker = profile.get("speaker") or {}
+    handle = (speaker.get("handle") or "").strip().lower()
+    site = re.sub(r"^https?://(www\.)?|/+$", "", (speaker.get("website") or "").strip())
+    known_values = {
+        "@handle": f"@{handle.lstrip('@')}" if handle else "",
+        "website": site.lower(),
+    }
     for elem in elements:
         elem_l = (elem or "").lower().strip()
         if not elem_l:
@@ -445,8 +453,12 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         elem_l = re.sub(r"\{[^}]+\}", "", elem_l).strip()
         if not elem_l:
             continue
+        known = known_values.get(elem_l)
         pattern = _FOOTER_DESCRIPTORS.get(elem_l)
-        if pattern:
+        if known:
+            # The profile names the speaker's own handle or site: require it.
+            found = known in blob
+        elif pattern:
             taken = used.setdefault(pattern.pattern, set())
             token = next((t for t in pattern.findall(blob) if t not in taken), None)
             found = token is not None
