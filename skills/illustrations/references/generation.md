@@ -52,6 +52,13 @@ python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrati
 `remaining` skips slides whose images already exist; `all` regenerates every
 slide; specific slides can be passed as `2 5 9` or a range `2-10`.
 
+Gemini renders and edits, including build steps, request the slide format's
+aspect ratio. Full slides use 16:9 and portrait `IMG+TXT` images use 2:3.
+Pass `--image-size 1K`, `--image-size 2K`, or `--image-size 4K` to request
+that size from Gemini. Omit the flag to use the model's default. If the model
+rejects the size, the script reports the API error for that render.
+Masked build edits are composited at the source frame's dimensions.
+
 ## Model & Style Selection
 
 Phase 2 strategy uses `--style-explore` (renders candidate styles × the

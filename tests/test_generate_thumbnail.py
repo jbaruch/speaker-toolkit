@@ -1,9 +1,13 @@
 """Tests for generate-thumbnail.py — prompt building and image validation (no API calls)."""
 
+import base64
+import json
+import urllib.error
 from email.message import Message
 from io import BytesIO
 
 from PIL import Image
+import pytest
 
 
 def test_build_prompt_default(generate_thumbnail):
@@ -387,7 +391,7 @@ def test_compose_thumbnail_two_pass_threads_stylized_portrait(
     # Track every call_gemini invocation: order and the photo bytes inside.
     calls = []
 
-    def fake_call_gemini(parts, model, api_key):
+    def fake_call_gemini(parts, model, api_key, **kwargs):
         # The composition call will have BOTH images; record the photo data so
         # the assertion can confirm it's the stylized output, not the original.
         composition_photo_data = None
@@ -467,7 +471,7 @@ def test_compose_thumbnail_skips_pre_stylize_when_no_anchor(
 
     captured_photo = []
 
-    def fake_call_gemini(parts, model, api_key):
+    def fake_call_gemini(parts, model, api_key, **kwargs):
         if len(parts) >= 2 and "inlineData" in parts[1]:
             captured_photo.append(parts[1]["inlineData"]["data"])
         from io import BytesIO
@@ -503,6 +507,76 @@ def test_compose_thumbnail_skips_pre_stylize_when_no_anchor(
     # The composition call received the ORIGINAL photo (base64-encoded raw).
     expected_b64 = base64.b64encode(b"PHOTO_RAW").decode("utf-8")
     assert captured_photo[0] == expected_b64
+
+
+@pytest.mark.parametrize("image_size", [None, "2K"])
+def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
+    generate_thumbnail, monkeypatch, tmp_path, capsys, image_size
+):
+    gt = generate_thumbnail
+    source = tmp_path / "source.png"
+    Image.new("RGB", (16, 9)).save(source)
+    output = tmp_path / "thumbnail.png"
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    requests = []
+    encoded = base64.b64encode(source.read_bytes()).decode("ascii")
+    response = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"inlineData": {"data": encoded, "mimeType": "image/png"}},
+                    ]
+                }
+            }
+        ],
+    }
+
+    def fake_urlopen(req, timeout=None):
+        requests.append(json.loads(req.data))
+        if image_size:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                Message(),
+                BytesIO(b'{"error":"Unsupported image size 2K"}'),
+            )
+        return BytesIO(json.dumps(response).encode("utf-8"))
+
+    monkeypatch.setattr(gt.urllib.request, "urlopen", fake_urlopen)
+    argv = [
+        "generate-thumbnail.py",
+        "--slide-image",
+        str(source),
+        "--speaker-photo",
+        str(source),
+        "--title",
+        "Thumbnail title",
+        "--output",
+        str(output),
+        "--vault",
+        str(tmp_path),
+    ]
+    expected_config = {"aspectRatio": "16:9"}
+    if image_size:
+        argv += ["--image-size", image_size]
+        expected_config["imageSize"] = image_size
+    monkeypatch.setattr(gt.sys, "argv", argv)
+
+    if image_size:
+        with pytest.raises(SystemExit) as exc:
+            gt.main()
+        assert exc.value.code == 1
+        assert '400: {"error":"Unsupported image size 2K"}' in capsys.readouterr().err
+        assert not output.exists()
+    else:
+        gt.main()
+        with Image.open(output) as thumbnail:
+            assert thumbnail.size == (1280, 720)
+
+    (payload,) = requests
+    assert payload["generationConfig"]["imageConfig"] == expected_config
 
 
 def _make_large_image_bytes():

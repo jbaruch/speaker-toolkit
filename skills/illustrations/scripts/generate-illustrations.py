@@ -67,6 +67,7 @@ from image_lane_contract import ImageLaneError
 from image_provider import (
     ImageProviderOptions,
     ImageRender,
+    add_gemini_image_size_argument,
     add_image_lane_arguments,
     render_cli,
     select_image_lane,
@@ -75,6 +76,7 @@ from model_registry import (
     COMPARE_MODELS,
     GEMINI_API_BASE,
     OPENAI_API_BASE,
+    SLIDE_ASPECT_RATIO,
     is_supported_model,
     resolve_model_id,
 )
@@ -110,17 +112,24 @@ import outline_schema  # noqa: E402  (path appended above)
 # from there; resolve_model_id() maps baked codenames (e.g. nano-banana-pro) to
 # the canonical API id before dispatch.
 
-# Per-format sizing for vendors that take explicit size / aspect-ratio
-# params. Gemini infers aspect from prompt hints, so it doesn't appear
-# here. The "FULL" entry is also the unknown-format fallback.
+# Per-format sizing for each vendor. The "FULL" entry is also the
+# unknown-format fallback.
 #   openai_size:  gpt-image-* accepts 2048x1152 (true 16:9) and
 #                 1024x1536 (true 2:3 portrait).
 #   imagen_aspect: Imagen :predict accepts 1:1, 9:16, 16:9, 3:4, 4:3.
 #                  3:4 is closest to the IMG+TXT 2:3 anchor (Imagen
 #                  has no native 2:3).
 FORMAT_SIZING = {
-    "FULL": {"openai_size": "2048x1152", "imagen_aspect": "16:9"},
-    "IMG+TXT": {"openai_size": "1024x1536", "imagen_aspect": "3:4"},
+    "FULL": {
+        "openai_size": "2048x1152",
+        "imagen_aspect": SLIDE_ASPECT_RATIO,
+        "gemini_aspect": SLIDE_ASPECT_RATIO,
+    },
+    "IMG+TXT": {
+        "openai_size": "1024x1536",
+        "imagen_aspect": "3:4",
+        "gemini_aspect": "2:3",
+    },
 }
 OPENAI_DEFAULT_SIZE = FORMAT_SIZING["FULL"]["openai_size"]
 IMAGEN_DEFAULT_ASPECT = FORMAT_SIZING["FULL"]["imagen_aspect"]
@@ -907,23 +916,31 @@ def _load_context(
 # --- Gemini API ---
 
 
-def _call_gemini(parts, model, api_key):
+def _call_gemini(
+    parts, model, api_key, *, aspect_ratio=SLIDE_ASPECT_RATIO, image_size=None
+):
     """Send parts to the Gemini generateContent API and extract the image.
 
     Args:
         parts: list of content parts (text, inlineData, etc.)
         model: Gemini model name
         api_key: API key
+        aspect_ratio: requested output aspect ratio
+        image_size: optional Gemini output size
 
     Returns:
         tuple (image_bytes, mime_type) on success, or (None, error_message) on failure.
     """
     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
 
+    image_config = {"aspectRatio": aspect_ratio}
+    if image_size is not None:
+        image_config["imageSize"] = image_size
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
             "responseModalities": ["TEXT", "IMAGE"],
+            "imageConfig": image_config,
         },
     }
 
@@ -1272,10 +1289,11 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
     sizing = sizing_for(slide_format)
     width, height = sizing["openai_size"].split("x")
     size = (int(width), int(height))
+    options = getattr(keys, "options", None)
     try:
         lane = select_image_lane(
             model,
-            getattr(keys, "options", None),
+            options,
             operation="edit" if references else "generate",
             requested_size=size if family == "openai" else None,
             reference_count=len(references),
@@ -1306,7 +1324,13 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
         )
     else:
         parts = [_inline_image_part(path) for path in references]
-        data, detail = _call_gemini(parts + [{"text": prompt}], model, keys["gemini"])
+        data, detail = _call_gemini(
+            parts + [{"text": prompt}],
+            model,
+            keys["gemini"],
+            aspect_ratio=sizing["gemini_aspect"],
+            image_size=options.gemini_image_size if options else None,
+        )
     return ImageRender(data, detail, lane)
 
 
@@ -1319,8 +1343,7 @@ def edit_image(
     unwanted additions and patch artifacts.
 
     Args:
-        slide_format: see generate_image — controls OpenAI edit size so
-            the output matches the source slide's geometry.
+        slide_format: see generate_image — controls the requested edit geometry.
         erase_region: optional normalized [x0,y0,x1,y1] box. When set, the edit
             is confined to that box — OpenAI gets a real edit mask, and for
             BOTH vendors the result is composited back over the prior frame so
@@ -1355,10 +1378,11 @@ def edit_image(
 
     width, height = sizing["openai_size"].split("x")
     size = (int(width), int(height))
+    options = getattr(keys, "options", None)
     try:
         lane = select_image_lane(
             model,
-            getattr(keys, "options", None),
+            options,
             operation="edit",
             requested_size=size if family == "openai" else None,
             reference_count=1,
@@ -1395,7 +1419,13 @@ def edit_image(
         # Gemini has no mask param, so it always regenerates the whole frame;
         # the composite below is what keeps its static background stable.
         parts = [_inline_image_part(input_path), {"text": edit_prompt}]
-        image_bytes, result = _call_gemini(parts, model, keys["gemini"])
+        image_bytes, result = _call_gemini(
+            parts,
+            model,
+            keys["gemini"],
+            aspect_ratio=sizing["gemini_aspect"],
+            image_size=options.gemini_image_size if options else None,
+        )
 
     # Confine the change to the erase box: paste the edited region back over the
     # prior frame so everything outside it is the source pixels exactly (#90).
@@ -1825,7 +1855,7 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
         label = f"{selected.served_model} [{selected.lane}]" if selected else model
 
         if image_bytes is None:
-            print(f"FAILED: {result[:100]}")
+            print(f"FAILED: {result[:500]}")
             results.append((label, "FAIL", "-", "-"))
         else:
             ext = mime_to_ext(result)
@@ -2174,7 +2204,7 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         image_bytes, result = render
         provenance = render.provenance() if isinstance(render, ImageRender) else None
         if image_bytes is None:
-            print(f"FAILED: {result[:80]}")
+            print(f"FAILED: {result[:500]}")
             results.append(
                 {
                     "style": style_name,
@@ -2411,7 +2441,7 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
                 build_failed = True
                 print("FAILED")  # complete the stdout progress line opened above
                 print(
-                    f"  slide {num} build-{step_num:02d} edit failed: {result[:100]}",
+                    f"  slide {num} build-{step_num:02d} edit failed: {result[:500]}",
                     file=sys.stderr,
                 )
                 print(
@@ -2564,8 +2594,11 @@ def main():
     )
 
     add_image_lane_arguments(parser)
+    add_gemini_image_size_argument(parser)
     args = parser.parse_args()
-    lane_options = ImageProviderOptions(args.image_lane, args.allow_cli_native)
+    lane_options = ImageProviderOptions(
+        args.image_lane, args.allow_cli_native, gemini_image_size=args.image_size
+    )
 
     if not os.path.isfile(args.outline):
         print(f"ERROR: Outline file not found: {args.outline}")

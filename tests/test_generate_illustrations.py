@@ -8,6 +8,8 @@ import copy
 import io
 import json
 import os
+import urllib.error
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -2272,20 +2274,39 @@ def test_openai_generation_sends_the_reference_photos_to_images_edits(
     assert prompt.endswith(gi.COMPOSE_ONLY_DIRECTIVE)
 
 
-def test_gemini_generation_sends_the_reference_photos_as_inline_parts(
-    generate_illustrations, monkeypatch, tmp_path
+@pytest.mark.parametrize("image_size", [None, "2K"])
+def test_gemini_generation_sends_image_config_and_inline_references(
+    generate_illustrations, monkeypatch, tmp_path, image_size
 ):
     gi = generate_illustrations
     model = "gemini-3-pro-image"
     references = ("photos/speaker.jpg", "photos/speaker-side.png")
     outline = _write_reference_outline(tmp_path, model, references)
 
-    req = _render_with_fake_http(
-        gi, monkeypatch, tmp_path, outline, model, _GEMINI_RESPONSE
-    )
+    _write_manifest(tmp_path, [model])
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    requests = []
 
+    def fake_urlopen(req, timeout=None):
+        requests.append(req)
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    argv = ["generate-illustrations.py", "--vault", str(tmp_path)]
+    if image_size:
+        argv += ["--image-size", image_size]
+    monkeypatch.setattr(gi.sys, "argv", argv + [str(outline), "1"])
+    gi.main()
+
+    assert (tmp_path / "illustrations" / "slide-01.png").read_bytes() == _RENDERED
+    (req,) = requests
     assert f"/{model}:generateContent" in req.full_url
-    parts = json.loads(req.data)["contents"][0]["parts"]
+    payload = json.loads(req.data)
+    expected_config = {"aspectRatio": "16:9"}
+    if image_size:
+        expected_config["imageSize"] = image_size
+    assert payload["generationConfig"]["imageConfig"] == expected_config
+    parts = payload["contents"][0]["parts"]
     b64 = __import__("base64").b64encode
     assert parts[:-1] == [
         {
@@ -2297,6 +2318,97 @@ def test_gemini_generation_sends_the_reference_photos_as_inline_parts(
         for rel, mime in zip(references, ["image/jpeg", "image/png"])
     ]
     assert gi.LIKENESS_REFERENCE_DIRECTIVE in parts[-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "slide_format,aspect_ratio,reject_size",
+    [("FULL", "16:9", False), ("IMG+TXT", "2:3", True)],
+)
+def test_gemini_build_requests_edit_geometry_and_surfaces_size_rejection(
+    generate_illustrations,
+    monkeypatch,
+    tmp_path,
+    capsys,
+    slide_format,
+    aspect_ratio,
+    reject_size,
+):
+    gi = generate_illustrations
+    model = "gemini-3-pro-image"
+    outline = _write_outline(
+        tmp_path,
+        model=model,
+        slides=[
+            {
+                "n": 1,
+                "chapter": "c",
+                "title": "Panel",
+                "format": slide_format,
+                "image_prompt": "A panel",
+                "builds": [
+                    {
+                        "step": 0,
+                        "desc": "Frame",
+                        "erase": "Erase the label. Keep the frame.",
+                    },
+                    {"step": 1, "desc": "Frame with label"},
+                ],
+            }
+        ],
+    )
+    _write_manifest(tmp_path, [model])
+    output = tmp_path / "illustrations"
+    output.mkdir()
+    (output / "slide-01.png").write_bytes(_RENDERED)
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    monkeypatch.setattr(gi.time, "sleep", lambda *_: None)
+    requests = []
+
+    def fake_urlopen(req, timeout=None):
+        requests.append(json.loads(req.data))
+        if reject_size:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                Message(),
+                io.BytesIO(b'{"error":"Unsupported image size 4K"}'),
+            )
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    argv = [
+        "generate-illustrations.py",
+        str(outline),
+        "--vault",
+        str(tmp_path),
+        "--build",
+        "1",
+    ]
+    expected_config = {"aspectRatio": aspect_ratio}
+    if reject_size:
+        argv += ["--image-size", "4K"]
+        expected_config["imageSize"] = "4K"
+    monkeypatch.setattr(gi.sys, "argv", argv)
+
+    if reject_size:
+        with pytest.raises(SystemExit) as exc:
+            gi.main()
+        assert exc.value.code == 1
+        assert (
+            'HTTP 400: {"error":"Unsupported image size 4K"}' in capsys.readouterr().err
+        )
+        assert not list(output.rglob("slide-01-build-00.png"))
+    else:
+        gi.main()
+        (frame,) = output.rglob("slide-01-build-00.png")
+        assert frame.read_bytes() == _RENDERED
+
+    (payload,) = requests
+    assert payload["generationConfig"]["imageConfig"] == expected_config
+    parts = payload["contents"][0]["parts"]
+    assert parts[0]["inlineData"]["data"] == _B64_RENDERED
+    assert "Erase the label" in parts[1]["text"]
 
 
 def test_likeness_directive_frames_composition_not_face_preservation(
