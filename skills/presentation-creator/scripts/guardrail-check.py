@@ -284,9 +284,12 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 _MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNORECASE)
 _NAME_START_RE = re.compile(r"\d*[^\W\d_]")
-_SCHEME_RE = re.compile(r"https?\b", re.IGNORECASE)
+# A URL scheme, even a garbled one ("https//x", "https ://x"); a bare word
+# such as "HTTP Archive" is a name.
+_SCHEME_RE = re.compile(r"https?(?:\s*:|//)", re.IGNORECASE)
 # Spelled-out magnitudes are never names. "84M" stays ambiguous with "3M".
 _MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
+_OPENERS = "\"'“‘([<"
 
 
 def _cites_marker(text: str) -> bool:
@@ -298,15 +301,29 @@ def _cites_marker(text: str) -> bool:
     which _cites_url judges.
     """
     for match in _MARKER_RE.finditer(text):
-        words = [w.lstrip("\"'“‘([<") for w in text[match.end() :].split()]
-        for word in [w for w in words if w][:2]:
-            if _SCHEME_RE.match(word.lstrip("0123456789")):
+        tail = text[match.end() :]
+        checked = 0
+        for found in re.finditer(r"\S+", tail):
+            word = found.group().lstrip(_OPENERS)
+            if not word:
+                continue
+            rest = tail[found.start() :].lstrip(_OPENERS)
+            if _SCHEME_RE.match(_strip_digits(rest)):
                 break
             if _NAME_START_RE.match(word) and not _MAGNITUDE_RE.match(word):
                 return True
-            if not word.isdigit():
+            checked += 1
+            if not word.isdigit() or checked == 2:
                 break
     return False
+
+
+def _strip_digits(text: str) -> str:
+    """Drop leading decimal digits in any script."""
+    index = 0
+    while index < len(text) and text[index].isdigit():
+        index += 1
+    return text[index:]
 
 
 _URL_RE = re.compile(r"(?<![A-Za-z0-9_.+-])https?://[^\s<>(){}\"',]+", re.IGNORECASE)
