@@ -473,6 +473,9 @@ def test_sourced_claim_in_label_passes_attribution(
         "According to",
         "https://",
         "https://x..",
+        "https://-.com",
+        "https://bad_host.com",
+        "https://example.com..invalid",
         "LAUNCH (2024)",
     ],
 )
@@ -508,3 +511,17 @@ def test_label_with_a_named_source_cites(
     outline = outline_schema.Outline.model_validate(data)
 
     assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "labels", [["Source:", "Source code"], ["Source code", "Source:"]]
+)
+def test_label_markers_do_not_borrow_text_from_other_labels(
+    guardrail_check, outline_schema, base_data, labels
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "Adoption: 84%"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": t} for t in labels]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"

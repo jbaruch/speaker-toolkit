@@ -313,17 +313,19 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     label_source_re = re.compile(
         r"\b(?:sources?|citation)\s*:\s*\S"
         r"|\baccording to\s+\w"
-        r"|https?://[\w-]+(?:\.[\w-]+)+",
+        r"|https?://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?=[/:?#)\s]|$)",
         re.IGNORECASE,
     )
     missing: list[int] = []
     for s in outline.slides:
         blob = _slide_text_blob(s)
-        labels = " | ".join(label.text for label in s.labels)
+        labels = [label.text for label in s.labels]
         # Labels are visible text: their claims count, but deadpan labels
         # ("Source code", "STUDY (EMPTY)", "LAUNCH (2024)") never cite.
-        sourced = source_re.search(blob) or label_source_re.search(labels)
-        if pct_re.search(" | ".join([blob, labels])) and not sourced:
+        sourced = source_re.search(blob) or any(
+            label_source_re.search(text) for text in labels
+        )
+        if pct_re.search(" | ".join([blob, *labels])) and not sourced:
             missing.append(s.n)
     if missing:
         return "FAIL", (
