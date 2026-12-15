@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -289,14 +290,13 @@ _NAME_START_RE = re.compile(r"\d*[^\W\d_]")
 _SCHEME_RE = re.compile(r"https?(?:\s*:|//)", re.IGNORECASE)
 # Spelled-out magnitudes are never names. "84M" stays ambiguous with "3M".
 _MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
-_OPENERS = "\"'“‘([<"
 
 
 def _cites_marker(text: str) -> bool:
     """True when a citation marker is followed by a source name.
 
     The name is the first word, or the second when the first is a plain
-    number ("451 Research"), ignoring any opening quote or bracket. It must
+    number ("451 Research"), ignoring leading punctuation. It must
     start with a letter (digits may lead, as in 3M) and must not be a URL,
     which _cites_url judges.
     """
@@ -304,10 +304,10 @@ def _cites_marker(text: str) -> bool:
         tail = text[match.end() :]
         checked = 0
         for found in re.finditer(r"\S+", tail):
-            word = found.group().lstrip(_OPENERS)
+            word = _strip_leading_marks(found.group())
             if not word:
                 continue
-            rest = tail[found.start() :].lstrip(_OPENERS)
+            rest = _strip_leading_marks(tail[found.start() :])
             if _SCHEME_RE.match(_strip_digits(rest)):
                 break
             if _NAME_START_RE.match(word) and not _MAGNITUDE_RE.match(word):
@@ -316,6 +316,20 @@ def _cites_marker(text: str) -> bool:
             if not word.isdigit() or checked == 2:
                 break
     return False
+
+
+def _strip_leading_marks(text: str) -> str:
+    """Drop leading punctuation and symbols, keeping currency signs.
+
+    "(Gartner", "@pewresearch", "*Pew*", ".NET" and "— Pew" keep their
+    names; "$84M" keeps its "$" so the amount is never read as a name.
+    """
+    index = 0
+    while index < len(text) and not (
+        text[index].isalnum() or unicodedata.category(text[index]) == "Sc"
+    ):
+        index += 1
+    return text[index:]
 
 
 def _strip_digits(text: str) -> str:
