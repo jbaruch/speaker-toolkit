@@ -51,7 +51,8 @@ MIN_FUZZY_LENGTH = 5
 # Runs of letters and digits in any script; every other visible character is
 # a token of its own. Words and symbols ($, %, @, #, ©, →) are compared;
 # punctuation counts only for a declaration made of nothing else.
-_TEXT_TOKEN = re.compile(r"[^\W_]+|[^\w\s]")
+_TEXT_TOKEN = re.compile(r"[^\W_]+|[^\w\s]|_")
+_RAW_WORD = re.compile(r"\S+")
 _IMAGE_NAME = re.compile(r"slide-(\d+)(?:-v\d+)?\.(?:jpe?g|png|webp|gif)")
 OcrPosition = tuple[int, int, int]
 DeclarationOccurrence = tuple[str, int]
@@ -146,7 +147,9 @@ def _match_fuzzy(
 def _fold_char(char: str) -> str:
     """Uppercase without accents, so OCR "CAFE" matches declared "Café"."""
     decomposed = unicodedata.normalize("NFKD", char)
-    return "".join(c for c in decomposed if not unicodedata.combining(c)).upper()
+    folded = "".join(c for c in decomposed if not unicodedata.combining(c)).upper()
+    # A spacing accent such as "´" decomposes to a space: keep the character.
+    return char if folded.isspace() and not char.isspace() else folded
 
 
 def _fold(text: str) -> str:
@@ -163,8 +166,9 @@ def _is_punctuation(token: str) -> bool:
 
 def _declared_tokens(value: str) -> list[str]:
     tokens = _TEXT_TOKEN.findall(_fold(value))
-    # A declaration of punctuation alone ("!!!") is still compared.
-    return [t for t in tokens if not _is_punctuation(t)] or tokens
+    # A declaration of punctuation alone ("!!!") is still compared, and one
+    # that folds to nothing (a lone combining mark) is compared as written.
+    return [t for t in tokens if not _is_punctuation(t)] or tokens or value.split()
 
 
 def _extra_fragments(
@@ -202,7 +206,14 @@ def diff_text(
 
     # Keep source words and token spans so extras retain their OCR spelling.
     lines = [
-        [(word, list(_TEXT_TOKEN.finditer(_fold(word)))) for word in line.split()]
+        [
+            (
+                word,
+                list(_TEXT_TOKEN.finditer(_fold(word)))
+                or list(_RAW_WORD.finditer(word)),
+            )
+            for word in line.split()
+        ]
         for line in ocr_lines
     ]
     unmatched_ocr: dict[str, list[OcrPosition]] = defaultdict(list)
