@@ -2960,3 +2960,257 @@ def test_unusable_gemini_geometry_receipt(
     diagnostic = capsys.readouterr().err
     assert str(receipt) in diagnostic
     assert warning in diagnostic
+
+
+def _stub_edit(gi, monkeypatch, output_dir, inputs):
+    outline = {"model": "gemini-3-pro-image", "slides": []}
+    monkeypatch.setattr(
+        gi, "_load_context", lambda p, **kw: ({}, outline, str(output_dir))
+    )
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda path, *a, **k: (inputs.append(path), (b"edited", "image/png"))[1],
+    )
+
+
+def _base_and_newer_experiment(tmp_path):
+    base = tmp_path / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    experiment = tmp_path / "slide-05-v2.jpg"
+    experiment.write_bytes(b"rejected")
+    os.utime(base, (1_000, 1_000))
+    os.utime(experiment, (2_000, 2_000))
+    return base, experiment
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_fix_and_edit_start_from_base_not_newer_experiment(
+    generate_illustrations, monkeypatch, tmp_path, capsys, mode
+):
+    # #636: a rejected, newer -v2 must not replace the promoted base as input.
+    gi = generate_illustrations
+    base, _ = _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert (tmp_path / "slide-05-v3.png").read_bytes() == b"edited"
+    err = capsys.readouterr().err
+    assert "slide-05-v2.jpg" in err and "--from" in err
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_fix_and_edit_from_uses_named_experiment(
+    generate_illustrations, monkeypatch, tmp_path, capsys, mode
+):
+    gi = generate_illustrations
+    _, experiment = _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat", source=str(experiment))
+
+    assert inputs == [str(experiment)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_fix_base_newer_than_experiments_prints_no_warning(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    # A promoted base (copied over after the experiments) raises no warning.
+    gi = generate_illustrations
+    base, experiment = _base_and_newer_experiment(tmp_path)
+    os.utime(base, (3_000, 3_000))
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("source", [None, "missing.jpg"])
+def test_fix_without_usable_input_exits_before_editing(
+    generate_illustrations, monkeypatch, tmp_path, source
+):
+    # Only an experiment on disk: no base and no valid --from is an error,
+    # never a silent pick of the experiment.
+    gi = generate_illustrations
+    (tmp_path / "slide-05-v2.jpg").write_bytes(b"rejected")
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_fix(
+            "ignored.yaml",
+            5,
+            "change the hat",
+            source=source and str(tmp_path / source),
+        )
+
+    assert exc.value.code == 1
+    assert inputs == []
+
+
+@pytest.mark.parametrize(
+    "arguments,mode",
+    [(["--fix", "5", "hat"], "run_fix"), (["--edit", "5", "hat"], "run_edit")],
+)
+def test_main_forwards_from_to_fix_and_edit(
+    generate_illustrations, monkeypatch, tmp_path, arguments, mode
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    seen = []
+    monkeypatch.setattr(gi, mode, lambda *a, **kw: seen.append(kw["source"]))
+    monkeypatch.setattr(gi, "_cli_vault_path", None)
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), *arguments, "--from", "x.jpg"]
+    )
+
+    gi.main()
+
+    assert seen == ["x.jpg"]
+
+
+def test_main_rejects_from_without_edit_or_fix(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), "all", "--from", "x.jpg"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_from_outside_missing_output_dir_saves_result(
+    generate_illustrations, monkeypatch, tmp_path, mode
+):
+    # --from works before illustrations/ exists; the paid edit is not lost.
+    gi = generate_illustrations
+    source = tmp_path / "elsewhere.jpg"
+    source.write_bytes(b"experiment")
+    output_dir = tmp_path / "illustrations"
+    inputs = []
+    _stub_edit(gi, monkeypatch, output_dir, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat", source=str(source))
+
+    assert inputs == [str(source)]
+    assert (output_dir / "slide-05-v2.png").read_bytes() == b"edited"
+
+
+def test_fix_empty_from_is_an_error_not_the_base(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_fix("ignored.yaml", 5, "change the hat", source="")
+
+    assert exc.value.code == 1
+    assert inputs == []
+
+
+def test_warning_ignores_non_images_and_dangling_links(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    gi = generate_illustrations
+    base = tmp_path / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    os.utime(base, (1_000, 1_000))
+    (tmp_path / "slide-05-v2.json").write_text("{}")
+    (tmp_path / "slide-05-v3.jpg").symlink_to(tmp_path / "gone.jpg")
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_main_rejects_empty_from_without_edit_or_fix(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    monkeypatch.setattr(gi.sys, "argv", ["generate", str(outline), "all", "--from", ""])
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+
+
+def test_from_experiment_in_versioned_parent_dir_is_never_overwritten(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    # A "-v1" parent directory and a "-vintage" file are not slide versions.
+    gi = generate_illustrations
+    output_dir = tmp_path / "talk-v1" / "illustrations"
+    output_dir.mkdir(parents=True)
+    base = output_dir / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    os.utime(base, (1_000, 1_000))
+    experiment = output_dir / "slide-05-v2.png"
+    experiment.write_bytes(b"experiment")
+    os.utime(experiment, (500, 500))
+    vintage = output_dir / "slide-05-vintage.jpg"
+    vintage.write_bytes(b"not a version")
+    os.utime(vintage, (2_000, 2_000))
+    inputs = []
+    _stub_edit(gi, monkeypatch, output_dir, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat", source=str(experiment))
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(experiment), str(base)]
+    assert experiment.read_bytes() == b"experiment"
+    assert (output_dir / "slide-05-v3.png").read_bytes() == b"edited"
+    assert (output_dir / "slide-05-v4.png").read_bytes() == b"edited"
+    warning = capsys.readouterr().err
+    assert "slide-05-v3.png newer" in warning
+    assert "vintage" not in warning
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--fix", "5", "hat", "--build", "5"],
+        ["--edit", "5", "hat", "--fix", "5", "hat"],
+        ["--fix", "5", "hat", "--compare", "5"],
+        ["--fix", "5", "hat", "--compare", "0"],
+        ["--edit", "5", "hat", "--check-style-explore"],
+    ],
+)
+def test_main_rejects_from_with_conflicting_actions(
+    generate_illustrations, monkeypatch, tmp_path, arguments
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    called = []
+    for mode in ("run_fix", "run_edit", "run_build", "run_compare"):
+        monkeypatch.setattr(gi, mode, lambda *a, **kw: called.append(a))
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), *arguments, "--from", "x.jpg"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+    assert called == []
