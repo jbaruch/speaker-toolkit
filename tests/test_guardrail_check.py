@@ -484,6 +484,8 @@ def test_data_attribution_passes_years_and_times(
         "1500 second timeout",
         "1500 test cases",
         "1500 developer accounts",
+        "1500 3D printers",
+        "1500 .NET developers",
         "A worn 1944 field manual",
         "REVIEW TOOLING (1944 MODEL)",
         "1944 marks a turning point",
