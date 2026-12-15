@@ -477,6 +477,8 @@ def test_data_attribution_passes_years_and_times(
         "1500 developers",
         "2024 users",
         "1944 kg",
+        "1500 byte payload limit",
+        "1500 second timeout",
         "1944 marks a turning point",
         "In 2018 Kubernetes shipped",
     ],

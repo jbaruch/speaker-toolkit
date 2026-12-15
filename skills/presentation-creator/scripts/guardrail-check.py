@@ -312,7 +312,7 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     maybe_count_re = re.compile(
         r"""
         \b(?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
-        \d{4}\s+(?:[^\W\d_]+s|people|[kmg]b|ms|kg|km)\b
+        \d{4}\s+(?:[^\W\d_]+s|people|[kmg]b|ms|kg|km|byte|second|minute|day)\b
         """,
         re.IGNORECASE | re.VERBOSE,
     )
