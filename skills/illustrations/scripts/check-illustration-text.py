@@ -16,8 +16,8 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import defaultdict, deque
 from difflib import SequenceMatcher
-from itertools import chain, combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -44,9 +44,8 @@ from outline_schema import (  # noqa: E402  (path inserted above)
     require_current_outline,
 )
 
-# Issue #632 calibration, using the top Vision candidate for each OCR line.
 MATCH_RATIO = 0.80
-MAX_LINES = 4
+MIN_FUZZY_LENGTH = 5
 _NON_TEXT = re.compile(r"[^A-Z0-9%@#]")
 _IMAGE_NAME = re.compile(r"slide-(\d+)(?:-v\d+)?\.(?:jpe?g|png|webp|gif)")
 
@@ -74,63 +73,60 @@ def _declared_text(slide: Slide, anchor: StyleAnchor | None) -> list[str]:
     return declared
 
 
-def _is_text_part(value: str, line: str) -> bool:
-    if line in value:
-        return True
-
-    matcher = SequenceMatcher(None, "", line, autojunk=False)
-    for width in range(1, len(value) + 1):
-        # Even a perfect alignment cannot overcome this length difference.
-        if 2 * min(width, len(line)) / (width + len(line)) < MATCH_RATIO:
-            continue
-        for start in range(len(value) - width + 1):
-            matcher.set_seq1(value[start : start + width])
-            if matcher.ratio() >= MATCH_RATIO:
-                return True
-    return False
-
-
 def diff_text(
     declared: list[str], ocr_lines: list[str], licence: int = 0
 ) -> dict[str, list[str]]:
-    """Assign ordered OCR fragments to declarations, longest first.
+    """Match word occurrences and group undeclared text by OCR line."""
+    expected: dict[str, deque[int]] = defaultdict(deque)
+    for declaration_index, value in enumerate(declared):
+        for word in value.split():
+            normalized = _NON_TEXT.sub("", word.upper())
+            if normalized:
+                expected[normalized].append(declaration_index)
 
-    Prefer higher scores, fewer lines, then earlier OCR positions. Each line
-    must individually fit somewhere in the declaration, so interleaved text
-    can be matched separately or reported as extra.
-    """
-    expected = [_NON_TEXT.sub("", value.upper()) for value in declared]
-    lines = [_NON_TEXT.sub("", line.upper()) for line in ocr_lines]
-    found: set[int] = set()
-    covered: set[int] = set()
-    for i in sorted(range(len(expected)), key=lambda i: -len(expected[i])):
-        value = expected[i]
-        eligible = [
-            j
-            for j, line in enumerate(lines)
-            if line and j not in covered and _is_text_part(value, line)
-        ]
-        groups = chain.from_iterable(
-            combinations(eligible, size) for size in range(1, MAX_LINES + 1)
-        )
-        best: tuple[int, ...] = ()
-        best_score = 0.0
-        for group in groups:
-            text = "".join(lines[j] for j in group)
-            score = SequenceMatcher(None, value, text, autojunk=False).ratio()
-            if score >= MATCH_RATIO and score > best_score:
-                best = group
-                best_score = score
-                if score == 1.0:
-                    break
-        if best:
-            found.add(i)
-            covered.update(best)
-    unmatched = [
-        line for i, line in enumerate(ocr_lines) if lines[i] and i not in covered
-    ]
+    lines = [line.split() for line in ocr_lines]
+    unmatched_ocr: dict[str, deque[tuple[int, int]]] = defaultdict(deque)
+    for line_index, words in enumerate(lines):
+        for word_index, word in enumerate(words):
+            normalized = _NON_TEXT.sub("", word.upper())
+            if not normalized:
+                continue
+            if expected.get(normalized):
+                expected[normalized].popleft()
+            else:
+                unmatched_ocr[normalized].append((line_index, word_index))
+
+    # Score unique word pairs once. Break ties by normalized spelling and
+    # consume repeated occurrences in input order.
+    candidates: list[tuple[float, str, str]] = []
+    fuzzy_ocr = [word for word in unmatched_ocr if len(word) >= MIN_FUZZY_LENGTH]
+    for expected_word, occurrences in expected.items():
+        if not occurrences or len(expected_word) < MIN_FUZZY_LENGTH:
+            continue
+        for ocr_word in fuzzy_ocr:
+            matcher = SequenceMatcher(None, expected_word, ocr_word, autojunk=False)
+            if matcher.real_quick_ratio() <= MATCH_RATIO:
+                continue
+            score = matcher.ratio()
+            # A single substitution in a five-letter word reaches 0.80
+            # and can conceal a different word, such as DRAFT for CRAFT.
+            if score > MATCH_RATIO:
+                candidates.append((-score, expected_word, ocr_word))
+    for _, expected_word, ocr_word in sorted(candidates):
+        while expected[expected_word] and unmatched_ocr[ocr_word]:
+            expected[expected_word].popleft()
+            unmatched_ocr[ocr_word].popleft()
+
+    missing = {index for occurrences in expected.values() for index in occurrences}
+    remaining = sorted(
+        position for positions in unmatched_ocr.values() for position in positions
+    )
+    extra_words: dict[int, list[str]] = defaultdict(list)
+    for line_index, word_index in remaining:
+        extra_words[line_index].append(lines[line_index][word_index])
+    unmatched = [" ".join(words) for words in extra_words.values()]
     return {
-        "misses": [value for i, value in enumerate(declared) if i not in found],
+        "misses": [value for i, value in enumerate(declared) if i in missing],
         "extras": unmatched[licence:],
         "licensed": unmatched[:licence],
     }

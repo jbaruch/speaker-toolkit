@@ -15,56 +15,85 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "illustrations" / "sc
 review = _import_script(
     SCRIPTS / "check-illustration-text.py", "check_illustration_text"
 )
+OVERLAP_DECLARATIONS = [f"CONTROL PANEL {i}" for i in range(10)]
+OVERLAP_OCR = list("CONTROLPAN") * 3
 
 
 def test_matcher_reports_both_directions_and_keeps_repeated_text_visible():
     actual = review.diff_text(
-        ["Reset the main switch", "A#12 @ 90%", "ABCDE", "Missing item"],
-        ["Reset the", "main", "swltch", "a #12@90%", "ABCDF", "abcdf", "DRAFT"],
+        ["Reset the main switch", "A#12 @ 90%", "ABCDEF", "Missing item"],
+        ["Reset the", "main", "swltch", "a#12 @ 90%", "ABCDEG", "abcdeg", "DRAFT"],
     )
     assert actual == {
         "misses": ["Missing item"],
-        "extras": ["abcdf", "DRAFT"],
+        "extras": ["abcdeg", "DRAFT"],
         "licensed": [],
     }
 
 
 @pytest.mark.parametrize(
-    "declared,ocr_lines,extras",
+    "declared,ocr_lines,misses,extras",
     [
-        (["RELEASE CHECKLIST"], ["RELEASE", "DRAFT", "CHECKLIST"], ["DRAFT"]),
-        (["TOP", "TOP SECRET"], ["TOP", "SECRET", "TOP"], []),
-        (["CONTROL PANEL", "ON"], ["CONTROL", "ON", "PANEL"], []),
+        (["RELEASE CHECKLIST"], ["RELEASE", "DRAFT", "CHECKLIST"], [], ["DRAFT"]),
+        (["TOP", "TOP SECRET"], ["TOP", "SECRET", "TOP"], [], []),
+        (["CONTROL PANEL", "ON"], ["CONTROL", "ON", "PANEL"], [], []),
+        (["TOP SECRET", "TOP LEVEL"], ["TOP", "LEVEL", "TOP", "SECRET"], [], []),
+        (
+            ["RELEASE INSTRUCTIONS", "ON"],
+            ["RELEASE", "ON", "INSTRUCTIONS DRAFT"],
+            [],
+            ["DRAFT"],
+        ),
+        (
+            ["FINAL CRAFT REVIEW", "ON"],
+            ["FINAL", "ON", "DRAFT", "REVIEW"],
+            ["FINAL CRAFT REVIEW"],
+            ["DRAFT"],
+        ),
+        (OVERLAP_DECLARATIONS, OVERLAP_OCR, OVERLAP_DECLARATIONS, OVERLAP_OCR),
     ],
-    ids=["undeclared-stamp", "shared-prefix", "interleaved-label"],
+    ids=[
+        "undeclared-stamp",
+        "shared-prefix",
+        "interleaved-label",
+        "reordered-shared-prefix",
+        "extra-on-matched-line",
+        "fuzzy-cutoff",
+        "many-overlapping-fragments",
+    ],
 )
-def test_matcher_assigns_only_lines_belonging_to_each_declaration(
-    declared, ocr_lines, extras
+def test_matcher_compares_words_independently_of_lines(
+    declared, ocr_lines, misses, extras
 ):
     assert review.diff_text(declared, ocr_lines) == {
-        "misses": [],
+        "misses": misses,
         "extras": extras,
         "licensed": [],
     }
 
 
-def test_matcher_limits_line_windows_and_does_not_spend_licence_on_matched_lines():
+def test_matcher_applies_licence_to_lines_with_unmatched_words():
     actual = review.diff_text(
         ["ALPHA BRAVO CHARLIE DELTA", "ONE TWO THREE FOUR FIVE"],
-        ["Alpha", "Bravo", "Charlie", "Delta", "Fictional sign", "Extra seal"],
+        ["Alpha", "Bravo Fictional Charlie sign!", "Delta", "Extra seal"],
         licence=1,
     )
     assert actual == {
         "misses": ["ONE TWO THREE FOUR FIVE"],
         "extras": ["Extra seal"],
-        "licensed": ["Fictional sign"],
+        "licensed": ["Fictional sign!"],
     }
-    actual = review.diff_text(
-        ["AAAA BBBB CCCC DDDD EEEE"],
-        ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"],
-    )
-    # Four equal-length chunks already score over 0.80. A fifth cannot be consumed.
-    assert actual["extras"] == ["EEEE"]
+
+
+def test_matcher_prefers_exact_matches_then_the_best_fuzzy_ratio():
+    assert review.diff_text(
+        ["ABCDEFGH", "ABCDEFGHIJ", "ON", "WORD"],
+        ["ABCDEFXH", "ABCDEFG", "ABCDEFGHIJ", "NO WOR", "!!!"],
+    ) == {
+        "misses": ["ON", "WORD"],
+        "extras": ["ABCDEFXH", "NO WOR"],
+        "licensed": [],
+    }
 
 
 def _outline(tmp_path, composition, *, footer_style=False):

@@ -179,11 +179,13 @@ declare its text as a label or in the footer. The checker covers the illustratio
 layer. Review title overlays and intermediate build frames visually.
 
 Stdout is a JSON array with `slide`, `image`, `misses`, `extras`, and
-`licensed` per reviewed image. Compare missing and extra text with the image
-before choosing a correction. Inspect the text in `licensed` against the author's
-intent. OCR can miss or misread stylized text and cannot verify placement or
-size. If a footer is stamped during deck application, the checker uses a
-temporary preview and leaves the illustration intact.
+`licensed` per reviewed image. `misses` lists declarations with missing words.
+`extras` and `licensed` show undeclared words grouped by OCR line, with the
+text licence applied to those groups. Compare the report with the image and
+the author's intent before choosing a correction. OCR can miss or misread
+stylized text and cannot verify placement or size. If a footer is stamped during
+deck application, the checker uses a temporary preview and leaves the
+illustration intact.
 
 - Exit `0` means the check completed without text differences.
 - Exit `1` means at least one image has a miss or extra.
