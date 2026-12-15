@@ -48,8 +48,10 @@ from outline_schema import (  # noqa: E402  (path inserted above)
 
 MATCH_RATIO = 0.80
 MIN_FUZZY_LENGTH = 5
-# Letters and digits in any script, plus the symbols footers carry.
-_TEXT_TOKEN = re.compile(r"[^\W_]+|[%@#]")
+# Runs of letters and digits in any script; every other visible character is
+# a token of its own. Words and symbols ($, %, @, #, ©, →) are compared;
+# punctuation counts only for a declaration made of nothing else.
+_TEXT_TOKEN = re.compile(r"[^\W_]+|[^\w\s]")
 _IMAGE_NAME = re.compile(r"slide-(\d+)(?:-v\d+)?\.(?:jpe?g|png|webp|gif)")
 OcrPosition = tuple[int, int, int]
 DeclarationOccurrence = tuple[str, int]
@@ -151,6 +153,20 @@ def _fold(text: str) -> str:
     return "".join(_fold_char(char) for char in text)
 
 
+def _is_punctuation(token: str) -> bool:
+    return (
+        len(token) == 1
+        and unicodedata.category(token).startswith("P")
+        and (token not in "%@#")
+    )
+
+
+def _declared_tokens(value: str) -> list[str]:
+    tokens = _TEXT_TOKEN.findall(_fold(value))
+    # A declaration of punctuation alone ("!!!") is still compared.
+    return [t for t in tokens if not _is_punctuation(t)] or tokens
+
+
 def _extra_fragments(
     word: str, tokens: list[re.Match[str]], indices: list[int]
 ) -> list[str]:
@@ -181,7 +197,7 @@ def diff_text(
     """Match token occurrences and group undeclared text by OCR line."""
     expected: dict[str, deque[int]] = defaultdict(deque)
     for declaration_index, value in enumerate(declared):
-        for token in _TEXT_TOKEN.findall(_fold(value)):
+        for token in _declared_tokens(value):
             expected[token].append(declaration_index)
 
     # Keep source words and token spans so extras retain their OCR spelling.
@@ -204,17 +220,24 @@ def diff_text(
     fuzzy_matches = _match_fuzzy(expected, unmatched_ocr)
 
     missing = {index for occurrences in expected.values() for index in occurrences}
+    # Unmatched punctuation is OCR noise, not undeclared text.
     remaining = sorted(
         position
-        for positions in unmatched_ocr.values()
+        for spelling, positions in unmatched_ocr.items()
+        if not _is_punctuation(spelling)
         for position in positions
         if position not in fuzzy_matches
     )
     extra_words: dict[int, list[str]] = defaultdict(list)
     for (line_index, word_index), positions in groupby(remaining, key=lambda p: p[:2]):
         word, tokens = lines[line_index][word_index]
-        indices = [token_index for _, _, token_index in positions]
-        extra_words[line_index].extend(_extra_fragments(word, tokens, indices))
+        # Cut fragments around words and symbols; punctuation stays attached.
+        kept = [i for i, token in enumerate(tokens) if not _is_punctuation(token[0])]
+        unmatched_indices = {token_index for _, _, token_index in positions}
+        indices = [n for n, i in enumerate(kept) if i in unmatched_indices]
+        extra_words[line_index].extend(
+            _extra_fragments(word, [tokens[i] for i in kept], indices)
+        )
     unmatched = [" ".join(words) for words in extra_words.values()]
     return {
         "misses": [value for i, value in enumerate(declared) if i in missing],

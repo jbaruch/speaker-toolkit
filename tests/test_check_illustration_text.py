@@ -181,8 +181,23 @@ def _mock_macos(monkeypatch):
             ["Cafe\u0301-B"],
             {"misses": [], "extras": ["Cafe\u0301"], "licensed": []},
         ),
+        (["$"], [], {"misses": ["$"], "extras": [], "licensed": []}),
+        (["TITLE"], ["TITLE", "$"], {"misses": [], "extras": ["$"], "licensed": []}),
+        (["!!!"], [], {"misses": ["!!!"], "extras": [], "licensed": []}),
+        (["$5"], ["$5"], {"misses": [], "extras": [], "licensed": []}),
+        (["TITLE"], ["TITLE."], {"misses": [], "extras": [], "licensed": []}),
     ],
-    ids=["missing-cyrillic", "extra-japanese", "accent-folded", "combining-mark"],
+    ids=[
+        "missing-cyrillic",
+        "extra-japanese",
+        "accent-folded",
+        "combining-mark",
+        "missing-symbol",
+        "extra-symbol",
+        "missing-punctuation-only",
+        "symbol-with-digit",
+        "punctuation-noise",
+    ],
 )
 def test_matcher_handles_non_ascii_text(declared, ocr_lines, expected):
     assert review.diff_text(declared, ocr_lines) == expected
