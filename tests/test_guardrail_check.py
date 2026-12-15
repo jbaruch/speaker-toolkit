@@ -467,7 +467,14 @@ def test_sourced_claim_in_label_passes_attribution(
 
 @pytest.mark.parametrize(
     "label",
-    ["Source:", "Citation: ", "According to", "https://", "LAUNCH (2024)"],
+    [
+        "Source:",
+        "Citation: ",
+        "According to",
+        "https://",
+        "https://x..",
+        "LAUNCH (2024)",
+    ],
 )
 def test_label_marker_without_a_source_name_does_not_cite(
     guardrail_check, outline_schema, base_data, label
@@ -486,6 +493,10 @@ def test_label_marker_without_a_source_name_does_not_cite(
         "Source: Gartner",
         "According to JetBrains",
         "https://www.jetbrains.com/lp/devecosystem-2024/",
+        "source: 451 Research",
+        "Source: 3M",
+        'Source: "Gartner"',
+        "Sources: Gartner",
     ],
 )
 def test_label_with_a_named_source_cites(

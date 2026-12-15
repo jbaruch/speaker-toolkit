@@ -142,6 +142,11 @@ Survey data without visible source attribution creates credibility risk.
 - [ ] Citation ID if available
 - [ ] No orphaned percentages without context ("84% of developers..." — 84% of what survey?)
 
+The script flags numeric claims in slide text and declared labels. Declared labels
+count as a source only with a marker and text (`Source: Gartner`) or a URL. The
+script cannot tell a real source from a placeholder such as `Source: TBD`, so confirm
+the named source yourself.
+
 ```
 [PASS/FAIL] Data attribution: {N} data slides checked, {M} missing sources
             Slides needing sources: {list}

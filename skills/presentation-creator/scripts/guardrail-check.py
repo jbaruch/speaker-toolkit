@@ -307,11 +307,13 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         r"\bstudy\b|\baccording to\b|https?://",
         re.IGNORECASE,
     )
-    # A label cites only with a marker followed by a named source.
+    # A label cites with a marker followed by text, or a URL with a domain.
+    # Like source_re, this is a heuristic: it cannot judge whether the named
+    # source is real, so a placeholder such as "Source: TBD" still passes.
     label_source_re = re.compile(
-        r"\b(?:source|citation)\s*:\s*[^\W\d_]{2,}"
-        r"|\baccording to\s+[^\W\d_]{2,}"
-        r"|https?://[\w-]+\.[\w.-]+",
+        r"\b(?:sources?|citation)\s*:\s*\S"
+        r"|\baccording to\s+\w"
+        r"|https?://[\w-]+(?:\.[\w-]+)+",
         re.IGNORECASE,
     )
     missing: list[int] = []
