@@ -1,5 +1,5 @@
 ---
-schema_version: 3
+schema_version: 4
 # Minimal realistic outline fixture.
 # Exercises: single speaker (no `speaker:` on lines), three chapters,
 # builds expansion, EXCEPTION format with justification, opening-punch

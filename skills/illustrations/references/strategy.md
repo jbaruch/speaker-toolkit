@@ -112,7 +112,8 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
   modes: **model-rendered** (Bleed) bakes it into every image, so exact small
   text may be approximated and need a re-roll or `--edit` touch-up;
   **stamped** (Bleed, stamped footer) leaves it out of generation and stamps it
-  identically after, per Step 9.
+  identically after, per Step 9. Confirm the footer mode with the speaker
+  after they see the Step 8 model-drawn preview.
 
 ## Step 6: Narrow the Model Shortlist
 
@@ -210,7 +211,9 @@ and model are picked together.
    candidate styles with their per-format anchor paragraphs, and one
    representative slide per format (central to the deck's concept, not the title
    slide, not an edge case; each slide must already have a complete `[STYLE
-   ANCHOR]. <scene description>` Image prompt). Schema:
+   ANCHOR]. <scene description>` Image prompt). For poster grids, set the
+   captured text as `footer` and each candidate's `footer_treatment` to suit its
+   palette, such as deep navy ink on cream paper. See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
    ```bash
@@ -241,10 +244,11 @@ When the composition is poster-theatrical, also set
 `style_anchor.composition: poster-theatrical`,
 `style_anchor.embedded_footer: <footer text>`, and
 `style_anchor.text_treatment: <how the baked title renders>` (e.g. "glowing
-hand-script neon on an in-scene surface"). Generation reads these to embed the
-title (and a model-rendered footer, in one fixed editorial style) into each
-image and skip safe zones; apply and deck-build read them to
-leave titles/footers off the slide (QR only). Standard-overlay decks omit all three.
+hand-script neon on an in-scene surface"). Copy the chosen candidate's
+`footer_treatment` and any cap heights into `style_anchor`. Generation embeds the
+title and any model-rendered footer in each image without safe zones. Apply
+and deck-build use the images as backgrounds and add only the QR code as a
+shape. Standard-overlay decks omit these fields.
 
 The anchor owns everything that must stay consistent: the per-format style, the
 `text_treatment`, and the full `embedded_footer`. The per-slide `image_prompt`
@@ -253,12 +257,12 @@ string — never the text styling. `text_overlay: "none"` bakes no title (a
 title-free plate such as a speaker bio) while the footer is still applied,
 model-rendered or stamped; an absent `text_overlay` bakes the slide's `title`.
 Putting the treatment in the anchor is what keeps every baked title consistent
-across the deck. A model-rendered footer uses one fixed editorial style instead,
-and a stamped footer takes its styling from `footer_style`.
+across the deck. `footer_treatment` replaces the default model-rendered footer
+styling. A stamped footer uses `footer_style`.
 
 An image model rendering the same literal footer still varies its font, size,
 spacing and baseline from slide to slide. To take the footer out of its hands
-(Step 5's "Bleed, stamped footer" choice), also set `style_anchor.footer_style` (fields and defaults:
+(the confirmed "Bleed, stamped footer" choice), also set `style_anchor.footer_style` (fields and defaults:
 `skills/presentation-creator/scripts/outline_schema.py` `FooterStyle`; `{}`
 takes them all). Generation then reserves a quiet strip at the bottom and
 renders no footer, and `{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py`

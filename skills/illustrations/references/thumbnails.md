@@ -186,7 +186,11 @@ Apply other speaker preferences from `publishing_process.thumbnail`:
 
 The script (per invocation, runs once per `--aesthetic`):
 
-- Sends slide image + speaker photo + prompt to Gemini as multimodal input.
+- Sends slide image + speaker photo + prompt to Gemini and requests 16:9.
+- Uses the registered Gemini size for composition, which is 2K for Nano Banana 3
+  and Gemini 3 Pro Image. Use the 2K default and pass `--image-size 4K` only
+  when the speaker asks. The flag also accepts `1K` or `2K`. A size rejection
+  exits with the API error.
 - Uses the researched prompt strategy per the chosen aesthetic.
 - Validates output: exactly 1280×720, <2MB, PNG preferred.
 - Saves to the specified output path; without `--output`, its default filename

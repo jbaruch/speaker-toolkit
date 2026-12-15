@@ -47,6 +47,7 @@ Requires for API-selected renders only:
 import argparse
 import base64
 import glob
+import hashlib
 import io
 import json
 import math
@@ -67,6 +68,7 @@ from image_lane_contract import ImageLaneError
 from image_provider import (
     ImageProviderOptions,
     ImageRender,
+    add_gemini_image_size_argument,
     add_image_lane_arguments,
     render_cli,
     select_image_lane,
@@ -75,10 +77,13 @@ from model_registry import (
     COMPARE_MODELS,
     GEMINI_API_BASE,
     OPENAI_API_BASE,
+    SLIDE_ASPECT_RATIO,
+    gemini_image_size,
     is_supported_model,
     resolve_model_id,
 )
 from style_catalog import (
+    CATALOG_CANDIDATE_VERSIONS,
     CatalogError,
     decode as decode_catalog_json,
     read_bytes as read_catalog_bytes,
@@ -109,17 +114,24 @@ import outline_schema  # noqa: E402  (path appended above)
 # from there; resolve_model_id() maps baked codenames (e.g. nano-banana-pro) to
 # the canonical API id before dispatch.
 
-# Per-format sizing for vendors that take explicit size / aspect-ratio
-# params. Gemini infers aspect from prompt hints, so it doesn't appear
-# here. The "FULL" entry is also the unknown-format fallback.
+# Per-format sizing for each vendor. The "FULL" entry is also the
+# unknown-format fallback.
 #   openai_size:  gpt-image-* accepts 2048x1152 (true 16:9) and
 #                 1024x1536 (true 2:3 portrait).
 #   imagen_aspect: Imagen :predict accepts 1:1, 9:16, 16:9, 3:4, 4:3.
 #                  3:4 is closest to the IMG+TXT 2:3 anchor (Imagen
 #                  has no native 2:3).
 FORMAT_SIZING = {
-    "FULL": {"openai_size": "2048x1152", "imagen_aspect": "16:9"},
-    "IMG+TXT": {"openai_size": "1024x1536", "imagen_aspect": "3:4"},
+    "FULL": {
+        "openai_size": "2048x1152",
+        "imagen_aspect": SLIDE_ASPECT_RATIO,
+        "gemini_aspect": SLIDE_ASPECT_RATIO,
+    },
+    "IMG+TXT": {
+        "openai_size": "1024x1536",
+        "imagen_aspect": "3:4",
+        "gemini_aspect": "2:3",
+    },
 }
 OPENAI_DEFAULT_SIZE = FORMAT_SIZING["FULL"]["openai_size"]
 IMAGEN_DEFAULT_ASPECT = FORMAT_SIZING["FULL"]["imagen_aspect"]
@@ -190,7 +202,7 @@ POSTER_EMBED_DIRECTIVE_TEMPLATE = (
 # Fallback when the style anchor declares no text_treatment. The anchor's
 # text_treatment (when set) makes every baked title render identically; without
 # it the model picks a treatment per call, so titles drift between slides. The
-# footer never takes it: POSTER_FOOTER_BLOCK_TEMPLATE fixes its style.
+# footer uses its own editorial lettering and ink directive.
 DEFAULT_POSTER_TEXT_TREATMENT = (
     "painted, carved, printed, lit, woven, or sculpted into the composition in "
     "the artwork's own lettering and materials"
@@ -202,15 +214,18 @@ DEFAULT_POSTER_TEXT_TREATMENT = (
 # model renders the footer; with `footer_style` set the footer is stamped after
 # generation (footer_stamp.py) and the prompt reserves a quiet strip instead.
 POSTER_FOOTER_BLOCK_TEMPLATE = (
-    " FOOTER -- EXACT DECK-WIDE SPECIFICATION: Along the extreme bottom edge, "
-    "render one centered single-line footer with the exact literal text {footer}. "
+    " FOOTER -- EXACT DECK-WIDE SPECIFICATION: {placement} "
+    "single-line footer with the exact literal text {footer}. {styling} "
+    "Preserve capitalization and spelling exactly. Do not render any other footer text."
+)
+DEFAULT_POSTER_FOOTER_PLACEMENT = "Along the extreme bottom edge, render one centered"
+DEFAULT_POSTER_FOOTER_STYLING = (
     "Use the same sober sans-serif type treatment on every slide: medium weight, "
     "small but clearly legible, off-white ink, no outline, no drop shadow, no "
     "box, no icon, no logo, no decorative breaks, no perspective distortion, and "
     "no wrapping. Keep one consistent baseline 3.8% above the lower edge. The "
     "footer must occupy approximately 82% of the slide width and must look like "
-    "stable editorial page furniture, not part of the scene. Preserve "
-    "capitalization and spelling exactly. Do not render any other footer text."
+    "stable editorial page furniture, not part of the scene."
 )
 POSTER_FOOTER_STRIP_TEMPLATE = (
     " FOOTER STRIP -- CRITICAL COMPOSITION RULE: Keep the bottom {strip:.0f}% of "
@@ -295,6 +310,9 @@ def parse_outline(path):
                 poster_title_text; `reference_images` holds absolute paths)
             composition: str | None — "poster-theatrical" or None (standard)
             embedded_footer: str | None — poster-theatrical baked footer
+            footer_treatment: str | None — styling for the model-rendered footer
+            title_cap_height_pct / footer_cap_height_pct: optional poster text size
+            style_references: list[str] — absolute deck reference image paths
             text_treatment: str | None — anchor's baked-text rendering style
 
     Build steps map to the generator's backwards-chaining view: each step's
@@ -310,6 +328,7 @@ def parse_outline(path):
     """
     outline = outline_schema.load_outline_partial(path)
     anchor = outline.style_anchor
+    talk_dir = os.path.dirname(os.path.abspath(path))
 
     # `conventions` holds the deck-wide, generation-relevant style rules
     # (palette constraints, sequential numbering, recurring motifs — see
@@ -339,6 +358,13 @@ def parse_outline(path):
             anchor.composition.value if anchor and anchor.composition else None
         ),
         "embedded_footer": anchor.embedded_footer if anchor else None,
+        "footer_treatment": anchor.footer_treatment if anchor else None,
+        "title_cap_height_pct": anchor.title_cap_height_pct if anchor else None,
+        "footer_cap_height_pct": anchor.footer_cap_height_pct if anchor else None,
+        "style_references": [
+            str(outline_schema.reference_image_path(entry, talk_dir))
+            for entry in (anchor.style_references if anchor else [])
+        ],
         "footer_style": (
             anchor.footer_style.model_dump() if anchor and anchor.footer_style else None
         ),
@@ -368,7 +394,6 @@ def parse_outline(path):
             slide_data["text"] = text
         if slide.reference_images:
             # The loader already proved each one exists and decodes.
-            talk_dir = os.path.dirname(os.path.abspath(path))
             slide_data["reference_images"] = [
                 str(outline_schema.reference_image_path(entry, talk_dir))
                 for entry in slide.reference_images
@@ -454,7 +479,15 @@ def poster_title_text(slide):
 
 
 def apply_poster_embed_directive(
-    prompt, title_text, footer_text, text_treatment=None, footer_style=None
+    prompt,
+    title_text,
+    footer_text,
+    text_treatment=None,
+    footer_style=None,
+    *,
+    footer_treatment=None,
+    title_cap_height_pct=None,
+    footer_cap_height_pct=None,
 ):
     """Append the poster-theatrical EMBEDDED TEXT directive to a prompt.
 
@@ -464,11 +497,11 @@ def apply_poster_embed_directive(
     negative space is reserved. See skills/illustrations/references/title-overlay-rules.md.
 
     `text_treatment` is the style anchor's per-deck rendering directive (how
-    baked text looks); passing the same value on every slide keeps titles and
-    footers visually consistent. When None, a generic treatment is used.
+    baked titles look). Passing the same value on every slide keeps titles
+    visually consistent. When None, a generic treatment is used.
 
     The footer follows the title: the canonical deck-wide block when the model
-    renders it, or, with `footer_style` (the anchor's stamped-footer contract),
+    renders it using `footer_treatment` if supplied, or, with `footer_style`,
     a reserved quiet strip and no footer text at all. Both close with the
     no-invented-text instruction. Idempotent: an existing EMBEDDED TEXT block,
     and everything appended after it, is replaced.
@@ -493,6 +526,11 @@ def apply_poster_embed_directive(
             treatment=treatment,
             footer_clause="",
         )
+        if title_cap_height_pct is not None:
+            directive += (
+                f" Give the title a cap height of about {title_cap_height_pct:g}% "
+                "of the frame height."
+            )
     if footer_text and footer_style is not None:
         directive += POSTER_FOOTER_STRIP_TEMPLATE.format(
             strip=reserved_strip_pct(footer_text, footer_style)
@@ -501,8 +539,21 @@ def apply_poster_embed_directive(
         # Verbatim: a JSON string delimits the footer and escapes its quotes
         # without changing a character of it.
         directive += POSTER_FOOTER_BLOCK_TEMPLATE.format(
-            footer=json.dumps(footer_text, ensure_ascii=False)
+            footer=json.dumps(footer_text, ensure_ascii=False),
+            placement="Render one"
+            if footer_treatment
+            else DEFAULT_POSTER_FOOTER_PLACEMENT,
+            styling=(
+                f"No wrapping. Footer treatment: {footer_treatment.rstrip('.')}."
+                if footer_treatment
+                else DEFAULT_POSTER_FOOTER_STYLING
+            ),
         )
+        if footer_cap_height_pct is not None:
+            directive += (
+                f" Give the footer a cap height of about {footer_cap_height_pct:g}% "
+                "of the frame height."
+            )
     return prompt + directive + POSTER_NO_INVENTED_TEXT
 
 
@@ -572,6 +623,65 @@ def apply_likeness_directive(prompt):
     return prompt + LIKENESS_REFERENCE_DIRECTIVE
 
 
+def _slide_prompt_and_references(outline, slide):
+    """Compose the fresh-slide request shared by generation and comparison."""
+    poster = outline.get("composition") == POSTER_COMPOSITION
+    fmt = (
+        "FULL"
+        if poster
+        else effective_slide_format(slide["format"], slide.get("safe_zone"))
+    )
+    prompt = resolve_prompt(slide["prompt"], fmt, outline["anchors"])
+    if poster:
+        prompt = apply_poster_embed_directive(
+            prompt,
+            poster_title_text(slide),
+            outline.get("embedded_footer"),
+            outline.get("text_treatment"),
+            outline.get("footer_style"),
+            footer_treatment=outline.get("footer_treatment"),
+            title_cap_height_pct=outline.get("title_cap_height_pct"),
+            footer_cap_height_pct=outline.get("footer_cap_height_pct"),
+        )
+    else:
+        prompt = apply_safe_zone_directive(prompt, slide.get("safe_zone"))
+
+    likeness = slide.get("reference_images", [])
+    style = outline.get("style_references", [])
+    if likeness and style:
+        prompt += (
+            f" Attachment order: the first {len(likeness)} for likeness, "
+            f"followed by {len(style)} deck style reference(s)."
+        )
+    if likeness:
+        prompt = apply_likeness_directive(prompt)
+    if style:
+        subject = (
+            "The attached reference image is another slide from this same deck."
+            if len(style) == 1
+            else "The attached reference images are other slides from this same deck."
+        )
+        source = "it" if len(style) == 1 else "them"
+        prompt += (
+            f" {subject} Match {'its' if len(style) == 1 else 'their'} drawing style "
+            f"and paper, draw any recurring characters exactly as they appear in {source}"
+        )
+        footer_style = outline.get("footer_style")
+        if poster and outline.get("embedded_footer") and footer_style is None:
+            prompt += (
+                f", and copy {'its' if len(style) == 1 else 'their'} footer exactly: "
+                "same text, typeface, size, colour, alignment and position. "
+                "Only the scene and title change."
+            )
+        else:
+            prompt += f". Do not render any footer or other text from {source}."
+            if poster and footer_style is not None:
+                prompt += (
+                    " Keep the reserved footer strip clear for the stamped footer."
+                )
+    return apply_compose_only_directive(prompt), fmt, [*likeness, *style]
+
+
 def effective_slide_format(slide_format, safe_zone):
     """Resolve the format that should drive vendor sizing.
 
@@ -628,6 +738,68 @@ def parse_slide_selection(args, available_slides, output_dir):
 
 
 # --- File Helpers ---
+
+
+def _gemini_geometry(slide_format, model, options):
+    override = options.gemini_image_size if options else None
+    return sizing_for(slide_format)["gemini_aspect"], gemini_image_size(model, override)
+
+
+def _geometry_receipt(image_path):
+    path = Path(image_path)
+    return path.with_name(f".{path.name}.gemini-geometry.json")
+
+
+_GEOMETRY_RECEIPT_VERSION = 1
+
+
+def _record_base_geometry(image_path, image_bytes, geometry):
+    """Retain the generation request for a later, separate --build run."""
+    receipt = _geometry_receipt(image_path)
+    temp = receipt.with_name(f"{receipt.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_text(
+            json.dumps(
+                {
+                    "schema_version": _GEOMETRY_RECEIPT_VERSION,
+                    "sha256": hashlib.sha256(image_bytes).hexdigest(),
+                    "geometry": geometry,
+                }
+            ),
+            encoding="utf-8",
+        )
+        temp.replace(receipt)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _read_base_geometry(image_path):
+    """Use the receipt only while it describes the current source bytes."""
+    path = _geometry_receipt(image_path)
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        version = receipt.get("schema_version") if isinstance(receipt, dict) else None
+        if type(version) is not int or version != _GEOMETRY_RECEIPT_VERSION:
+            raise ValueError("unsupported schema_version (expected integer 1)")
+        aspect, size = receipt["geometry"]
+        if aspect not in {
+            sizing["gemini_aspect"] for sizing in FORMAT_SIZING.values()
+        } or size not in (None, "1K", "2K", "4K"):
+            raise ValueError("invalid geometry")
+        if (
+            receipt["sha256"]
+            == hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
+        ):
+            return aspect, size
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(
+            f"  WARNING: Ignoring geometry receipt {path}: {exc}. "
+            "Using outline format and build image-size settings.",
+            file=sys.stderr,
+        )
+    return None
 
 
 def find_base_image(output_dir, slide_num):
@@ -897,23 +1069,31 @@ def _load_context(
 # --- Gemini API ---
 
 
-def _call_gemini(parts, model, api_key):
+def _call_gemini(
+    parts, model, api_key, *, aspect_ratio=SLIDE_ASPECT_RATIO, image_size=None
+):
     """Send parts to the Gemini generateContent API and extract the image.
 
     Args:
         parts: list of content parts (text, inlineData, etc.)
         model: Gemini model name
         api_key: API key
+        aspect_ratio: requested output aspect ratio
+        image_size: optional Gemini output size
 
     Returns:
         tuple (image_bytes, mime_type) on success, or (None, error_message) on failure.
     """
     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
 
+    image_config = {"aspectRatio": aspect_ratio}
+    if image_size is not None:
+        image_config["imageSize"] = image_size
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
             "responseModalities": ["TEXT", "IMAGE"],
+            "imageConfig": image_config,
         },
     }
 
@@ -1167,7 +1347,14 @@ def _call_openai_generate(prompt, model, api_key, size=OPENAI_DEFAULT_SIZE):
 
 
 def _call_openai_edit(
-    input_paths, prompt, model, api_key, size=OPENAI_DEFAULT_SIZE, mask_png=None
+    input_paths,
+    prompt,
+    model,
+    api_key,
+    size=OPENAI_DEFAULT_SIZE,
+    mask_png=None,
+    *,
+    style_reference_bytes=None,
 ):
     """Call OpenAI /images/edits with one or more input images.
 
@@ -1179,8 +1366,7 @@ def _call_openai_edit(
     field = "image" if len(input_paths) == 1 else "image[]"
     files = []
     for input_path in input_paths:
-        with open(input_path, "rb") as f:
-            image_bytes = f.read()
+        image_bytes = _reference_bytes(input_path, style_reference_bytes)
         ext = os.path.splitext(input_path)[1].lower()
         files.append(
             (field, os.path.basename(input_path), ext_to_mime(ext), image_bytes)
@@ -1222,15 +1408,30 @@ def _call_openai_edit(
 # --- Vendor-Agnostic Dispatchers ---
 
 
-def _inline_image_part(path):
+def _reference_bytes(path, style_reference_bytes):
+    if style_reference_bytes is not None and path in style_reference_bytes:
+        return style_reference_bytes[path]
+    return Path(path).read_bytes()
+
+
+def _inline_image_part(path, style_reference_bytes=None):
     """One Gemini generateContent part carrying a local image as inline data."""
-    with open(path, "rb") as f:
-        data = base64.b64encode(f.read()).decode("utf-8")
+    data = base64.b64encode(_reference_bytes(path, style_reference_bytes)).decode(
+        "utf-8"
+    )
     mime = ext_to_mime(os.path.splitext(path)[1].lower())
     return {"inlineData": {"mimeType": mime, "data": data}}
 
 
-def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
+def generate_image(
+    prompt,
+    model,
+    keys,
+    slide_format=None,
+    reference_images=(),
+    *,
+    style_reference_bytes=None,
+):
     """Generate a fresh image via the appropriate vendor endpoint.
 
     Args:
@@ -1240,10 +1441,12 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
         slide_format: outline format name (e.g. "FULL", "IMG+TXT") used to
             pick the per-vendor size / aspect-ratio param. Falls back to
             FULL (16:9 landscape) when None or unknown.
-        reference_images: absolute paths of likeness photos the model takes as
+        reference_images: absolute paths of likeness and deck reference images used as
             image inputs: OpenAI through /images/edits, Gemini as inline parts
             ahead of the prompt. Imagen has no image input and is refused. The
             render stays on the API lane (cli_likeness_reference_unverified).
+        style_reference_bytes: optional mapping of deck reference paths to bytes
+            captured before the run's first render.
 
     Returns:
         tuple (image_bytes, mime_type) on success, or (None, error_message) on failure.
@@ -1256,16 +1459,17 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             None,
             f"Reference images are not supported for Imagen models ({model}). "
             "Imagen has no image-input endpoint — bake a Gemini or OpenAI model, "
-            "or remove the slide's reference_images.",
+            "or remove the slide's reference_images and deck style_references.",
             None,
         )
     sizing = sizing_for(slide_format)
     width, height = sizing["openai_size"].split("x")
     size = (int(width), int(height))
+    options = getattr(keys, "options", None)
     try:
         lane = select_image_lane(
             model,
-            getattr(keys, "options", None),
+            options,
             operation="edit" if references else "generate",
             requested_size=size if family == "openai" else None,
             reference_count=len(references),
@@ -1284,7 +1488,12 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             return ImageRender(None, str(error), lane)
     if family == "openai" and references:
         data, detail = _call_openai_edit(
-            references, prompt, model, keys["openai"], size=sizing["openai_size"]
+            references,
+            prompt,
+            model,
+            keys["openai"],
+            size=sizing["openai_size"],
+            style_reference_bytes=style_reference_bytes,
         )
     elif family == "openai":
         data, detail = _call_openai_generate(
@@ -1295,13 +1504,27 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             prompt, model, keys["gemini"], aspect_ratio=sizing["imagen_aspect"]
         )
     else:
-        parts = [_inline_image_part(path) for path in references]
-        data, detail = _call_gemini(parts + [{"text": prompt}], model, keys["gemini"])
+        parts = [_inline_image_part(path, style_reference_bytes) for path in references]
+        aspect_ratio, image_size = _gemini_geometry(slide_format, model, options)
+        data, detail = _call_gemini(
+            parts + [{"text": prompt}],
+            model,
+            keys["gemini"],
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+        )
     return ImageRender(data, detail, lane)
 
 
 def edit_image(
-    input_path, edit_prompt, model, keys, slide_format=None, erase_region=None
+    input_path,
+    edit_prompt,
+    model,
+    keys,
+    slide_format=None,
+    erase_region=None,
+    *,
+    gemini_geometry=None,
 ) -> ImageRender:
     """Edit an existing image via the appropriate vendor endpoint.
 
@@ -1309,8 +1532,7 @@ def edit_image(
     unwanted additions and patch artifacts.
 
     Args:
-        slide_format: see generate_image — controls OpenAI edit size so
-            the output matches the source slide's geometry.
+        slide_format: see generate_image — controls the requested edit geometry.
         erase_region: optional normalized [x0,y0,x1,y1] box. When set, the edit
             is confined to that box — OpenAI gets a real edit mask, and for
             BOTH vendors the result is composited back over the prior frame so
@@ -1345,10 +1567,11 @@ def edit_image(
 
     width, height = sizing["openai_size"].split("x")
     size = (int(width), int(height))
+    options = getattr(keys, "options", None)
     try:
         lane = select_image_lane(
             model,
-            getattr(keys, "options", None),
+            options,
             operation="edit",
             requested_size=size if family == "openai" else None,
             reference_count=1,
@@ -1385,7 +1608,16 @@ def edit_image(
         # Gemini has no mask param, so it always regenerates the whole frame;
         # the composite below is what keeps its static background stable.
         parts = [_inline_image_part(input_path), {"text": edit_prompt}]
-        image_bytes, result = _call_gemini(parts, model, keys["gemini"])
+        aspect_ratio, image_size = gemini_geometry or _gemini_geometry(
+            slide_format, model, options
+        )
+        image_bytes, result = _call_gemini(
+            parts,
+            model,
+            keys["gemini"],
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+        )
 
     # Confine the change to the erase box: paste the edited region back over the
     # prior frame so everything outside it is the source pixels exactly (#90).
@@ -1634,6 +1866,18 @@ def enforce_render_gate(outline_path):
 # --- Main Commands ---
 
 
+def _snapshot_style_references(outline):
+    """Capture deck references before rendering can overwrite any of them."""
+    try:
+        return {
+            path: Path(path).read_bytes()
+            for path in dict.fromkeys(outline.get("style_references", []))
+        }
+    except OSError as exc:
+        print(f"ERROR: Cannot read a deck style reference: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None):
     """Generate illustrations for selected slides."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
@@ -1690,45 +1934,23 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
             )
             sys.exit(1)
 
+    style_reference_bytes = _snapshot_style_references(outline)
     for i, num in enumerate(to_generate):
         slide = slides_by_num[num]
-        if poster:
-            # Poster-theatrical: every slide is full-bleed and the title +
-            # footer are rendered INTO the image (stylized, blended); no safe
-            # zone is reserved. See skills/illustrations/references/title-overlay-rules.md.
-            eff_format = "FULL"
-            prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
-            prompt = apply_poster_embed_directive(
-                prompt,
-                poster_title_text(slide),
-                outline.get("embedded_footer"),
-                outline.get("text_treatment"),
-                outline.get("footer_style"),
-            )
-        else:
-            # Safe zone presence forces FULL throughout — anchor selection,
-            # sizing, and the directive itself all use the effective format
-            # so the prompt, the image geometry, and the apply-step layout
-            # stay internally consistent.
-            eff_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
-            prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
-            prompt = apply_safe_zone_directive(prompt, slide.get("safe_zone"))
-
-        references = slide.get("reference_images", [])
-        if references:
-            prompt = apply_likeness_directive(prompt)
-
-        # Style-only guard: the anchor renders on every slide, so pin the model
-        # to this slide's scene and keep deck-wide page-furniture from leaking (#87).
-        prompt = apply_compose_only_directive(prompt)
+        prompt, eff_format, references = _slide_prompt_and_references(outline, slide)
 
         print(f"[{i + 1}/{len(to_generate)}] Slide {num}: {slide['title']}")
         if references:
             names = ", ".join(os.path.basename(p) for p in references)
-            print(f"  Likeness references: {names}")
+            print(f"  Reference images: {names}")
 
         image_bytes, result = generate_image(
-            prompt, model, keys, eff_format, reference_images=references
+            prompt,
+            model,
+            keys,
+            eff_format,
+            reference_images=references,
+            style_reference_bytes=style_reference_bytes,
         )
 
         if image_bytes is None:
@@ -1744,6 +1966,11 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
             filepath = os.path.join(output_dir, filename)
             with open(filepath, "wb") as f:
                 f.write(image_bytes)
+            if not versioned and model_family(resolve_model_id(model)) == "gemini":
+                geometry = _gemini_geometry(
+                    eff_format, model, getattr(keys, "options", None)
+                )
+                _record_base_geometry(filepath, image_bytes, geometry)
             size_kb = len(image_bytes) / 1024
             print(f"  OK: {filename} ({size_kb:.0f} KB)")
             success += 1
@@ -1774,14 +2001,7 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
         sys.exit(1)
 
     slide = slides_by_num[slide_num]
-    # Safe zone presence forces FULL throughout (see effective_slide_format).
-    eff_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
-    prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
-    prompt = apply_safe_zone_directive(prompt, slide.get("safe_zone"))
-    references = slide.get("reference_images", [])
-    if references:
-        prompt = apply_likeness_directive(prompt)
-    prompt = apply_compose_only_directive(prompt)
+    prompt, eff_format, references = _slide_prompt_and_references(outline, slide)
 
     output_dir = os.path.join(
         os.path.dirname(os.path.abspath(outline_path)),
@@ -1802,19 +2022,24 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
     print()
 
     results = []
-
+    style_reference_bytes = _snapshot_style_references(outline)
     for i, model in enumerate(models):
         print(f"[{i + 1}/{len(models)}] {model}...", end=" ", flush=True)
 
         render = generate_image(
-            prompt, model, keys, eff_format, reference_images=references
+            prompt,
+            model,
+            keys,
+            eff_format,
+            reference_images=references,
+            style_reference_bytes=style_reference_bytes,
         )
         image_bytes, result = render
         selected = render.lane if isinstance(render, ImageRender) else None
         label = f"{selected.served_model} [{selected.lane}]" if selected else model
 
         if image_bytes is None:
-            print(f"FAILED: {result[:100]}")
+            print(f"FAILED: {result[:500]}")
             results.append((label, "FAIL", "-", "-"))
         else:
             ext = mime_to_ext(result)
@@ -1868,7 +2093,7 @@ def _format_slug(fmt):
 def parse_candidates(path):
     """Parse + validate a style-explore candidates.json file.
 
-    Schemas (legacy version 1 and catalog-backed version 2) are documented in
+    The legacy and catalog-backed schemas are documented in
     skills/illustrations/references/style-explore-candidates-schema.md.
 
     Returns the parsed dict. Raises ValueError with an actionable message on a
@@ -1883,12 +2108,16 @@ def parse_candidates(path):
 
     if not isinstance(data, dict):
         raise ValueError(f"{path}: candidates must be a JSON object.")
-    if type(data.get("schema_version")) is int and data["schema_version"] == 2:
+    if (
+        type(data.get("schema_version")) is int
+        and data["schema_version"] in CATALOG_CANDIDATE_VERSIONS
+    ):
         return validate_catalog_candidates(data)
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         raise ValueError(
             f"{path}: unsupported schema_version {data.get('schema_version')!r}; "
-            "expected legacy version 1 or catalog-backed version 2."
+            "expected legacy version 1 or catalog-backed version 2 or 3."
+            " Update speaker-toolkit for a newer schema."
         )
     slides = data.get("slides")
     if not isinstance(slides, dict) or not slides:
@@ -1945,7 +2174,7 @@ def explore_dest(base_dir, style_name, fmt, model, ext):
     )
 
 
-def render_explore_index(candidates, results):
+def render_explore_index(candidates, results, *, model_drawn_footer=False):
     """Render the style-explore/index.md contact sheet.
 
     results: list of dicts with keys style, format, model, status ("OK"/"FAIL"),
@@ -1961,6 +2190,13 @@ def render_explore_index(candidates, results):
         f"Models: {', '.join(candidates.get('models', []))}",
         "",
     ]
+    if model_drawn_footer:
+        lines.extend(
+            [
+                "Footer preview is model-drawn. If chosen, stamping happens during deck application.",
+                "",
+            ]
+        )
     by_style = {}
     for r in results:
         by_style.setdefault(r["style"], []).append(r)
@@ -2027,10 +2263,13 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         os.path.dirname(os.path.abspath(outline_path)), "style-explore"
     )
     os.makedirs(base_dir, exist_ok=True)
-    catalog_backed = candidates["schema_version"] == 2
+    catalog_backed = candidates["schema_version"] in CATALOG_CANDIDATE_VERSIONS
     poster = (
         catalog_backed and candidates["styles"][0]["composition"] == "poster-theatrical"
     )
+    footer_text = outline.get("embedded_footer")
+    if footer_text is None:
+        footer_text = candidates.get("footer")
 
     # Resolve each format's representative scene prompt from the outline.
     targets = []
@@ -2107,9 +2346,11 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 prompt = apply_poster_embed_directive(
                     prompt,
                     title_text,
-                    outline.get("embedded_footer"),
+                    footer_text,
                     style["text_treatment"],
-                    outline.get("footer_style"),
+                    footer_treatment=style.get("footer_treatment"),
+                    title_cap_height_pct=style.get("title_cap_height_pct"),
+                    footer_cap_height_pct=style.get("footer_cap_height_pct"),
                 )
             prompt = apply_compose_only_directive(
                 apply_safe_zone_directive(
@@ -2149,7 +2390,7 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         image_bytes, result = render
         provenance = render.provenance() if isinstance(render, ImageRender) else None
         if image_bytes is None:
-            print(f"FAILED: {result[:80]}")
+            print(f"FAILED: {result[:500]}")
             results.append(
                 {
                     "style": style_name,
@@ -2189,7 +2430,11 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
 
     index_path = os.path.join(base_dir, "index.md")
     with open(index_path, "w", encoding="utf-8") as f:
-        f.write(render_explore_index(candidates, results))
+        f.write(
+            render_explore_index(
+                candidates, results, model_drawn_footer=bool(poster and footer_text)
+            )
+        )
 
     manifest_path = write_rendered_manifest(base_dir, outline_path, results)
 
@@ -2343,6 +2588,22 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
             )
             continue
 
+        geometry_kwargs = {}
+        if edit_steps and model_family(resolve_model_id(model)) == "gemini":
+            geometry = _read_base_geometry(full_image)
+            if geometry is not None:
+                override = getattr(lane_options, "gemini_image_size", None)
+                if override is not None and override != geometry[1]:
+                    print(
+                        f"  ERROR: --image-size {override} differs from slide {num}'s "
+                        f"base request ({geometry[1] or 'provider default'}). "
+                        "Omit the build override or regenerate the base at the requested size.",
+                        file=sys.stderr,
+                    )
+                    build_failed = True
+                    continue
+                geometry_kwargs["gemini_geometry"] = geometry
+
         # Copy full image as the final build step. The dest path preserves
         # the source extension — base images may be .jpg / .png / .webp
         # depending on the generating vendor.
@@ -2376,13 +2637,14 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
                 keys,
                 effective_slide_format(slide["format"], slide.get("safe_zone")),
                 erase_region=region,
+                **geometry_kwargs,
             )
 
             if image_bytes is None:
                 build_failed = True
                 print("FAILED")  # complete the stdout progress line opened above
                 print(
-                    f"  slide {num} build-{step_num:02d} edit failed: {result[:100]}",
+                    f"  slide {num} build-{step_num:02d} edit failed: {result[:500]}",
                     file=sys.stderr,
                 )
                 print(
@@ -2535,8 +2797,11 @@ def main():
     )
 
     add_image_lane_arguments(parser)
+    add_gemini_image_size_argument(parser)
     args = parser.parse_args()
-    lane_options = ImageProviderOptions(args.image_lane, args.allow_cli_native)
+    lane_options = ImageProviderOptions(
+        args.image_lane, args.allow_cli_native, gemini_image_size=args.image_size
+    )
 
     if not os.path.isfile(args.outline):
         print(f"ERROR: Outline file not found: {args.outline}")

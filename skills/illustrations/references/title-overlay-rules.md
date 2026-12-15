@@ -22,9 +22,21 @@ are not generated and keep their own treatment:
   plate. Its footer is still applied, model-rendered or stamped.
 - An absent or empty `text_overlay` embeds the slide's `title`.
 - Without `style_anchor.footer_style`, the model renders `embedded_footer` from
-  one canonical deck-wide footer block, appended verbatim to every slide.
+  a deck-wide footer directive. `style_anchor.footer_treatment` replaces the
+  default type, ink, width, and placement instructions. For example, "use a
+  colour that contrasts with the background of this specific slide; no band".
+  The toolkit preserves the exact literal text, capitalization, spelling, and
+  single-line requirement.
+- For pre-bake exploration, put the talk-wide text in `candidates.json` as
+  `footer` and set each candidate's `footer_treatment` to suit its palette, such as
+  black ink on cream paper. The contact sheet previews the model-drawn footer.
+- Use optional `title_cap_height_pct` and `footer_cap_height_pct` to specify
+  model-rendered cap heights as percentages of frame height, above 0 and up to 20.
+  Candidates can specify both for the grid.
+- Use an approved hero slide in `style_anchor.style_references` to lock the
+  style, cast, and footer. Keep per-slide briefs short. The footer treatment may
+  say "copy the footer from the reference".
 - With `style_anchor.footer_style`, generation reserves a quiet footer strip.
-- With `style_anchor.footer_style`, generation renders no footer.
 - With `style_anchor.footer_style`, the apply step stamps `embedded_footer` onto
   a lossless PNG copy of each poster slide with that exact font and geometry
   ([footer_stamp.py](../scripts/footer_stamp.py)).

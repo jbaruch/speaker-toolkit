@@ -39,7 +39,7 @@ Before each affected step, read the applicable contracts in full.
 
 | File / Reference | Purpose |
 |------------------|---------|
-| `outline.yaml` | Source of truth — `style_anchor` (model, per-format anchors, composition, embedded_footer, text_treatment) + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
+| `outline.yaml` | Source of truth — `style_anchor` + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
 | `speaker-profile.json` → `visual_style_history` | Default style, departures, mode profiles, confirmed visual intents |
 | `speaker-profile.json` → `publishing_process.thumbnail` | Speaker photo path + aesthetic preference |
 | `illustrations/` (alongside outline) | Generated images, builds, model-comparison output |
@@ -59,7 +59,7 @@ Before each affected step, read the applicable contracts in full.
 ## Step 1 — Route by Mode
 
 Determine which of three modes applies and execute only the matching steps.
-The illustration scripts read outline schema 3 only and never migrate or edit
+The illustration scripts read outline schema 4 only and never migrate or edit
 `outline.yaml`. When a refusal says to hand off, stop: invoke
 `Skill(skill: "presentation-creator")` for its outline handoff, then re-run the
 refused script. For any other refusal, apply the fix it names.
@@ -88,25 +88,28 @@ chained invocation.
 
 ## Step 2 — Check Image-Model Freshness
 
-Run the deterministic precheck first, then report its verdict in one line —
-never skip this step silently:
+Run the freshness precheck.
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/model_registry.py" --check-freshness
 ```
 
-The script emits JSON: `last_reviewed`, `age_days`, `stale`, and the full
-`models` roster (ids, aliases, attributes). State the verdict before
-proceeding (e.g. "Registry reviewed 2026-06-02, 0 days old — fresh").
+Report `last_reviewed`, `age_days`, and the `stale` verdict from the JSON in
+one line before proceeding.
 
-- **`stale: true`** — use `WebSearch` to identify the current flagship image
-  models from Google (Gemini image) and OpenAI (`gpt-image-*`), plus
-  any other vendor with a public image API. Reconcile the registry in
-  `{speaker_toolkit_root}/skills/illustrations/scripts/model_registry.py`: add new flagships, drop
-  discontinued ones, refresh the attribute tiers, bump `REGISTRY_LAST_REVIEWED`.
-  "Nano Banana" is Google's codename for the Gemini image line (Nano Banana
-  Pro = Gemini 3 Pro Image) — fold a codename into the matching entry's
-  `aliases`, never add it as a separate model. The speaker approves the edits.
+- **`stale: true`**
+  - Use `WebSearch` across all vendors for image models released after `last_reviewed`.
+  - For each, research repeatable small text (e.g., identical slide footers
+    without `footer_style` stamping), style and layout across separate
+    generations, reference-image limits, masked or object-level edit stability,
+    and native sizes and aspect ratios (16:9).
+  - Report vendor claims as unverified pending a real render. Promote edit
+    tiers only after a successful chained build.
+  - List models without an API or a family adapter in the report only.
+  - Propose registry edits. Add supported flagships, drop discontinued models,
+    refresh tiers, and bump `REGISTRY_LAST_REVIEWED`. Fold codenames into the
+    matching entry's `aliases` (Nano Banana Pro = Gemini 3 Pro Image). The
+    speaker approves the edits.
 - **`stale: false`** — the roster is current; do not web-search.
 
 For Generation mode entering an existing outline, also confirm the outline's
@@ -161,20 +164,17 @@ Proceed immediately to Step 5.
 
 ## Step 5 — Define Format Vocabulary + Composition
 
-Ask the speaker — `AskUserQuestion`, never infer — how titles and footers are rendered:
+Use `AskUserQuestion` to choose a composition with the speaker:
 
-- **Bleed** — title + footer baked into every image, stylized to the art (the
-  example noir deck). Striking and consistent, but **not editable** after
-  generation. Sets `style_anchor.composition: poster-theatrical` and locks every
-  **illustrated** slide to **FULL** (no IMG+TXT, no safe zones — EXCEPTION/screenshot
-  slides without an `image_prompt` are exempt); the text treatment + footer are
-  recorded in the anchor at Step 9.
-- **Bleed, stamped footer** — Bleed, but the footer is stamped onto every
-  illustrated slide after generation in one exact font, so it is identical on
-  every slide instead of model-drawn. Step 9 also sets `style_anchor.footer_style`.
-- **Overlay** — titles + footers added by PowerPoint over a per-slide safe zone.
-  Editable, uniform font, less integrated. Standard composition; the format
-  vocabulary is FULL / IMG+TXT / EXCEPTION + any talk-specific additions.
+- **Bleed** — the model embeds titles and footers into the art.
+- **Bleed, stamped footer** — the model embeds titles. Deck application stamps
+  identical footers.
+- **Overlay** — PowerPoint adds editable text over per-slide safe zones.
+  Use FULL / IMG+TXT / EXCEPTION and any talk-specific formats.
+
+Both Bleed options use `poster-theatrical`. Every slide with an `image_prompt`
+is FULL with no safe zone. Capture the footer text and confirm the footer mode
+with the speaker after showing the Step 8 model-drawn preview.
 
 Detail: [skills/illustrations/references/strategy.md](references/strategy.md).
 
@@ -216,7 +216,8 @@ Proceed immediately to Step 8.
 For catalog styles, generate `style-explore/candidates.json` with the catalog
 owner's selection command in
 [skills/illustrations/references/style-catalog.md](references/style-catalog.md).
-Use the Step 6 shortlist and representative slides, then render:
+Use the Step 6 shortlist and representative slides. For posters, set `footer`
+in `candidates.json` and set candidate `footer_treatment` and cap heights as needed:
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
@@ -240,24 +241,16 @@ continuity devices (`conventions`) — into `outline.yaml`. For poster-theatrica
 composition, also set `style_anchor.composition: poster-theatrical`,
 `style_anchor.embedded_footer: <text>`, and `style_anchor.text_treatment: <how
 the baked title is rendered>` (e.g. "glowing hand-script neon on an in-scene
-surface"). For the Step 5 stamped-footer choice, also set
-`style_anchor.footer_style` (`{}` takes the defaults), then read the footer
-passage of this step's strategy reference:
+surface"). Copy the chosen candidate's `footer_treatment`, `title_cap_height_pct`,
+and `footer_cap_height_pct` when set. For a stamped footer, set
+`style_anchor.footer_style` (`{}` takes the defaults) per
+[the strategy](references/strategy.md).
 
-```text
-skills/illustrations/references/strategy.md
-```
-
-Anchor vs per-slide split — everything that must look identical across slides
-lives in the anchor; only the scene and the literal title vary per slide:
-
-- **Anchor**: visual style (per-format anchors), `text_treatment` (the title's
-  rendering style), `embedded_footer` (the full footer text, model-rendered in
-  one fixed editorial style), and `footer_style` for a stamped footer. These
-  keep every baked title/footer consistent.
-- **Per slide**: `image_prompt` carries only the scene; `text_overlay` carries
-  only the literal title string for that slide — never the text styling.
-  `text_overlay: "none"` makes a title-free plate; the footer still applies.
+Lock style, cast, and footer by listing an approved hero slide under
+`style_anchor.style_references`. With a hero slide, `footer_treatment` may say
+"copy the footer from the reference". Keep per-slide briefs short. Put the scene
+in `image_prompt` and the literal title in `text_overlay`. Use
+`text_overlay: "none"` for a title-free plate with the footer.
 
 Then run the deterministic precheck and report its verdict in one line; never
 skip this step silently:
@@ -289,10 +282,9 @@ python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrati
   outline.yaml remaining
 ```
 
-A slide with `reference_images` sends those photos as likeness references
-(OpenAI or Gemini models, API lane only). Re-render one such slide with
-`outline.yaml -v N`. Contract and limits:
-[skills/illustrations/references/generation.md](references/generation.md).
+Use the 2K default for Nano Banana 3 and Gemini 3 Pro Image. Pass
+`--image-size 4K` only when the speaker asks. For references, sizes, and
+versioned renders, see [generation.md](references/generation.md).
 
 Review with the author. For targeted corrections use `--fix` (preserves the
 near-good output); for additions use full regeneration; for removals use

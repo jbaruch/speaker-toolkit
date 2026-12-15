@@ -44,6 +44,7 @@ import urllib.request
 from image_lane_contract import ImageLaneError
 from image_provider import (
     ImageProviderOptions,
+    add_gemini_image_size_argument,
     add_image_lane_arguments,
     report_lane,
     select_image_lane,
@@ -56,7 +57,7 @@ except ImportError:
     sys.exit(1)
 
 # GEMINI_API_BASE is the single source of truth for the vendor endpoint.
-from model_registry import GEMINI_API_BASE
+from model_registry import GEMINI_API_BASE, SLIDE_ASPECT_RATIO, gemini_image_size
 
 
 # --- Constants ---
@@ -220,7 +221,7 @@ _ERR_HTTP = "HTTP: "
 _ERR_OTHER = "OTHER: "
 
 
-def call_gemini(parts, model, api_key):
+def call_gemini(parts, model, api_key, *, aspect_ratio=None, image_size=None):
     """Send parts to Gemini generateContent API and extract the image.
 
     Returns (image_bytes, mime_type) on success.
@@ -240,6 +241,14 @@ def call_gemini(parts, model, api_key):
             "responseModalities": ["TEXT", "IMAGE"],
         },
     }
+    image_config = {}
+    if aspect_ratio is not None:
+        image_config["aspectRatio"] = aspect_ratio
+    image_size = gemini_image_size(model, image_size)
+    if image_size is not None:
+        image_config["imageSize"] = image_size
+    if image_config:
+        payload["generationConfig"]["imageConfig"] = image_config
 
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -298,7 +307,9 @@ _PORTRAIT_STYLIZE_PROMPT_TEMPLATE = (
 )
 
 
-def stylize_portrait(speaker_b64, speaker_mime, anchor, model, api_key):
+def stylize_portrait(
+    speaker_b64, speaker_mime, anchor, model, api_key, *, image_size=None
+):
     """Pre-stylize the speaker photo to match a deck illustration style anchor.
 
     Returns (stylized_b64, stylized_mime) on success, or raises RuntimeError on
@@ -310,7 +321,7 @@ def stylize_portrait(speaker_b64, speaker_mime, anchor, model, api_key):
         {"inlineData": {"mimeType": speaker_mime, "data": speaker_b64}},
         {"text": prompt},
     ]
-    image_bytes, result = call_gemini(parts, model, api_key)
+    image_bytes, result = call_gemini(parts, model, api_key, image_size=image_size)
     if image_bytes is None:
         # Either FILTER, HTTP, or OTHER. Caller decides how to surface; we
         # don't soften the prompt for stylization because the prompt is
@@ -656,6 +667,8 @@ def compose_thumbnail(args):
     if args.subtitle:
         print(f'Subtitle: "{args.subtitle}"')
 
+    image_size = getattr(args, "image_size", None)
+
     # Pre-stylize portrait to match the deck's illustration anchor when set.
     # This makes the composition step's input photo already palette-matched
     # to the anchor, fixing the "skin tones beside sepia" mismatch that both
@@ -681,6 +694,7 @@ def compose_thumbnail(args):
                 args.portrait_style,
                 model,
                 api_key,
+                image_size=image_size,
             )
         except RuntimeError as e:
             print(f"ERROR: {e}", file=sys.stderr)
@@ -712,7 +726,13 @@ def compose_thumbnail(args):
         )
         parts = image_parts + [{"text": prompt}]
         report_lane(lane)
-        image_bytes, result_mime = call_gemini(parts, model, api_key)
+        image_bytes, result_mime = call_gemini(
+            parts,
+            model,
+            api_key,
+            aspect_ratio=SLIDE_ASPECT_RATIO,
+            image_size=image_size,
+        )
         if image_bytes is not None:
             if softness != "default":
                 print(f"  (succeeded on '{softness}' retry after filter rejection)")
@@ -826,6 +846,7 @@ def main():
     )
 
     add_image_lane_arguments(parser)
+    add_gemini_image_size_argument(parser)
     args = parser.parse_args()
 
     # Extract-slide mode

@@ -40,6 +40,7 @@ from image_lane_contract import (
 # v1beta and 404s on v1, though flash/imagen exist on both.
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 OPENAI_API_BASE = "https://api.openai.com/v1"
+SLIDE_ASPECT_RATIO = "16:9"
 
 # --- Registry ---
 #
@@ -86,12 +87,15 @@ OPENAI_API_BASE = "https://api.openai.com/v1"
 # Tiers are coarse and drift with the market. The freshness check refreshes
 # both the roster and these tiers when new flagships ship — bump
 # REGISTRY_LAST_REVIEWED (ISO date) whenever this block is reconciled.
-REGISTRY_LAST_REVIEWED = "2026-11-08"
+REGISTRY_LAST_REVIEWED = "2026-12-14"
 REGISTRY_FRESHNESS_MAX_AGE_DAYS = 30
 
+# Reviewed 2026-12-14 and excluded: FLUX 3.1 and Ideogram 4.6 Dev lack
+# family adapters. Midjourney V9 has no API.
 MODEL_REGISTRY = [
     {
         "id": "gemini-3-pro-image",
+        "image_size": "2K",
         "display": "Gemini 3 Pro Image (Nano Banana Pro)",
         "family": "gemini",
         "aliases": [
@@ -114,6 +118,26 @@ MODEL_REGISTRY = [
         "cost": "low",
         "speed": "fast",
         "quality": "medium",
+        "edit": "strong",
+    },
+    {
+        # Released 2026-12-08. Google claims crisp text, single-element edits,
+        # multi-reference style consistency, layer splitting, transparent
+        # backgrounds, SVG, and native 1K/2K output. The product page leaves
+        # repeated small-text fidelity, reference count, native 16:9, pricing,
+        # and GA vs preview unstated. Google Cloud documents 16:9, GA, and a
+        # recommendation of 14 images per prompt. The Gemini API lists prices.
+        # Cost and speed are provisional as of 2026-12-14 pending toolkit
+        # workload measurements. Latency is unpublished. Quality is a vendor
+        # claim. Keep edit at "strong" pending a successful chained build.
+        "id": "gemini-nano-banana-3",
+        "image_size": "2K",
+        "display": "Gemini Nano Banana 3",
+        "family": "gemini",
+        "aliases": ["nano-banana-3"],
+        "cost": "high",
+        "speed": "slow",
+        "quality": "high",
         "edit": "strong",
     },
     # Imagen 4 (generate / ultra / fast) was deprecated 2026-06-15 and shut down
@@ -291,6 +315,15 @@ def model_attributes(name):
         if m["id"] == canonical:
             return m
     return None
+
+
+def gemini_image_size(model, override=None):
+    """Use the explicit size or the registered Gemini request default."""
+    return (
+        override
+        if override is not None
+        else (model_attributes(model) or {}).get("image_size")
+    )
 
 
 def shortlist_models(priorities, registry=None, extra_models=None):
