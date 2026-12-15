@@ -364,6 +364,18 @@ def test_profanity_fail_when_none_register(guardrail_check, outline_schema, base
     assert label == "FAIL"
 
 
+def test_profanity_fails_on_declared_label(guardrail_check, outline_schema, base_data):
+    data = copy.deepcopy(base_data)
+    data["talk"]["profanity_register"] = "verbal-only — never on slide"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": "Some damn good code."}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    status, detail = guardrail_check.check_profanity(outline, PROFILE)
+
+    assert status == "FAIL"
+    assert '"damn" on slide 1' in detail
+
+
 # ── Data attribution ─────────────────────────────────────────────────
 
 
@@ -402,3 +414,69 @@ def test_branding_warns_when_no_footer_elements(guardrail_check, outline):
     profile = {"design_rules": {"footer": {"elements": []}}}
     label, _ = guardrail_check.check_branding(outline, profile)
     assert label == "WARN"
+
+
+def test_label_text_does_not_satisfy_footer_branding(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    profile = {"design_rules": {"footer": {"elements": ["@labelspeaker"]}}}
+    data["slides"][0]["labels"] = [{"object": "sign", "text": "@LabelSpeaker"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
+
+
+def test_label_text_does_not_satisfy_data_attribution(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "The company reduced costs by 70%"
+    outline = outline_schema.Outline.model_validate(data)
+    before = guardrail_check.check_data_attribution(outline)[0]
+    data["slides"][0]["labels"] = [{"object": "crate", "text": "Source code"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == before
+
+
+def test_unsourced_claim_in_label_fails_attribution(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["labels"] = [{"object": "chart", "text": "Adoption: 84%"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Source: JetBrains Developer Ecosystem Survey (2024) — 84%",
+        "Source: Gartner",
+        "https://www.jetbrains.com/lp/devecosystem-2024/",
+        "Source code",
+    ],
+)
+def test_labels_never_supply_attribution(
+    guardrail_check, outline_schema, base_data, label
+):
+    """Deadpan labels imitate citations, so only slide text can cite."""
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "Adoption: 84%"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": label}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
+
+
+def test_label_claim_sourced_in_slide_text_passes(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "Source: JetBrains Developer Ecosystem Survey"
+    data["slides"][0]["labels"] = [{"object": "chart", "text": "ADOPTION (84%)"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"

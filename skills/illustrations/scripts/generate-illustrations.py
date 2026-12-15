@@ -380,6 +380,10 @@ def parse_outline(path):
             "format": slide.format.value,
             "prompt": slide.image_prompt.strip(),
         }
+        if slide.labels:
+            slide_data["labels"] = [label.model_dump() for label in slide.labels]
+        if slide.label_licence is not None:
+            slide_data["label_licence"] = slide.label_licence
         if slide.safe_zone:
             slide_data["safe_zone"] = {
                 "zone": slide.safe_zone.zone.value,
@@ -488,6 +492,7 @@ def apply_poster_embed_directive(
     footer_treatment=None,
     title_cap_height_pct=None,
     footer_cap_height_pct=None,
+    scene_text_rule="",
 ):
     """Append the poster-theatrical EMBEDDED TEXT directive to a prompt.
 
@@ -509,7 +514,7 @@ def apply_poster_embed_directive(
     # The footer is directed whether or not the slide has a title to embed:
     # a stamped footer's quiet strip, or the canonical model-rendered block.
     if not title_text and not footer_text:
-        return prompt
+        return prompt + scene_text_rule
     # Each directive block this function appends, so a rerun replaces them all.
     for marker in ("EMBEDDED TEXT", "FOOTER STRIP", "FOOTER -- EXACT"):
         if marker in prompt:
@@ -554,7 +559,7 @@ def apply_poster_embed_directive(
                 f" Give the footer a cap height of about {footer_cap_height_pct:g}% "
                 "of the frame height."
             )
-    return prompt + directive + POSTER_NO_INVENTED_TEXT
+    return prompt + directive + (scene_text_rule or POSTER_NO_INVENTED_TEXT)
 
 
 # Style anchors are injected into EVERY slide's prompt, so anything in them
@@ -573,9 +578,16 @@ COMPOSE_ONLY_DIRECTIVE = (
     "assembly diagrams, callouts) or elements drawn from other slides unless "
     "this scene explicitly asks for them."
 )
+COMPOSE_ONLY_WITH_SCENE_TEXT = (
+    " COMPOSE ONLY THE SCENE -- CRITICAL COMPOSITION RULE: Render only the "
+    "subjects and objects this slide's scene names. Treat explicitly requested "
+    "labels and any text allowed by this slide's licence as part of the scene. "
+    "Keep them associated with things already in the scene. Do not add objects, "
+    "deck-wide decorative elements, or elements from other slides."
+)
 
 
-def apply_compose_only_directive(prompt):
+def apply_compose_only_directive(prompt, *, scene_text=False):
     """Append the style-only COMPOSE ONLY guard to a fresh-generation prompt.
 
     Keeps the always-injected style anchor from leaking per-slide content /
@@ -589,9 +601,39 @@ def apply_compose_only_directive(prompt):
     safe-zone / poster directives appended before this) instead of being
     truncated at the phrase.
     """
-    if COMPOSE_ONLY_DIRECTIVE in prompt:
+    directive = COMPOSE_ONLY_WITH_SCENE_TEXT if scene_text else COMPOSE_ONLY_DIRECTIVE
+    if directive in prompt:
         return prompt
-    return prompt + COMPOSE_ONLY_DIRECTIVE
+    return prompt + directive
+
+
+def _scene_text_rule(slide):
+    licence = slide.get("label_licence")
+    if not (slide.get("labels") or licence):
+        return ""
+    if licence:
+        elements, pronoun = ("element", "it") if licence == 1 else ("elements", "them")
+        return (
+            f" In addition to explicitly requested text, you may add up to "
+            f"{licence} small style-native text {elements} on things already in "
+            f"this scene. Keep {pronoun} outside the title. Add no new objects. "
+            "Render no other legible words."
+        )
+    return POSTER_NO_INVENTED_TEXT
+
+
+def _append_declared_labels(prompt, slide):
+    labels = slide.get("labels", [])
+    if not labels:
+        return prompt
+    prompt += (
+        "\nThis slide explicitly requests these verbatim labels. Place each one "
+        "on or point it at the named thing already in the scene. Keep each label "
+        "outside the title."
+    )
+    for label in labels:
+        prompt += f"\nOn or pointing to {label['object']}:\n{label['text']}"
+    return prompt + "\n"
 
 
 # A slide's `reference_images` are photos of a real person the scene depicts.
@@ -632,6 +674,7 @@ def _slide_prompt_and_references(outline, slide):
         else effective_slide_format(slide["format"], slide.get("safe_zone"))
     )
     prompt = resolve_prompt(slide["prompt"], fmt, outline["anchors"])
+    scene_text_rule = _scene_text_rule(slide)
     if poster:
         prompt = apply_poster_embed_directive(
             prompt,
@@ -642,9 +685,13 @@ def _slide_prompt_and_references(outline, slide):
             footer_treatment=outline.get("footer_treatment"),
             title_cap_height_pct=outline.get("title_cap_height_pct"),
             footer_cap_height_pct=outline.get("footer_cap_height_pct"),
+            scene_text_rule=scene_text_rule,
         )
     else:
-        prompt = apply_safe_zone_directive(prompt, slide.get("safe_zone"))
+        prompt = (
+            apply_safe_zone_directive(prompt, slide.get("safe_zone")) + scene_text_rule
+        )
+    prompt = _append_declared_labels(prompt, slide)
 
     likeness = slide.get("reference_images", [])
     style = outline.get("style_references", [])
@@ -679,7 +726,8 @@ def _slide_prompt_and_references(outline, slide):
                 prompt += (
                     " Keep the reserved footer strip clear for the stamped footer."
                 )
-    return apply_compose_only_directive(prompt), fmt, [*likeness, *style]
+    prompt = apply_compose_only_directive(prompt, scene_text=bool(scene_text_rule))
+    return prompt, fmt, [*likeness, *style]
 
 
 def effective_slide_format(slide_format, safe_zone):
@@ -2317,7 +2365,7 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 file=sys.stderr,
             )
             continue
-        targets.append((fmt, slide["prompt"], safe_zone, slide.get("text")))
+        targets.append((fmt, slide))
 
     if not targets:
         print(
@@ -2331,7 +2379,8 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
     # Build the full render plan up front so the progress count is exact.
     plan = []
     for style in candidates["styles"]:
-        for fmt, scene_prompt, safe_zone, title_text in targets:
+        for fmt, slide in targets:
+            safe_zone = slide.get("safe_zone")
             eff_format = effective_slide_format(fmt, safe_zone)
             # When a safe zone forces FULL, prefer the style's eff_format anchor
             # so anchor text, substitution, and sizing all agree; fall back to
@@ -2341,22 +2390,24 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 continue
             if catalog_backed:
                 anchor = f"{anchor} {style['conventions']}".strip()
-            prompt = resolve_prompt(scene_prompt, eff_format, {eff_format: anchor})
+            prompt = resolve_prompt(slide["prompt"], eff_format, {eff_format: anchor})
+            scene_text_rule = _scene_text_rule(slide)
             if poster:
                 prompt = apply_poster_embed_directive(
                     prompt,
-                    title_text,
+                    slide.get("text"),
                     footer_text,
                     style["text_treatment"],
                     footer_treatment=style.get("footer_treatment"),
                     title_cap_height_pct=style.get("title_cap_height_pct"),
                     footer_cap_height_pct=style.get("footer_cap_height_pct"),
+                    scene_text_rule=scene_text_rule,
                 )
+            else:
+                prompt += scene_text_rule
+            prompt = apply_safe_zone_directive(prompt, safe_zone)
             prompt = apply_compose_only_directive(
-                apply_safe_zone_directive(
-                    prompt,
-                    safe_zone,
-                )
+                _append_declared_labels(prompt, slide), scene_text=bool(scene_text_rule)
             )
             for model in candidates["models"]:
                 plan.append((style["name"], fmt, model, prompt, eff_format))

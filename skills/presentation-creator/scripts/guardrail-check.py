@@ -310,7 +310,9 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     missing: list[int] = []
     for s in outline.slides:
         blob = _slide_text_blob(s)
-        if pct_re.search(blob) and not source_re.search(blob):
+        # A declared label can make a claim but never cites its source.
+        claims = " | ".join([blob, *(label.text for label in s.labels)])
+        if pct_re.search(claims) and not source_re.search(blob):
             missing.append(s.n)
     if missing:
         return "FAIL", (
@@ -333,7 +335,10 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     spoken_hits: list[str] = []
 
     for s in outline.slides:
-        blob = _slide_text_blob(s).lower()
+        # Declared labels are rendered on-slide text too.
+        blob = " | ".join(
+            [_slide_text_blob(s), *(label.text for label in s.labels)]
+        ).lower()
         for w in words:
             if re.search(rf"\b{re.escape(w)}\b", blob):
                 on_slide_hits.append(f'"{w}" on slide {s.n}')
