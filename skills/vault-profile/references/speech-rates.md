@@ -220,8 +220,8 @@ edits measured provenance. Use a fresh owner-validated measured profile when
 available. A stale or invalid present profile requires owner attention.
 
 Older outlines belong to the owner, which migrates them before consuming
-them: its validation (`outline_schema.py outline.yaml`) restamps schema 5 in
-place first, `--migrate` runs that restamp alone, and other skills' readers
+them. Its validation (`outline_schema.py outline.yaml`) restamps older outlines
+to schema 6 in place. `--migrate` runs that restamp alone, and other skills' readers
 refuse an older outline until it has run. An unstamped outline is stamped 1 by
 hand first.
 Legacy `talk.pacing_wpm: [low, high]` has one compatibility meaning: an
