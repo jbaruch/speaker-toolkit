@@ -40,6 +40,7 @@ same thing as one sentence:
 | `setup_required` | No macro container on this machine | Step 1 |
 | `macro_unreachable` | Container not open, macros off, or the module was NEVER imported | Steps 1–3 |
 | `powerpoint_not_running` | Set up; PowerPoint just isn't open | Step 6 |
+| `container_not_found` | PowerPoint isn't open and nothing is at the canonical path, so the doctor cannot tell first use from a container kept elsewhere | Ask the user: open their existing `DeckOps.pptm` and re-run, or Step 1 if they have none |
 | `macro_stale` | The macro answered with an old stamp — setup is done, it needs a re-import | Step 3 (Updating) |
 | `macro_stale_inferred` | The open container may hold a module with no version macro or still need file approval | Step 3. Check Step 1 if no file-approval prompt appears. |
 | `driver_drift` | Driver missing, or the `RunDeckOps.bas` stamp is stale | Read `drivers.problems`; it names the fix |
@@ -56,6 +57,10 @@ versus everything-else, and no reading on whether the macro is current. A
 container open from a path other than the canonical one still counts as set up —
 `container.canonical_mismatch` reports the difference, and `next_step` names the
 file the user actually has open rather than sending them to create a second one.
+`container.broken_link` is true when the canonical path is a symlink whose target
+does not resolve. Synced folders such as Google Drive store links with an empty
+target, so do not relocate the container with a link there: keep the real file
+at the canonical path, or open the container from where it lives.
 
 ## Step 1 — Check PowerPoint macro notifications
 

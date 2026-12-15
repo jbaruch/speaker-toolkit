@@ -143,6 +143,16 @@ STATUSES = {
         "First-time setup has not been done on this machine — walk the user "
         "through skills/presentation-builder/references/deck-editing-setup.md (all steps)."
     ),
+    # PowerPoint closed and nothing at the canonical path: a closed PowerPoint
+    # names no open container, so first use and a container kept elsewhere look
+    # the same, and the message carries both.
+    "container_not_found": (
+        "PowerPoint is not running and there is no DeckOps.pptm at {container} — "
+        "ask the user whether they keep one elsewhere. If they do, have them open "
+        "it, keep it open for the whole build, and re-run; if not, walk them "
+        "through skills/presentation-builder/references/deck-editing-setup.md "
+        "(all steps)."
+    ),
     "powerpoint_not_running": (
         "PowerPoint is not running — ask the user to open {container} and keep it "
         "open for the whole build "
@@ -318,10 +328,12 @@ def verdict(
         # sits — a user whose DeckOps.pptm predates the canonical path is set up,
         # not unconfigured. `container.canonical_mismatch` reports the difference.
         return "ok" if probe.get("stamp", "") == expected_stamp else "macro_stale"
+    if state == "not_running":
+        # A closed PowerPoint reports no open container, so an empty canonical
+        # path proves nothing about setup: the container may live elsewhere.
+        return "powerpoint_not_running" if container_exists else "container_not_found"
     if not container_exists and not probe.get("container"):
         return "setup_required"
-    if state == "not_running":
-        return "powerpoint_not_running"
     if container_holds_old_module and probe.get("container"):
         # Only when PowerPoint actually HAS the container open does "the macro did
         # not answer" point at the module rather than at the file being closed.
@@ -376,6 +388,11 @@ def diagnose(vault_root: Path, scripts_dir: Path, offline: bool, platform: str) 
         "container": {
             "canonical_path": str(paths["container"]),
             "exists": paths["container"].is_file(),
+            # A link whose target does not resolve. Synced folders such as Google
+            # Drive store symlinks with an empty target, so a link placed there
+            # to relocate the container never works.
+            "broken_link": paths["container"].is_symlink()
+            and not paths["container"].exists(),
             "open_path": open_path,
             "canonical_mismatch": bool(open_path)
             and open_path != str(paths["container"]),
