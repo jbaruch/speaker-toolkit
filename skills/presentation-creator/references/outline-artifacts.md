@@ -33,6 +33,9 @@ validate and regenerate the five derived files after every outline edit:
 ```
 
 The Markdown outputs are read-only. Repair their source and regenerate them.
-Review `labels.md` before generating illustrations.
+Review `labels.md` before generating illustrations. `extract-labels.py` reads
+one outline and prints `labels.md` to stdout; it never changes the outline.
+It exits 1 when the outline cannot be read or fails validation, and 2 on a
+usage error.
 The validation command migrates an older outline as its owner before full
 validation; non-owner consumers use `--emit-json` and never migrate.

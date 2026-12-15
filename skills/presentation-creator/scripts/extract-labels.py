@@ -55,7 +55,11 @@ def main(argv: list[str]) -> int:
     try:
         outline = outline_schema.load_outline(argv[1])
     except (OSError, UnicodeError, yaml.YAMLError, ValidationError) as exc:
-        print(f"failed to load {argv[1]}: {exc}", file=sys.stderr)
+        print(
+            f"failed to load {argv[1]}: {exc}\n"
+            "Fix the outline path or the reported outline error, then rerun.",
+            file=sys.stderr,
+        )
         return 1
     sys.stdout.write(render(outline))
     return 0

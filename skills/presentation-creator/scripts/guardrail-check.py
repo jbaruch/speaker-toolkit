@@ -310,7 +310,9 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     missing: list[int] = []
     for s in outline.slides:
         blob = _slide_text_blob(s)
-        if pct_re.search(blob) and not source_re.search(blob):
+        # A declared label can make a claim but never cites its source.
+        claims = " | ".join([blob, *(label.text for label in s.labels)])
+        if pct_re.search(claims) and not source_re.search(blob):
             missing.append(s.n)
     if missing:
         return "FAIL", (
