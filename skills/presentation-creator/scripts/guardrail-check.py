@@ -421,12 +421,9 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
     anchor = outline.style_anchor
-    if (
-        anchor
-        and anchor.composition == _os.Composition.poster_theatrical
-        and anchor.embedded_footer
-    ):
-        blob = anchor.embedded_footer.lower()
+    if anchor and anchor.composition == _os.Composition.poster_theatrical:
+        # A poster deck's only footer is the embedded one, if any.
+        blob = (anchor.embedded_footer or "").lower()
     else:
         blob = " ".join(
             f"{s.text_overlay or ''} {s.visual or ''}" for s in outline.slides

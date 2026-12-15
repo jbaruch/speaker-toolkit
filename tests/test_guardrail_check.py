@@ -619,6 +619,23 @@ def test_poster_title_does_not_satisfy_footer_branding(
     assert message.endswith(str([missing]))
 
 
+@pytest.mark.parametrize("footer", [None, ""])
+def test_poster_deck_without_footer_fails_branding(
+    guardrail_check, outline_schema, base_data, footer
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.pop("image_prompt", None)
+        slide.update(text_overlay="Port.io architecture", visual="A brass compass")
+    data["style_anchor"].update(
+        composition="poster-theatrical", embedded_footer=footer, footer_style=None
+    )
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["port.io"]}}}
+
+    assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
+
+
 def test_standard_deck_branding_ignores_embedded_footer(
     guardrail_check, outline_schema, base_data
 ):
