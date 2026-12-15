@@ -30,7 +30,10 @@ def _write_outline(
     embedded_footer=None,
     text_treatment=None,
     footer_style=None,
-    footer_ink=None,
+    footer_treatment=None,
+    title_cap_height_pct=None,
+    footer_cap_height_pct=None,
+    style_references=None,
     name="outline.yaml",
 ):
     """Write a minimal valid outline.yaml (partial view) for parser tests.
@@ -59,8 +62,14 @@ def _write_outline(
             anchor["text_treatment"] = text_treatment
         if footer_style is not None:
             anchor["footer_style"] = footer_style
-        if footer_ink is not None:
-            anchor["footer_ink"] = footer_ink
+        if footer_treatment is not None:
+            anchor["footer_treatment"] = footer_treatment
+        if title_cap_height_pct is not None:
+            anchor["title_cap_height_pct"] = title_cap_height_pct
+        if footer_cap_height_pct is not None:
+            anchor["footer_cap_height_pct"] = footer_cap_height_pct
+        if style_references is not None:
+            anchor["style_references"] = style_references
         data["style_anchor"] = anchor
     p = tmp_path / name
     p.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
@@ -1375,7 +1384,7 @@ def _write_poster_outline(
     text: str | None = "One team, one bench",
     text_treatment="glowing hand-script neon on an in-scene surface",
     footer_style: dict | None = None,
-    footer_ink: str | None = None,
+    footer_treatment: str | None = None,
 ):
     """One poster slide; `text=None` omits its text_overlay key entirely."""
     slide = {
@@ -1394,7 +1403,7 @@ def _write_poster_outline(
         embedded_footer=footer,
         text_treatment=text_treatment,
         footer_style=footer_style,
-        footer_ink=footer_ink,
+        footer_treatment=footer_treatment,
         slides=[slide],
     )
 
@@ -1460,7 +1469,13 @@ def test_run_generate_poster_embeds_text_and_skips_safe_zone(
     # Outcome: in poster mode the generation prompt carries the embedded-text
     # directive (title + footer) and never the safe-zone directive.
     gi = generate_illustrations
-    outline = _write_poster_outline(tmp_path, footer_ink="deep navy ink")
+    outline = _write_poster_outline(
+        tmp_path,
+        footer_treatment="use a colour that contrasts with the background of this specific slide; no band",
+    )
+    data = yaml.safe_load(outline.read_text())
+    data["style_anchor"].update(title_cap_height_pct=12, footer_cap_height_pct=2.5)
+    outline.write_text(yaml.safe_dump(data))
     outline_dict = gi.parse_outline(str(outline))
     _write_manifest(tmp_path, ["gemini-3-pro-image"])  # satisfy the render gate
 
@@ -1481,7 +1496,30 @@ def test_run_generate_poster_embeds_text_and_skips_safe_zone(
     assert "EMBEDDED TEXT" in prompts[0]
     assert "One team, one bench" in prompts[0]
     assert "jbaruch • Devoxx 2026" in prompts[0]
-    assert "small but clearly legible, deep navy ink, no outline" in prompts[0]
+    assert (
+        "use a colour that contrasts with the background of this specific slide; no band"
+        in prompts[0]
+    )
+    assert "Give the title a cap height of about 12% of the frame height" in prompts[0]
+    assert (
+        "Give the footer a cap height of about 2.5% of the frame height" in prompts[0]
+    )
+    for phrase in (
+        "single-line footer",
+        "No wrapping",
+        "Preserve capitalization and spelling exactly",
+        "Do not render any other footer text",
+        gi.POSTER_NO_INVENTED_TEXT,
+    ):
+        assert phrase in prompts[0]
+    for phrase in (
+        "sober sans-serif",
+        "small but clearly legible",
+        "82%",
+        "baseline",
+        "page furniture",
+    ):
+        assert phrase not in prompts[0].split(gi.COMPOSE_ONLY_DIRECTIVE)[0]
     # The anchor's text_treatment rides through run_generate into the prompt.
     assert "glowing hand-script neon on an in-scene surface" in prompts[0]
     assert "TITLE SAFE ZONE" not in prompts[0]
@@ -1529,7 +1567,9 @@ def test_run_generate_poster_none_overlay_embeds_no_title_keeps_footer(
         assert footer not in prompt
     else:
         block = gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-            footer=json.dumps(footer, ensure_ascii=False), ink="off-white ink"
+            footer=json.dumps(footer, ensure_ascii=False),
+            placement=gi.DEFAULT_POSTER_FOOTER_PLACEMENT,
+            styling=gi.DEFAULT_POSTER_FOOTER_STYLING,
         )
         assert block in prompt
         assert "FOOTER STRIP" not in prompt
@@ -1998,7 +2038,9 @@ def test_every_slide_carries_the_same_canonical_footer_block(generate_illustrati
     first = gi.apply_poster_embed_directive("a factory", "Title one", footer)
     second = gi.apply_poster_embed_directive("a vault", "Title two", footer)
     block = gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-        footer=json.dumps(footer, ensure_ascii=False), ink="off-white ink"
+        footer=json.dumps(footer, ensure_ascii=False),
+        placement=gi.DEFAULT_POSTER_FOOTER_PLACEMENT,
+        styling=gi.DEFAULT_POSTER_FOOTER_STYLING,
     )
     assert block in first and block in second
     assert first.index("Title one") < first.index(block)
@@ -2274,12 +2316,21 @@ def test_openai_generation_sends_the_reference_photos_to_images_edits(
     assert prompt.endswith(gi.COMPOSE_ONLY_DIRECTIVE)
 
 
-@pytest.mark.parametrize("image_size", [None, "2K"])
+@pytest.mark.parametrize(
+    "model,image_size,expected_size",
+    [
+        ("gemini-3-pro-image", None, "2K"),
+        ("gemini-nano-banana-3", None, "2K"),
+        ("gemini-nano-banana-3", "1K", "1K"),
+        ("gemini-nano-banana-3", "4K", "4K"),
+        ("gemini-3.1-flash-image", None, None),
+        ("gemini-3.1-flash-image", "2K", "2K"),
+    ],
+)
 def test_gemini_generation_sends_image_config_and_inline_references(
-    generate_illustrations, monkeypatch, tmp_path, image_size
+    generate_illustrations, monkeypatch, tmp_path, model, image_size, expected_size
 ):
     gi = generate_illustrations
-    model = "gemini-3-pro-image"
     references = ("photos/speaker.jpg", "photos/speaker-side.png")
     outline = _write_reference_outline(tmp_path, model, references)
 
@@ -2303,8 +2354,8 @@ def test_gemini_generation_sends_image_config_and_inline_references(
     assert f"/{model}:generateContent" in req.full_url
     payload = json.loads(req.data)
     expected_config = {"aspectRatio": "16:9"}
-    if image_size:
-        expected_config["imageSize"] = image_size
+    if expected_size:
+        expected_config["imageSize"] = expected_size
     assert payload["generationConfig"]["imageConfig"] == expected_config
     parts = payload["contents"][0]["parts"]
     b64 = __import__("base64").b64encode
@@ -2385,7 +2436,7 @@ def test_gemini_build_requests_edit_geometry_and_surfaces_size_rejection(
         "--build",
         "1",
     ]
-    expected_config = {"aspectRatio": aspect_ratio}
+    expected_config = {"aspectRatio": aspect_ratio, "imageSize": "2K"}
     if reject_size:
         argv += ["--image-size", "4K"]
         expected_config["imageSize"] = "4K"
@@ -2455,7 +2506,8 @@ def test_poster_generation_keeps_its_text_directives_with_references(
         assert (
             gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
                 footer=json.dumps("@jbaruch • speaking.jbaru.ch", ensure_ascii=False),
-                ink="off-white ink",
+                placement=gi.DEFAULT_POSTER_FOOTER_PLACEMENT,
+                styling=gi.DEFAULT_POSTER_FOOTER_STYLING,
             )
             in prompt
         )
@@ -2487,11 +2539,16 @@ def test_imagen_refuses_reference_images_without_calling_any_api(
     assert "remove the slide's reference_images" in render.detail
 
 
-def test_compare_sends_the_slide_references_to_every_model(
+def test_compare_sends_slide_and_deck_references_to_every_model(
     generate_illustrations, monkeypatch, tmp_path
 ):
     gi = generate_illustrations
     outline = _write_reference_outline(tmp_path, "gemini-3-pro-image")
+    hero = tmp_path / "hero.png"
+    hero.write_bytes(_RENDERED)
+    data = yaml.safe_load(outline.read_text())
+    data["style_anchor"]["style_references"] = [hero.name]
+    outline.write_text(yaml.safe_dump(data))
     calls = []
     monkeypatch.setattr(gi.time, "sleep", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -2503,9 +2560,10 @@ def test_compare_sends_the_slide_references_to_every_model(
         )[1],
     )
     gi.run_compare(str(outline), 1)
-    expected = [str(tmp_path / "photos" / "speaker.jpg")]
+    expected = [str(tmp_path / "photos" / "speaker.jpg"), str(hero)]
     assert calls and all(refs == expected for _, _, refs in calls)
     assert all(gi.LIKENESS_REFERENCE_DIRECTIVE in prompt for _, prompt, _ in calls)
+    assert all("another slide from this same deck" in prompt for _, prompt, _ in calls)
 
 
 def test_style_explore_renders_without_references_and_says_so(
@@ -2534,3 +2592,140 @@ def test_style_explore_renders_without_references_and_says_so(
     assert references is None
     assert gi.LIKENESS_REFERENCE_DIRECTIVE not in prompt
     assert "declares reference_images" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "model,style_count,with_likeness",
+    [
+        ("gemini-nano-banana-3", 1, False),
+        ("gemini-nano-banana-3", 2, True),
+        ("gpt-image-2.6-flare", 1, True),
+    ],
+)
+def test_deck_style_references_follow_likeness_in_provider_payload(
+    generate_illustrations, monkeypatch, tmp_path, model, style_count, with_likeness
+):
+    gi = generate_illustrations
+    likeness = ("photos/speaker.jpg",) if with_likeness else ()
+    outline = _write_reference_outline(tmp_path, model, likeness, poster="model-footer")
+    heroes = []
+    for i in range(style_count):
+        path = tmp_path / f"hero-{i}.png"
+        path.write_bytes(_photo_bytes("PNG", (i, 20, 0)))
+        heroes.append(path)
+    data = yaml.safe_load(outline.read_text())
+    data["style_anchor"]["style_references"] = [
+        path.name if i == 0 else str(path) for i, path in enumerate(heroes)
+    ]
+    outline.write_text(yaml.safe_dump(data))
+    assert gi.parse_outline(outline)["style_references"] == [str(p) for p in heroes]
+
+    is_openai = model.startswith("gpt-")
+    req = _render_with_fake_http(
+        gi,
+        monkeypatch,
+        tmp_path,
+        outline,
+        model,
+        _OPENAI_RESPONSE if is_openai else _GEMINI_RESPONSE,
+    )
+    expected = [*(tmp_path / rel for rel in likeness), *heroes]
+    if is_openai:
+        assert req.full_url.endswith("/images/edits")
+        parts = _multipart_parts(req)
+        assert [(f, content) for _, f, _, content in parts if f] == [
+            (path.name, path.read_bytes()) for path in expected
+        ]
+        prompt = next(content.decode() for n, _, _, content in parts if n == "prompt")
+    else:
+        parts = json.loads(req.data)["contents"][0]["parts"]
+        assert [part["inlineData"]["data"] for part in parts[:-1]] == [
+            __import__("base64").b64encode(path.read_bytes()).decode()
+            for path in expected
+        ]
+        prompt = parts[-1]["text"]
+
+    assert (gi.LIKENESS_REFERENCE_DIRECTIVE in prompt) is with_likeness
+    if with_likeness:
+        assert f"the first 1 for likeness, followed by {style_count}" in prompt
+    if style_count == 1:
+        assert (
+            "The attached reference image is another slide from this same deck. Match "
+            "its drawing style and paper, draw any recurring characters exactly as "
+            "they appear in it, and copy its footer exactly: same text, typeface, "
+            "size, colour, alignment and position. Only the scene and title change."
+        ) in prompt
+    else:
+        assert (
+            "The attached reference images are other slides from this same deck."
+            in prompt
+        )
+        assert "they appear in them, and copy their footer exactly" in prompt
+
+
+def test_gemini_build_reuses_base_request_without_attaching_style_references(
+    generate_illustrations,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    gi = generate_illustrations
+    model = "gemini-nano-banana-3"
+    hero = tmp_path / "hero.png"
+    hero.write_bytes(_PHOTOS["photos/speaker-side.png"])
+    outline = _write_outline(
+        tmp_path,
+        model=model,
+        style_references=[hero.name],
+        slides=[
+            {
+                "n": 1,
+                "chapter": "c",
+                "title": "Panel",
+                "format": "IMG+TXT",
+                "image_prompt": "A panel with a label",
+                "builds": [
+                    {
+                        "step": 0,
+                        "desc": "Panel",
+                        "erase": "Erase the label. Keep the panel.",
+                    },
+                    {"step": 1, "desc": "Panel with label"},
+                ],
+            },
+        ],
+    )
+    _write_manifest(tmp_path, [model])
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    requests = []
+
+    def fake_urlopen(req, timeout=None):
+        requests.append(json.loads(req.data))
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    gi.run_generate(
+        outline, ["1"], lane_options=gi.ImageProviderOptions(gemini_image_size="4K")
+    )
+
+    # Refreshing the outline's layout cannot change the base frame's geometry.
+    data = yaml.safe_load(outline.read_text())
+    data["slides"][0]["format"] = "FULL"
+    outline.write_text(yaml.safe_dump(data))
+    with pytest.raises(SystemExit) as exc:
+        gi.run_build(
+            outline, "1", lane_options=gi.ImageProviderOptions(gemini_image_size="1K")
+        )
+    assert exc.value.code == 1
+    assert "differs from slide 1's base request (4K)" in capsys.readouterr().err
+
+    gi.run_build(outline, "1")
+    assert [r["generationConfig"]["imageConfig"] for r in requests] == [
+        {"aspectRatio": "2:3", "imageSize": "4K"},
+        {"aspectRatio": "2:3", "imageSize": "4K"},
+    ]
+    parts = requests[-1]["contents"][0]["parts"]
+    assert len(parts) == 2
+    assert parts[0]["inlineData"]["data"] == _B64_RENDERED
+    assert "Erase the label" in parts[1]["text"]
+    assert "style reference" not in parts[1]["text"]

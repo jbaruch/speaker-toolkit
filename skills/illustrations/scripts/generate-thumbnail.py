@@ -57,7 +57,7 @@ except ImportError:
     sys.exit(1)
 
 # GEMINI_API_BASE is the single source of truth for the vendor endpoint.
-from model_registry import GEMINI_API_BASE, SLIDE_ASPECT_RATIO
+from model_registry import GEMINI_API_BASE, SLIDE_ASPECT_RATIO, gemini_image_size
 
 
 # --- Constants ---
@@ -244,6 +244,7 @@ def call_gemini(parts, model, api_key, *, aspect_ratio=None, image_size=None):
     image_config = {}
     if aspect_ratio is not None:
         image_config["aspectRatio"] = aspect_ratio
+    image_size = gemini_image_size(model, image_size)
     if image_size is not None:
         image_config["imageSize"] = image_size
     if image_config:

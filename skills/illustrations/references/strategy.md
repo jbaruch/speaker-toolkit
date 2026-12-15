@@ -212,7 +212,7 @@ and model are picked together.
    representative slide per format (central to the deck's concept, not the title
    slide, not an edge case; each slide must already have a complete `[STYLE
    ANCHOR]. <scene description>` Image prompt). For poster grids, set the
-   captured text as `footer` and each candidate's `footer_ink` to suit its
+   captured text as `footer` and each candidate's `footer_treatment` to suit its
    palette, such as deep navy ink on cream paper. See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
@@ -245,7 +245,7 @@ When the composition is poster-theatrical, also set
 `style_anchor.embedded_footer: <footer text>`, and
 `style_anchor.text_treatment: <how the baked title renders>` (e.g. "glowing
 hand-script neon on an in-scene surface"). Copy the chosen candidate's
-`footer_ink` into `style_anchor.footer_ink` when set. Generation embeds the
+`footer_treatment` and any cap heights into `style_anchor`. Generation embeds the
 title and any model-rendered footer in each image without safe zones. Apply
 and deck-build use the images as backgrounds and add only the QR code as a
 shape. Standard-overlay decks omit these fields.
@@ -257,8 +257,8 @@ string — never the text styling. `text_overlay: "none"` bakes no title (a
 title-free plate such as a speaker bio) while the footer is still applied,
 model-rendered or stamped; an absent `text_overlay` bakes the slide's `title`.
 Putting the treatment in the anchor is what keeps every baked title consistent
-across the deck. A model-rendered footer uses editorial lettering with
-`footer_ink` (off-white ink by default). A stamped footer uses `footer_style`.
+across the deck. `footer_treatment` replaces the default model-rendered footer
+styling. A stamped footer uses `footer_style`.
 
 An image model rendering the same literal footer still varies its font, size,
 spacing and baseline from slide to slide. To take the footer out of its hands

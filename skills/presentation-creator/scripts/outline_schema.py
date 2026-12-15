@@ -437,9 +437,18 @@ class StyleAnchor(_StrictModel):
     # the title (+ embedded_footer) into every image. See skills/illustrations/references/title-overlay-rules.md.
     composition: Composition | None = None
     embedded_footer: str | None = None
-    # Color directive for the model-rendered footer. Omit for off-white ink.
-    footer_ink: str | None = Field(
+    # Replaces the default model-rendered footer styling.
+    footer_treatment: str | None = Field(
         default=None, strict=True, exclude_if=lambda value: value is None
+    )
+    title_cap_height_pct: float | None = Field(
+        default=None, strict=True, gt=0, le=20, exclude_if=lambda value: value is None
+    )
+    footer_cap_height_pct: float | None = Field(
+        default=None, strict=True, gt=0, le=20, exclude_if=lambda value: value is None
+    )
+    style_references: list[str] = Field(
+        default_factory=list, strict=True, exclude_if=lambda value: not value
     )
     # How the baked title is rendered in poster-theatrical mode (e.g. "glowing
     # hand-script neon on an in-scene surface"). Lives on the anchor so every
@@ -451,12 +460,31 @@ class StyleAnchor(_StrictModel):
     # Stamp the footer deterministically instead of letting the model render it.
     footer_style: FooterStyle | None = None
 
-    @field_validator("footer_ink")
+    @field_validator("footer_treatment")
     @classmethod
-    def _nonblank_footer_ink(cls, value: str | None) -> str:
+    def _nonblank_footer_treatment(cls, value: str | None) -> str:
         if value is None or not value.strip():
-            raise ValueError("footer_ink must be a non-empty string or be omitted")
+            raise ValueError(
+                "footer_treatment must be a non-empty string or be omitted"
+            )
         return value.strip()
+
+    @field_validator("title_cap_height_pct", "footer_cap_height_pct", mode="before")
+    @classmethod
+    def _cap_height_must_be_numeric(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("cap height must be a number or be omitted")
+        return value
+
+    @field_validator("style_references")
+    @classmethod
+    def _style_reference_entries_are_paths(cls, value: list[str]) -> list[str]:
+        return _validate_reference_entries(value, "style_references")
+
+    @model_validator(mode="after")
+    def _style_references_are_readable(self, info: ValidationInfo) -> "StyleAnchor":
+        _validate_reference_files(self.style_references, info, "style_references")
+        return self
 
     @model_validator(mode="after")
     def _footer_style_needs_a_poster_footer(self) -> "StyleAnchor":
@@ -734,6 +762,37 @@ def unusable_reference_image(entry: str, talk_dir: Path | str) -> str | None:
     return None
 
 
+def _validate_reference_entries(value: list[str], field: str) -> list[str]:
+    for index, entry in enumerate(value):
+        if not entry.strip() or entry != entry.strip() or "\0" in entry:
+            raise ValueError(
+                f"{field}[{index}] {entry!r} is not a usable path; "
+                "write the image path without surrounding whitespace"
+            )
+    if len(set(value)) != len(value):
+        subject = "photo" if field == "reference_images" else "image"
+        raise ValueError(f"{field} lists the same {subject} twice; keep one entry each")
+    return value
+
+
+def _validate_reference_files(
+    entries: list[str], info: ValidationInfo, field: str
+) -> None:
+    if not entries:
+        return
+    context = info.context if isinstance(info.context, dict) else {}
+    talk_dir = context.get("talk_dir")
+    if talk_dir is None:
+        raise ValueError(
+            f"{field} resolve against the talk directory; load the outline with "
+            "outline_schema.load_outline or load_outline_partial"
+        )
+    for index, entry in enumerate(entries):
+        problem = unusable_reference_image(entry, talk_dir)
+        if problem:
+            raise ValueError(f"{field}[{index}] {problem}")
+
+
 # ── Slide ────────────────────────────────────────────────────────────
 
 
@@ -787,44 +846,18 @@ class Slide(_StrictModel):
     @field_validator("reference_images")
     @classmethod
     def _reference_entries_are_paths(cls, value: list[str]) -> list[str]:
-        for index, entry in enumerate(value):
-            if not entry.strip() or entry != entry.strip() or "\0" in entry:
-                raise ValueError(
-                    f"reference_images[{index}] {entry!r} is not a usable path; "
-                    "write the photo's path without surrounding whitespace"
-                )
-        if len(set(value)) != len(value):
-            raise ValueError(
-                "reference_images lists the same photo twice; keep one entry each"
-            )
-        return value
+        return _validate_reference_entries(value, "reference_images")
 
     @model_validator(mode="after")
     def _reference_images_are_readable(self, info: ValidationInfo) -> "Slide":
-        """Each reference resolves against the talk directory and decodes.
-
-        The loaders pass that directory as validation context. Validating a
-        slide with reference images without it is refused, never skipped.
-        """
-        if not self.reference_images:
-            return self
-        if not self.image_prompt:
+        if self.reference_images and not self.image_prompt:
             raise ValueError(
                 f"slide {self.n}: reference_images guide a generated "
                 "illustration; add an image_prompt or remove reference_images"
             )
-        context = info.context if isinstance(info.context, dict) else {}
-        talk_dir = context.get("talk_dir")
-        if talk_dir is None:
-            raise ValueError(
-                f"slide {self.n}: reference_images resolve against the talk "
-                "directory; load the outline with outline_schema.load_outline or "
-                "load_outline_partial"
-            )
-        for index, entry in enumerate(self.reference_images):
-            problem = unusable_reference_image(entry, talk_dir)
-            if problem:
-                raise ValueError(f"slide {self.n}: reference_images[{index}] {problem}")
+        _validate_reference_files(
+            self.reference_images, info, f"slide {self.n}: reference_images"
+        )
         return self
 
     @model_validator(mode="after")
@@ -907,13 +940,14 @@ def deck_positions(slides: list["Slide"]) -> dict[int, int]:
 
 
 # Outline root schema. v2 adds the optional `style_anchor.footer_style`; v3 adds
-# `slides[].reference_images`; v4 adds `style_anchor.footer_ink`. Every outline
+# `slides[].reference_images`; v4 adds poster treatments, cap heights, and deck
+# style references. Every outline
 # carries its root stamp. Older outlines load read-only and only the owner's
 # migration (`migrate_outline`) rewrites them.
 OUTLINE_SCHEMA_VERSION = 4
 FOOTER_STYLE_OUTLINE_SCHEMA_VERSION = 2
 REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION = 3
-FOOTER_INK_OUTLINE_SCHEMA_VERSION = 4
+STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION = 4
 
 _MISSING_STAMP_FIX = (
     f"a new outline starts with `schema_version: {OUTLINE_SCHEMA_VERSION}`, and "
@@ -956,14 +990,20 @@ def _check_outline_version_and_poster(
         )
     if (
         style_anchor is not None
-        and style_anchor.footer_ink is not None
-        and schema_version < FOOTER_INK_OUTLINE_SCHEMA_VERSION
+        and schema_version < STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION
     ):
-        raise ValueError(
-            "style_anchor.footer_ink belongs to outline schema "
-            f"{FOOTER_INK_OUTLINE_SCHEMA_VERSION}; set the root schema_version: "
-            f"{FOOTER_INK_OUTLINE_SCHEMA_VERSION}"
-        )
+        for field in (
+            "footer_treatment",
+            "title_cap_height_pct",
+            "footer_cap_height_pct",
+            "style_references",
+        ):
+            if field in style_anchor.model_fields_set:
+                version = STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION
+                raise ValueError(
+                    f"style_anchor.{field} belongs to outline schema {version}; "
+                    f"set the root schema_version: {version}"
+                )
     if (
         style_anchor is not None
         and style_anchor.composition == Composition.poster_theatrical

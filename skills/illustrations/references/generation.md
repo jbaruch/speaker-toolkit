@@ -54,10 +54,16 @@ slide; specific slides can be passed as `2 5 9` or a range `2-10`.
 
 Gemini renders and edits, including build steps, request the slide format's
 aspect ratio. Full slides use 16:9 and portrait `IMG+TXT` images use 2:3.
-Pass `--image-size 1K`, `--image-size 2K`, or `--image-size 4K` to request
-that size from Gemini. Omit the flag to use the model's default. If the model
-rejects the size, the script reports the API error for that render.
-Masked build edits are composited at the source frame's dimensions.
+Nano Banana 3 and Gemini 3 Pro Image request 2K by default. Use that default
+and pass `--image-size 4K` only when the speaker asks. The flag accepts
+`1K`, `2K`, or `4K` and overrides the model's registered default. Other models
+send Gemini no size unless the flag is given. API size rejections surface as
+render errors.
+
+Build edits reuse the base image's saved Gemini aspect ratio and size. For
+older or imported images without matching request metadata, use the same
+outline format and `--image-size` setting used for the base. Masked build edits
+are composited at the source frame's dimensions.
 
 ## Model & Style Selection
 
@@ -74,6 +80,16 @@ python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrati
 
 Output lands in `illustrations/model-comparison/`. The roster, vendor aliases,
 and per-model attributes live in `skills/illustrations/scripts/model_registry.py`.
+
+## Deck Style References
+
+Put approved hero slide paths in `style_anchor.style_references` (outline
+schema 4). These images guide style, paper, recurring characters, and the
+model-drawn footer. Keep per-slide briefs short. Paths follow the same directory,
+file, and API lane rules as likeness references below. Generation and comparison
+attach the hero images after any likeness photos and label the two groups in
+the prompt. Build, edit, and fix already have the rendered frame as input.
+The exploration grid renders its candidate styles without deck references.
 
 ## Likeness References
 

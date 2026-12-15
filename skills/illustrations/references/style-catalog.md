@@ -60,8 +60,8 @@ rendering. The generator reads v1 through v3 without rewriting the input. A post
 must have text and no safe zone; a `text_overlay: "none"` plate cannot be one.
 Follow Step 8's normal render and Step 9's human-choice/render-before-bake
 gates; copy the selected entry's anchor, conventions, composition, and text
-treatment and any candidate `footer_ink` when baking. Receipts identify the snapshot used, not a promise that a
-later catalog read is unchanged.
+treatment, including any candidate `footer_treatment` and cap heights. Receipts
+identify the snapshot used for the grid.
 
 ## Catalog schema v1
 

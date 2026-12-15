@@ -569,7 +569,7 @@ def test_real_exploration_adapter_uses_catalog_prompt(
 
 
 @pytest.mark.parametrize("baked", [False, True], ids=["pre-bake", "post-bake"])
-def test_poster_grid_previews_each_candidates_footer_ink(
+def test_poster_grid_previews_each_candidates_footer_treatment(
     catalog, generate_illustrations, tmp_path, monkeypatch, baked
 ):
     gi = generate_illustrations
@@ -579,8 +579,10 @@ def test_poster_grid_previews_each_candidates_footer_ink(
     )
     projected["footer"] = "@candidate • Q&A"
     inks = ["black ink", "deep navy ink"]
-    for style, ink in zip(projected["styles"], inks):
-        style["footer_ink"] = ink
+    for i, (style, ink) in enumerate(zip(projected["styles"], inks), start=1):
+        style.update(
+            footer_treatment=ink, title_cap_height_pct=i + 10, footer_cap_height_pct=i
+        )
     cpath = write_json(tmp_path / "candidates.json", projected)
     original = cpath.read_bytes()
     outline = _write_outline(
@@ -589,7 +591,7 @@ def test_poster_grid_previews_each_candidates_footer_ink(
         composition="poster-theatrical",
         embedded_footer="@baked • Q&A",
         footer_style={},
-        footer_ink="baked gray ink",
+        footer_treatment="baked gray ink",
         slides=[
             {
                 "n": 3,
@@ -613,9 +615,16 @@ def test_poster_grid_previews_each_candidates_footer_ink(
 
     assert len(prompts) == len(inks)
     expected, absent = ("@baked", "@candidate") if baked else ("@candidate", "@baked")
-    for prompt, ink in zip(prompts, inks):
+    for i, (prompt, ink) in enumerate(zip(prompts, inks), start=1):
         assert f'exact literal text "{expected} • Q&A"' in prompt
-        assert f"small but clearly legible, {ink}, no outline" in prompt
+        assert f"Footer treatment: {ink}." in prompt
+        assert (
+            f"Give the title a cap height of about {i + 10}% of the frame height"
+            in prompt
+        )
+        assert (
+            f"Give the footer a cap height of about {i}% of the frame height" in prompt
+        )
         assert absent not in prompt
         assert "FOOTER STRIP" not in prompt
     assert cpath.read_bytes() == original
@@ -623,7 +632,7 @@ def test_poster_grid_previews_each_candidates_footer_ink(
     assert "Footer preview is model-drawn" in index
 
 
-@pytest.mark.parametrize("field", ["footer", "footer_ink"])
+@pytest.mark.parametrize("field", ["footer", "footer_treatment"])
 @pytest.mark.parametrize("invalid", [None, 23, "", " \t"])
 def test_candidate_footer_fields_require_non_empty_strings(
     catalog, generate_illustrations, tmp_path, field, invalid
@@ -882,3 +891,12 @@ def test_contribution_form_requires_complete_payload_and_consent():
     assert all(
         option["required"] for option in inputs["consent"]["attributes"]["options"]
     )
+
+
+@pytest.mark.parametrize("field", ["title_cap_height_pct", "footer_cap_height_pct"])
+@pytest.mark.parametrize("invalid", [0, -1, 21, "2", True, None, []])
+def test_candidate_cap_heights_require_numbers_in_range(catalog, field, invalid):
+    candidate = catalog.seed_candidates(catalog.load_merged(), selection())
+    candidate["styles"][0][field] = invalid
+    with pytest.raises(catalog.CatalogError, match=field):
+        catalog.validate_candidates(candidate)

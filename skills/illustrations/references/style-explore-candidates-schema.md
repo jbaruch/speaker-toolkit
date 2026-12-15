@@ -9,7 +9,7 @@ and `rendered.json` (output the script writes). One doc owns both.
 ## candidates.json — input
 
 - **Writers**. The catalog owner script emits v3 from selected catalog entries.
-  The illustrations skill adds the optional footer fields for the talk.
+  The illustrations skill adds optional poster text fields for the talk.
 - **Reader**: `generate-illustrations.py --style-explore`
 
 ## Catalog-backed schema (schema_version 3)
@@ -17,16 +17,18 @@ and `rendered.json` (output the script writes). One doc owns both.
 The root requires `schema_version: 3`, `slides`, `models`, and `styles`. It
 accepts optional `footer`, the talk-wide literal footer text. Each style
 preserves the closed catalog-v1 entry and `catalog_source` receipt. It accepts
-optional `footer_ink`, a short palette directive such as `"black ink"`.
-Supply non-blank plain-text strings or omit the fields.
+optional `footer_treatment`, a non-blank string that replaces the default
+model-drawn footer styling. Optional `title_cap_height_pct` and
+`footer_cap_height_pct` request cap heights as percentages of the frame height.
+Use numbers greater than 0 and at most 20.
 
 Poster grids render the outline's `style_anchor.embedded_footer` when set and
-fall back to `footer` before bake. Each cell uses its candidate's `footer_ink`,
-with off-white ink as the default. The contact sheet labels the preview as
+fall back to `footer` before bake. Each cell uses its candidate's footer treatment
+and cap heights when supplied. The contact sheet labels the preview as
 model-drawn. Deck application handles stamping.
 
 The reader accepts v1, v2, and v3 without rewriting input. Use a new v3
-projection to add footer fields to an older grid. Older toolkits refuse v3.
+projection to add poster text fields to an older grid. Older toolkits refuse v3.
 
 ## Legacy schema (schema_version 1)
 

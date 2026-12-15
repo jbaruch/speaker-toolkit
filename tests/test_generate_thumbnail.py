@@ -509,7 +509,7 @@ def test_compose_thumbnail_skips_pre_stylize_when_no_anchor(
     assert captured_photo[0] == expected_b64
 
 
-@pytest.mark.parametrize("image_size", [None, "2K"])
+@pytest.mark.parametrize("image_size", [None, "4K"])
 def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
     generate_thumbnail, monkeypatch, tmp_path, capsys, image_size
 ):
@@ -540,7 +540,7 @@ def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
                 400,
                 "Bad Request",
                 Message(),
-                BytesIO(b'{"error":"Unsupported image size 2K"}'),
+                BytesIO(b'{"error":"Unsupported image size 4K"}'),
             )
         return BytesIO(json.dumps(response).encode("utf-8"))
 
@@ -558,7 +558,7 @@ def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
         "--vault",
         str(tmp_path),
     ]
-    expected_config = {"aspectRatio": "16:9"}
+    expected_config = {"aspectRatio": "16:9", "imageSize": "2K"}
     if image_size:
         argv += ["--image-size", image_size]
         expected_config["imageSize"] = image_size
@@ -568,7 +568,7 @@ def test_thumbnail_cli_requests_wide_composition_and_reports_rejected_size(
         with pytest.raises(SystemExit) as exc:
             gt.main()
         assert exc.value.code == 1
-        assert '400: {"error":"Unsupported image size 2K"}' in capsys.readouterr().err
+        assert '400: {"error":"Unsupported image size 4K"}' in capsys.readouterr().err
         assert not output.exists()
     else:
         gt.main()

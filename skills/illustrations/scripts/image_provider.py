@@ -71,7 +71,7 @@ def add_gemini_image_size_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--image-size",
         choices=("1K", "2K", "4K"),
-        help="Request a Gemini output size. Defaults to the model's size. "
+        help="Override the registered Gemini output size. "
         "If Gemini rejects the size, the API error is reported.",
     )
 

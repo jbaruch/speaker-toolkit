@@ -334,15 +334,26 @@ def load_merged(vault: Path | None = None, *, public_path: Path = PUBLIC_PATH) -
     }
 
 
-def validate_candidate_style(style: Any, *, allow_footer_ink: bool = False) -> dict:
+def validate_candidate_style(
+    style: Any, *, allow_poster_treatments: bool = False
+) -> dict:
     if not isinstance(style, dict) or "catalog_source" not in style:
         _fail(
             "catalog_candidate_invalid",
             "Rebuild catalog candidates with the owner tool.",
         )
     entry = {key: value for key, value in style.items() if key != "catalog_source"}
-    if allow_footer_ink and "footer_ink" in entry:
-        _text(entry.pop("footer_ink"), field="styles[].footer_ink")
+    if allow_poster_treatments:
+        if "footer_treatment" in entry:
+            _text(entry.pop("footer_treatment"), field="styles[].footer_treatment")
+        for field in ("title_cap_height_pct", "footer_cap_height_pct"):
+            if field in entry:
+                value = entry.pop(field)
+                if type(value) not in (int, float) or not 0 < value <= 20:
+                    _fail(
+                        "catalog_candidate_invalid",
+                        f"styles[].{field} must be a number greater than 0 and at most 20.",
+                    )
     validate_entry(entry)
     source = _shape(style["catalog_source"], {"schema_version", "layer", "sha256"})
     _version(source["schema_version"])
@@ -432,9 +443,9 @@ def validate_candidates(value: Any) -> dict:
             "catalog_version_unsupported",
             "Use catalog candidate schema 2 or 3, or update speaker-toolkit.",
         )
-    supports_footer = version == CANDIDATES_VERSION
+    supports_poster_treatments = version == CANDIDATES_VERSION
     fields = {"schema_version", "slides", "models", "styles"}
-    if supports_footer and "footer" in value:
+    if supports_poster_treatments and "footer" in value:
         fields.add("footer")
         _text(value["footer"], field="footer")
     candidate = _shape(value, fields)
@@ -444,7 +455,9 @@ def validate_candidates(value: Any) -> dict:
             "Rebuild candidates with the catalog owner tool.",
         )
     for style in candidate["styles"]:
-        validate_candidate_style(style, allow_footer_ink=supports_footer)
+        validate_candidate_style(
+            style, allow_poster_treatments=supports_poster_treatments
+        )
     seed_candidates(
         {"styles": candidate["styles"]},
         {

@@ -217,8 +217,7 @@ For catalog styles, generate `style-explore/candidates.json` with the catalog
 owner's selection command in
 [skills/illustrations/references/style-catalog.md](references/style-catalog.md).
 Use the Step 6 shortlist and representative slides. For posters, set `footer`
-in `candidates.json` and give each style a contrasting `footer_ink` such as
-black ink on cream paper. Then render:
+in `candidates.json` and set candidate `footer_treatment` and cap heights as needed:
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
@@ -242,25 +241,16 @@ continuity devices (`conventions`) — into `outline.yaml`. For poster-theatrica
 composition, also set `style_anchor.composition: poster-theatrical`,
 `style_anchor.embedded_footer: <text>`, and `style_anchor.text_treatment: <how
 the baked title is rendered>` (e.g. "glowing hand-script neon on an in-scene
-surface"). Copy the chosen candidate's `footer_ink` into the anchor when set.
-For a confirmed stamped-footer choice, also set
-`style_anchor.footer_style` (`{}` takes the defaults), then read the footer
-passage of this step's strategy reference:
+surface"). Copy the chosen candidate's `footer_treatment`, `title_cap_height_pct`,
+and `footer_cap_height_pct` when set. For a stamped footer, set
+`style_anchor.footer_style` (`{}` takes the defaults) per
+[the strategy](references/strategy.md).
 
-```text
-skills/illustrations/references/strategy.md
-```
-
-Anchor vs per-slide split — everything that must look identical across slides
-lives in the anchor; only the scene and the literal title vary per slide:
-
-- **Anchor**: visual style (per-format anchors), `text_treatment` (the title's
-  rendering style), `embedded_footer` (the full footer text, model-rendered in
-  one editorial style with `footer_ink`), and `footer_style` for a stamped footer. These
-  keep every baked title/footer consistent.
-- **Per slide**: `image_prompt` carries only the scene; `text_overlay` carries
-  only the literal title string for that slide — never the text styling.
-  `text_overlay: "none"` makes a title-free plate; the footer still applies.
+Lock style, cast, and footer by listing an approved hero slide under
+`style_anchor.style_references`. With a hero slide, `footer_treatment` may say
+"copy the footer from the reference". Keep per-slide briefs short. Put the scene
+in `image_prompt` and the literal title in `text_overlay`. Use
+`text_overlay: "none"` for a title-free plate with the footer.
 
 Then run the deterministic precheck and report its verdict in one line; never
 skip this step silently:
@@ -292,10 +282,9 @@ python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrati
   outline.yaml remaining
 ```
 
-A slide with `reference_images` sends those photos as likeness references
-(OpenAI or Gemini models, API lane only). Re-render one such slide with
-`outline.yaml -v N`. Contract and limits:
-[skills/illustrations/references/generation.md](references/generation.md).
+Use the 2K default for Nano Banana 3 and Gemini 3 Pro Image. Pass
+`--image-size 4K` only when the speaker asks. For references, sizes, and
+versioned renders, see [generation.md](references/generation.md).
 
 Review with the author. For targeted corrections use `--fix` (preserves the
 near-good output); for additions use full regeneration; for removals use

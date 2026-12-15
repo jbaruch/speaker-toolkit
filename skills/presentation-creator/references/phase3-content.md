@@ -10,9 +10,18 @@ A complete worked example lives at `tests/fixtures/outline-example.yaml`.
 
 New outlines declare root `schema_version: 4`. Each optional field requires its
 introducing version or later. V2 adds `style_anchor.footer_style`, v3 adds
-`slides[].reference_images`, and v4 adds `style_anchor.footer_ink`. Set
-`footer_ink` to a non-blank color directive for the model-drawn footer or
-omit it for off-white ink.
+`slides[].reference_images`, and v4 adds four optional `style_anchor` fields.
+
+- `footer_treatment` is non-blank free text that replaces the default
+  model-drawn footer styling. The exact single-line footer text still comes
+  from `embedded_footer`.
+- `title_cap_height_pct` and `footer_cap_height_pct` are model-rendered cap
+  heights as percentages of frame height. Use numeric values greater than 0
+  and at most 20.
+- `style_references` lists approved deck reference images. Each path is
+  absolute or relative to the outline directory. JPEG, PNG, and WebP files must
+  exist and decode. See [the generation contract](../../illustrations/references/generation.md#deck-style-references).
+
 Every outline carries the root stamp: no reader defaults a missing one.
 presentation-creator owns the file and migrates an older one before consuming
 it: the validation command above, its first read of any outline, restamps an

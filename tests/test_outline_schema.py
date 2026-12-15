@@ -1034,26 +1034,26 @@ def test_a_poster_deck_refuses_an_illustrated_non_full_slide(outline_schema, bas
 
 
 @pytest.mark.parametrize("invalid", [None, 23, "", " \t"])
-def test_outline_footer_ink_requires_non_empty_string(
+def test_outline_footer_treatment_requires_non_empty_string(
     outline_schema, base_data, invalid
 ):
     data = copy.deepcopy(base_data)
-    data["style_anchor"]["footer_ink"] = invalid
-    with pytest.raises(ValidationError, match="footer_ink"):
+    data["style_anchor"]["footer_treatment"] = invalid
+    with pytest.raises(ValidationError, match="footer_treatment"):
         outline_schema.Outline.model_validate(data)
 
 
-def test_outline_footer_ink_requires_schema_4(outline_schema, base_data):
+def test_outline_footer_treatment_requires_schema_4(outline_schema, base_data):
     data = copy.deepcopy(base_data)
     data["schema_version"] = 3
-    data["style_anchor"]["footer_ink"] = "deep navy ink"
+    data["style_anchor"]["footer_treatment"] = "deep navy ink"
     for model in (outline_schema.Outline, outline_schema.PartialOutline):
         with pytest.raises(
-            ValidationError, match="footer_ink belongs to outline schema 4"
+            ValidationError, match="footer_treatment belongs to outline schema 4"
         ):
             model.model_validate(data)
         outline = model.model_validate({**data, "schema_version": 4})
-        assert outline.style_anchor.footer_ink == "deep navy ink"
+        assert outline.style_anchor.footer_treatment == "deep navy ink"
 
 
 def _v1_text(base_data, *, stamp: bool) -> str:
@@ -1603,3 +1603,66 @@ def test_a_multi_picture_phone_jpeg_is_a_usable_reference(
 
     slide = next(s for s in outline_schema.load_outline(path).slides if s.n == 1)
     assert slide.reference_images == ["photos/portrait.jpg"]
+
+
+@pytest.mark.parametrize("field", ["title_cap_height_pct", "footer_cap_height_pct"])
+@pytest.mark.parametrize("invalid", [0, -1, 20.1, "10", True, None, [], float("nan")])
+def test_poster_cap_height_requires_a_number_in_range(
+    outline_schema, base_data, field, invalid
+):
+    base_data = copy.deepcopy(base_data)
+    base_data["schema_version"] = 4
+    base_data["style_anchor"][field] = invalid
+    with pytest.raises(ValidationError, match=field):
+        outline_schema.PartialOutline.model_validate(base_data)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("title_cap_height_pct", 20),
+        ("footer_cap_height_pct", 0.5),
+        ("style_references", []),
+    ],
+)
+def test_deck_continuity_fields_require_schema_4(
+    outline_schema, base_data, field, value
+):
+    base_data = copy.deepcopy(base_data)
+    base_data["schema_version"] = 3
+    base_data["style_anchor"][field] = value
+    with pytest.raises(ValidationError, match=rf"{field} belongs to outline schema 4"):
+        outline_schema.PartialOutline.model_validate(base_data)
+    base_data["schema_version"] = 4
+    assert (
+        getattr(
+            outline_schema.PartialOutline.model_validate(base_data).style_anchor, field
+        )
+        == value
+    )
+
+
+@pytest.mark.parametrize(
+    "entries,problem",
+    [
+        ("hero.png", "list"),
+        ([9], "string"),
+        ([""], "not a usable path"),
+        (["missing.png"], "names no file at"),
+        (["broken.png"], "cannot be decoded as an image"),
+        (["hero.gif"], "not a .jpg"),
+    ],
+)
+def test_deck_style_reference_validation_checks_paths_and_images(
+    outline_schema, base_data, tmp_path, entries, problem
+):
+    base_data = copy.deepcopy(base_data)
+    base_data["schema_version"] = 4
+    base_data["style_anchor"]["style_references"] = entries
+    (tmp_path / "broken.png").write_bytes(b"invalid png")
+    path = tmp_path / "outline.yaml"
+    path.write_text(yaml.safe_dump(base_data))
+    for load in (outline_schema.load_outline, outline_schema.load_outline_partial):
+        with pytest.raises(ValidationError, match=problem) as error:
+            load(path)
+        assert "style_references" in str(error.value)

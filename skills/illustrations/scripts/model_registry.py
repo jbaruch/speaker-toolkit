@@ -95,6 +95,7 @@ REGISTRY_FRESHNESS_MAX_AGE_DAYS = 30
 MODEL_REGISTRY = [
     {
         "id": "gemini-3-pro-image",
+        "image_size": "2K",
         "display": "Gemini 3 Pro Image (Nano Banana Pro)",
         "family": "gemini",
         "aliases": [
@@ -130,6 +131,7 @@ MODEL_REGISTRY = [
         # workload measurements. Latency is unpublished. Quality is a vendor
         # claim. Keep edit at "strong" pending a successful chained build.
         "id": "gemini-nano-banana-3",
+        "image_size": "2K",
         "display": "Gemini Nano Banana 3",
         "family": "gemini",
         "aliases": ["nano-banana-3"],
@@ -313,6 +315,15 @@ def model_attributes(name):
         if m["id"] == canonical:
             return m
     return None
+
+
+def gemini_image_size(model, override=None):
+    """Use the explicit size or the registered Gemini request default."""
+    return (
+        override
+        if override is not None
+        else (model_attributes(model) or {}).get("image_size")
+    )
 
 
 def shortlist_models(priorities, registry=None, extra_models=None):
