@@ -19,8 +19,9 @@ Each slide's note has one line per ``script`` item the presenter can use:
 - Production-only cues (``PUBLISHING:``) are dropped.
 - Every other cue stays as ``[CUE]``, a direction the presenter acts on.
 
-The outline loads as ``build-expansion-manifest.py`` loads it (the partial view,
-every slide-level check applied), so both key the same deck positions.
+The outline must pass full validation at the current schema, as every
+non-owner reader requires; a refusal names the problem for presentation-creator
+to repair.
 Interlude scripts have no deck slide and are not rendered. ``extract-script.py``
 (the rehearsal script.md) keeps every cue.
 
@@ -69,12 +70,8 @@ def note_line(item: _os.ScriptItem) -> str | None:
     return f"{item.speaker}: {text}" if item.speaker else text
 
 
-def render(outline: _os.PartialOutline) -> dict[str, str]:
+def render(outline: _os.Outline) -> dict[str, str]:
     """The whole deck's notes map, keyed on 0-based pre-expansion positions."""
-    numbers = [slide.n for slide in outline.slides]
-    duplicates = sorted({n for n in numbers if numbers.count(n) > 1})
-    if duplicates:
-        raise ValueError(f"duplicate slide numbers {duplicates}; renumber slides[]")
     positions = _os.deck_positions(outline.slides)
     notes = {}
     for slide in sorted(outline.slides, key=lambda s: s.n):
@@ -93,12 +90,15 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         _os.require_current_outline(argv[1])
-        outline = _os.load_outline_partial(argv[1])
-        notes = render(outline)
+        outline = _os.load_outline(argv[1])
     except (OSError, yaml.YAMLError, ValueError, _os.OutlineVersionError) as exc:
-        print(f"ERROR: failed to load {argv[1]}: {exc}", file=sys.stderr)
+        print(
+            f"ERROR: failed to load {argv[1]}: {exc}\n"
+            "Repair the outline through presentation-creator, then re-run.",
+            file=sys.stderr,
+        )
         return 1
-    json.dump(notes, sys.stdout, ensure_ascii=False, indent=2)
+    json.dump(render(outline), sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 0
 

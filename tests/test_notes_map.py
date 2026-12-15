@@ -1,8 +1,8 @@
 """Tests for notes-map.py — the presenter-notes map rendered from outline.yaml."""
 
-import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -12,20 +12,11 @@ from conftest import CURRENT_OUTLINE_SCHEMA_VERSION
 FIXTURE = Path(__file__).parent / "fixtures" / "outline-example.yaml"
 
 
-def _outline(tmp_path, slides):
+def _outline(tmp_path, mutate):
+    """The example outline (fully valid) after ``mutate(data)``, written to disk."""
     data = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
     data["schema_version"] = CURRENT_OUTLINE_SCHEMA_VERSION
-    for chapter in data.get("chapters", []):
-        for beat in chapter.get("argument_beats", []):
-            beat["slide_refs"] = []
-    base = data["slides"]
-    data["slides"] = [
-        {**copy.deepcopy(base[0]), **slide, "script": slide["script"]}
-        for slide in slides
-    ]
-    for slide in data["slides"]:
-        slide.pop("builds", None)
-        slide.setdefault("callbacks", [])
+    mutate(data)
     path = tmp_path / "outline.yaml"
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return path
@@ -38,7 +29,7 @@ def _run(notes_map, capsys, path):
 
 
 def test_fixture_drops_slide_up_cues_and_keeps_build_markers(notes_map, outline_schema):
-    notes = notes_map.render(outline_schema.load_outline_partial(FIXTURE))
+    notes = notes_map.render(outline_schema.load_outline(FIXTURE))
 
     assert list(notes) == [str(i) for i in range(len(notes))]
     assert notes["0"].startswith(
@@ -93,51 +84,52 @@ def test_issue_slide_renders_only_build_marker_and_spoken_text(
     notes_map, capsys, tmp_path
 ):
     # #638: SLIDE N UP + BUILD 01 + PUBLISHING: leaves only [BUILD 01] + words.
-    path = _outline(
-        tmp_path,
-        [
+    def mutate(data):
+        data["slides"][1]["builds"] = data["slides"][1]["builds"][:2]
+        data["slides"][1]["script"] = [
+            {"cue": "SLIDE 2 UP"},
+            {"line": "Before the reveal."},
+            {"cue": "BUILD 01"},
+            {"line": "After the reveal."},
+            {"cue": "PUBLISHING: the shownotes QR goes in the reserved box"},
+        ]
+
+    code, out = _run(notes_map, capsys, _outline(tmp_path, mutate))
+
+    assert code == 0
+    assert (
+        json.loads(out.out)["1"] == "Before the reveal.\n[BUILD 01]\nAfter the reveal."
+    )
+
+
+def test_keys_are_deck_positions_not_outline_numbers(notes_map, outline_schema):
+    def slide(n, script):
+        return outline_schema.Slide.model_validate(
             {
-                "n": 1,
-                "script": [
-                    {"cue": "SLIDE 1 UP"},
-                    {"line": "Before the reveal."},
-                    {"cue": "BUILD 01"},
-                    {"line": "After the reveal."},
-                    {"cue": "PUBLISHING: the shownotes QR goes in the reserved box"},
-                ],
+                "n": n,
+                "chapter": "c",
+                "title": f"S{n}",
+                "format": "FULL",
+                "script": script,
             }
-        ],
+        )
+
+    outline = SimpleNamespace(
+        slides=[
+            slide(9, [{"line": "nine"}]),
+            slide(0, [{"line": "zero"}]),
+            slide(4, []),
+        ]
     )
 
-    code, out = _run(notes_map, capsys, path)
-
-    assert code == 0
-    assert json.loads(out.out) == {
-        "0": "Before the reveal.\n[BUILD 01]\nAfter the reveal."
-    }
-
-
-def test_keys_are_deck_positions_not_outline_numbers(notes_map, capsys, tmp_path):
-    path = _outline(
-        tmp_path,
-        [
-            {"n": 0, "script": [{"line": "zero"}]},
-            {"n": 4, "script": []},
-            {"n": 9, "script": [{"line": "nine"}]},
-        ],
-    )
-
-    code, out = _run(notes_map, capsys, path)
-
-    assert code == 0
-    assert json.loads(out.out) == {"0": "zero", "1": "", "2": "nine"}
+    assert notes_map.render(outline) == {"0": "zero", "1": "", "2": "nine"}
 
 
 def test_old_schema_outline_is_refused(notes_map, capsys, tmp_path):
-    path = _outline(tmp_path, [{"n": 1, "script": [{"line": "x"}]}])
-    data = yaml.safe_load(path.read_text())
-    data["schema_version"] = CURRENT_OUTLINE_SCHEMA_VERSION - 1
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    def mutate(data):
+        data["schema_version"] = CURRENT_OUTLINE_SCHEMA_VERSION - 1
+
+    path = _outline(tmp_path, mutate)
 
     code, out = _run(notes_map, capsys, path)
 
@@ -158,7 +150,7 @@ def test_build_expansion_manifest_accepts_rendered_map(
     # splits at its [BUILD NN] markers, one segment per frame.
     from PIL import Image
 
-    notes = notes_map.render(outline_schema.load_outline_partial(FIXTURE))
+    notes = notes_map.render(outline_schema.load_outline(FIXTURE))
     talk = tmp_path / "talk"
     talk.mkdir()
     outline = talk / "outline.yaml"
@@ -181,17 +173,22 @@ def test_build_expansion_manifest_accepts_rendered_map(
     assert expanded[str(len(notes) + 2)] == notes[str(len(notes) - 1)]
 
 
-def test_duplicate_slide_numbers_are_refused(notes_map, capsys, tmp_path):
-    path = _outline(
-        tmp_path,
-        [
-            {"n": 1, "script": [{"line": "first"}]},
-            {"n": 1, "script": [{"line": "second"}]},
-        ],
-    )
-
-    code, out = _run(notes_map, capsys, path)
+@pytest.mark.parametrize(
+    "mutate,message",
+    [
+        (lambda d: d["slides"].reverse(), "not in ascending order"),
+        (lambda d: d["slides"][0].update(big_idea=True), "big_idea"),
+    ],
+    ids=["unordered-slides", "second-big-idea"],
+)
+def test_outline_failing_full_validation_is_refused(
+    notes_map, capsys, tmp_path, mutate, message
+):
+    # Non-owner readers take only a fully valid outline: these invariants are
+    # ones the partial view skips.
+    code, out = _run(notes_map, capsys, _outline(tmp_path, mutate))
 
     assert code == 1
     assert out.out == ""
-    assert "duplicate slide numbers [1]" in out.err
+    assert message in out.err
+    assert "presentation-creator" in out.err
