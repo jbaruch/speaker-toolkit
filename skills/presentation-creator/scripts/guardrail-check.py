@@ -284,7 +284,9 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 _MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNORECASE)
 _NAME_START_RE = re.compile(r"\d*[^\W\d_]")
-_SCHEME_RE = re.compile(r"https?:", re.IGNORECASE)
+_SCHEME_RE = re.compile(r"https?\b", re.IGNORECASE)
+# Spelled-out magnitudes are never names. "84M" stays ambiguous with "3M".
+_MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
 
 
 def _cites_marker(text: str) -> bool:
@@ -296,11 +298,13 @@ def _cites_marker(text: str) -> bool:
     which _cites_url judges.
     """
     for match in _MARKER_RE.finditer(text):
-        for word in text[match.end() :].split()[:2]:
-            word = word.lstrip("\"'“‘([<")
+        words = [w.lstrip("\"'“‘([<") for w in text[match.end() :].split()]
+        for word in [w for w in words if w][:2]:
             if _SCHEME_RE.match(word):
                 break
-            if _NAME_START_RE.match(word):
+            if _NAME_START_RE.match(word) and not _MAGNITUDE_RE.fullmatch(
+                word.rstrip(".,;:!?)]}>\"'”’")
+            ):
                 return True
             if not word.isdigit():
                 break
