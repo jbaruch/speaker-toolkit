@@ -636,6 +636,39 @@ def test_poster_deck_without_footer_fails_branding(
     assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
 
 
+def test_one_hashtag_does_not_satisfy_two_hashtag_descriptors(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.pop("image_prompt", None)
+        slide.update(text_overlay="Slide title", visual="A #1a2b3c compass")
+    data["style_anchor"].update(
+        composition="poster-theatrical", embedded_footer="@jbaruch #AIAgentsSeattle"
+    )
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith("['#topic']")
+
+
+def test_hex_colour_is_not_a_hashtag(guardrail_check, outline_schema, base_data):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="Ink #1a2b3c on paper")
+    data["slides"][0]["text_overlay"] = "#AIAgentsSeattle"
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
+
+    label, message = guardrail_check.check_branding(outline, profile)
+
+    assert label == "FAIL"
+    assert message.endswith("['#topic']")
+
+
 def test_standard_deck_branding_ignores_embedded_footer(
     guardrail_check, outline_schema, base_data
 ):

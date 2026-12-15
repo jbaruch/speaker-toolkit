@@ -400,8 +400,9 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 _FOOTER_DESCRIPTORS = {
     "@handle": re.compile(r"(?<!\w)@\w+"),
-    "#conference": re.compile(r"(?<!\w)#\w+"),
-    "#topic": re.compile(r"(?<!\w)#\w+"),
+    # Hashtags, not hex colours such as #1a2b3c in a visual.
+    "#conference": re.compile(r"(?<!\w)#(?![0-9a-f]{3}(?:[0-9a-f]{3})?\b)\w+"),
+    "#topic": re.compile(r"(?<!\w)#(?![0-9a-f]{3}(?:[0-9a-f]{3})?\b)\w+"),
     "website": re.compile(r"[\w-]+(?:\.[\w-]+)+"),
 }
 
@@ -412,7 +413,8 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     Poster-theatrical decks use only the shared `embedded_footer`, whether
     baked into the artwork or stamped via `footer_style`. Other decks search
     slide overlays and visuals.
-    Match profile descriptors by token kind and other elements as
+    Match profile descriptors by token kind, one distinct token per
+    descriptor, and other elements as
     case-insensitive substrings after stripping `{placeholder}` text.
     """
     footer = profile.get("design_rules", {}).get("footer") or {}
@@ -430,6 +432,8 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         ).lower()
 
     missing: list[str] = []
+    # Descriptors of one kind (#conference, #topic) each need their own token.
+    used: dict[str, set[str]] = {}
     for elem in elements:
         elem_l = (elem or "").lower().strip()
         if not elem_l:
@@ -439,7 +443,14 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         if not elem_l:
             continue
         pattern = _FOOTER_DESCRIPTORS.get(elem_l)
-        found = pattern.search(blob) is not None if pattern else elem_l in blob
+        if pattern:
+            taken = used.setdefault(pattern.pattern, set())
+            token = next((t for t in pattern.findall(blob) if t not in taken), None)
+            found = token is not None
+            if token is not None:
+                taken.add(token)
+        else:
+            found = elem_l in blob
         if not found:
             missing.append(elem)
     if missing:
