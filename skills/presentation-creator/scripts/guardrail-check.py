@@ -336,7 +336,7 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     # source is real, so a placeholder such as "Source: TBD" still passes.
     label_source_re = re.compile(
         r"\b(?:(?:sources?|citation)\s*:\s*|according to\s+)"
-        r"(?!https?:)[\"'“‘(\[]?\d*\s?[^\W\d_]",
+        r"(?![\"'“‘(\[]?\s*https?:)[\"'“‘(\[]?\d*\s?[^\W\d_]",
         re.IGNORECASE,
     )
     missing: list[int] = []
