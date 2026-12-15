@@ -439,11 +439,24 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     # Descriptors of one kind (#conference, #topic) each need their own token.
     used: dict[str, set[str]] = {}
     speaker = profile.get("speaker") or {}
-    handle = (speaker.get("handle") or "").strip().lower()
-    site = re.sub(r"^https?://(www\.)?|/+$", "", (speaker.get("website") or "").strip())
+    handle = (speaker.get("handle") or "").strip().lower().lstrip("@")
+    site = re.sub(
+        r"^(?:https?://)?(?:www\.)?|/+$",
+        "",
+        (speaker.get("website") or "").strip().lower(),
+    )
+    # Whole tokens only: @jbaruch2 is not @jbaruch, examplex.io is not x.io.
     known_values = {
-        "@handle": f"@{handle.lstrip('@')}" if handle else "",
-        "website": site.lower(),
+        "@handle": re.compile(rf"(?<!\w)@{re.escape(handle)}(?!\w)")
+        if handle
+        else None,
+        "website": (
+            re.compile(
+                rf"(?<![\w.-])(?:https?://)?(?:www\.)?{re.escape(site)}(?![\w-])"
+            )
+            if site
+            else None
+        ),
     }
     for elem in elements:
         elem_l = (elem or "").lower().strip()
@@ -457,7 +470,7 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         pattern = _FOOTER_DESCRIPTORS.get(elem_l)
         if known:
             # The profile names the speaker's own handle or site: require it.
-            found = known in blob
+            found = known.search(blob) is not None
         elif pattern:
             taken = used.setdefault(pattern.pattern, set())
             token = next((t for t in pattern.findall(blob) if t not in taken), None)

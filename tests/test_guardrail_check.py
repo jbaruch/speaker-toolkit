@@ -713,6 +713,32 @@ def test_profile_website_and_handle_are_required_literally(
     assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
 
 
+@pytest.mark.parametrize(
+    ("website", "overlay", "status"),
+    [
+        ("https://x.io/talks", "@jbaruch2 x.io/talks2", "FAIL"),
+        ("x.io", "@jbaruch examplex.io", "FAIL"),
+        ("www.x.io", "@jbaruch x.io", "PASS"),
+        ("HTTPS://WWW.X.IO/", "@JBaruch x.io", "PASS"),
+        ("x.io", "@jbaruch https://www.x.io/", "PASS"),
+    ],
+)
+def test_profile_values_match_whole_tokens(
+    guardrail_check, outline_schema, base_data, website, overlay, status
+):
+    data = copy.deepcopy(base_data)
+    for slide in data["slides"]:
+        slide.update(text_overlay="Slide title", visual="A compass")
+    data["slides"][0]["text_overlay"] = overlay
+    outline = outline_schema.Outline.model_validate(data)
+    profile = {
+        "speaker": {"handle": "@jbaruch", "website": website},
+        "design_rules": {"footer": {"elements": ["@handle", "website"]}},
+    }
+
+    assert guardrail_check.check_branding(outline, profile)[0] == status
+
+
 def test_standard_deck_branding_ignores_embedded_footer(
     guardrail_check, outline_schema, base_data
 ):
