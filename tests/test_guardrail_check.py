@@ -654,6 +654,10 @@ def test_one_hashtag_does_not_satisfy_two_hashtag_descriptors(
     assert label == "FAIL"
     assert message.endswith("['#topic']")
 
+    data["style_anchor"]["embedded_footer"] = "@jbaruch #Devoxx #DDD"
+    outline = outline_schema.Outline.model_validate(data)
+    assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
+
 
 def test_hex_colour_is_not_a_hashtag(guardrail_check, outline_schema, base_data):
     data = copy.deepcopy(base_data)

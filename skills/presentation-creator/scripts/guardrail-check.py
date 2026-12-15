@@ -398,11 +398,13 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
+# A hashtag, but not a hex colour with a digit (#1a2b3c, #0f0) from a visual;
+# all-letter tags such as #DDD or #ADD stay hashtags.
+_HASHTAG = re.compile(r"(?<!\w)#(?!(?=[0-9a-f]*\d)[0-9a-f]{3}(?:[0-9a-f]{3})?\b)\w+")
 _FOOTER_DESCRIPTORS = {
     "@handle": re.compile(r"(?<!\w)@\w+"),
-    # Hashtags, not hex colours such as #1a2b3c in a visual.
-    "#conference": re.compile(r"(?<!\w)#(?![0-9a-f]{3}(?:[0-9a-f]{3})?\b)\w+"),
-    "#topic": re.compile(r"(?<!\w)#(?![0-9a-f]{3}(?:[0-9a-f]{3})?\b)\w+"),
+    "#conference": _HASHTAG,
+    "#topic": _HASHTAG,
     "website": re.compile(r"[\w-]+(?:\.[\w-]+)+"),
 }
 
