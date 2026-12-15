@@ -106,7 +106,7 @@ Generate the checklist dynamically from `footer.elements[]`:
 
 For poster-theatrical decks, the automated `Branding` result checks only
 `style_anchor.embedded_footer`, including baked and stamped poster footers.
-For other decks, it checks slide overlays and visuals. A failure lists the
+For other decks, it checks slide text overlays. A failure lists the
 missing profile elements. See the `check_branding` docstring in
 `skills/presentation-creator/scripts/guardrail-check.py` for descriptor and literal matching.
 

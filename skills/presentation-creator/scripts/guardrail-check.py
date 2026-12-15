@@ -398,9 +398,7 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
-# A hashtag, but not a hex colour with a digit (#1a2b3c, #0f0) from a visual;
-# all-letter tags such as #DDD or #ADD stay hashtags.
-_HASHTAG = re.compile(r"(?<!\w)#(?!(?=[0-9a-f]*\d)[0-9a-f]{3}(?:[0-9a-f]{3})?\b)\w+")
+_HASHTAG = re.compile(r"(?<!\w)#\w+")
 _FOOTER_DESCRIPTORS = {
     "@handle": re.compile(r"(?<!\w)@\w+"),
     "#conference": _HASHTAG,
@@ -414,7 +412,8 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
     Poster-theatrical decks use only the shared `embedded_footer`, whether
     baked into the artwork or stamped via `footer_style`. Other decks search
-    slide overlays and visuals.
+    slide text overlays, where their footer is rendered; the visual is art
+    direction (colours such as #DDD are not hashtags).
     Match profile descriptors by token kind, one distinct token per
     descriptor, and other elements as
     case-insensitive substrings after stripping `{placeholder}` text.
@@ -429,9 +428,7 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         # A poster deck's only footer is the embedded one, if any.
         blob = (anchor.embedded_footer or "").lower()
     else:
-        blob = " ".join(
-            f"{s.text_overlay or ''} {s.visual or ''}" for s in outline.slides
-        ).lower()
+        blob = " ".join(s.text_overlay or "" for s in outline.slides).lower()
 
     missing: list[str] = []
     # Descriptors of one kind (#conference, #topic) each need their own token.

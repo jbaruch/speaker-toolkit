@@ -659,10 +659,12 @@ def test_one_hashtag_does_not_satisfy_two_hashtag_descriptors(
     assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
 
 
-def test_hex_colour_is_not_a_hashtag(guardrail_check, outline_schema, base_data):
+def test_visual_colour_is_not_a_footer_hashtag(
+    guardrail_check, outline_schema, base_data
+):
     data = copy.deepcopy(base_data)
     for slide in data["slides"]:
-        slide.update(text_overlay="Slide title", visual="Ink #1a2b3c on paper")
+        slide.update(text_overlay="Slide title", visual="Grey #DDD ink on paper")
     data["slides"][0]["text_overlay"] = "#AIAgentsSeattle"
     outline = outline_schema.Outline.model_validate(data)
     profile = {"design_rules": {"footer": {"elements": ["#conference", "#topic"]}}}
