@@ -463,3 +463,37 @@ def test_sourced_claim_in_label_passes_attribution(
     outline = outline_schema.Outline.model_validate(data)
 
     assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Source:", "Citation: ", "According to", "https://", "LAUNCH (2024)"],
+)
+def test_label_marker_without_a_source_name_does_not_cite(
+    guardrail_check, outline_schema, base_data, label
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "Adoption: 84%"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": label}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Source: Gartner",
+        "According to JetBrains",
+        "https://www.jetbrains.com/lp/devecosystem-2024/",
+    ],
+)
+def test_label_with_a_named_source_cites(
+    guardrail_check, outline_schema, base_data, label
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "Adoption: 84%"
+    data["slides"][0]["labels"] = [{"object": "sign", "text": label}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"

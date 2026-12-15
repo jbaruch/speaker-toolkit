@@ -307,8 +307,11 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         r"\bstudy\b|\baccording to\b|https?://",
         re.IGNORECASE,
     )
+    # A label cites only with a marker followed by a named source.
     label_source_re = re.compile(
-        r"\b(?:source|citation)\s*:|\baccording to\b|\(20\d{2}\)|https?://",
+        r"\b(?:source|citation)\s*:\s*[^\W\d_]{2,}"
+        r"|\baccording to\s+[^\W\d_]{2,}"
+        r"|https?://[\w-]+\.[\w.-]+",
         re.IGNORECASE,
     )
     missing: list[int] = []
@@ -316,7 +319,7 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         blob = _slide_text_blob(s)
         labels = " | ".join(label.text for label in s.labels)
         # Labels are visible text: their claims count, but deadpan labels
-        # ("Source code", "STUDY (EMPTY)") only cite with an explicit form.
+        # ("Source code", "STUDY (EMPTY)", "LAUNCH (2024)") never cite.
         sourced = source_re.search(blob) or label_source_re.search(labels)
         if pct_re.search(" | ".join([blob, labels])) and not sourced:
             missing.append(s.n)
