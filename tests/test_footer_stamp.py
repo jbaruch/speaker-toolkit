@@ -185,6 +185,26 @@ def test_auto_ink_samples_the_footer_box_and_keeps_the_glyph_geometry(
     assert stamp.stamp_footer(image, FOOTER, auto).tobytes() == expected.tobytes()
 
 
+def test_auto_ink_averages_pixel_luminance_on_a_bimodal_background(stamp, tmp_path):
+    image = _scene((0, 0, 0))
+    auto = {**STYLE, "color": "auto"}
+    box = stamp.footer_mask(image.size, FOOTER, auto).getbbox()
+    assert box is not None
+    left, top, right, bottom = box
+    white_width = round((right - left) * 0.35)
+    image.paste("white", (left, top, left + white_width, bottom))
+    raw = _save(image, tmp_path / "slide.png")
+
+    written, ink = stamp.stamp_footer_file_with_ink(
+        raw, tmp_path / "auto", FOOTER, auto
+    )
+
+    assert ink == "#1A1A1A"
+    assert stamp.footer_contrast(image, FOOTER, auto) == pytest.approx(6.63, abs=0.01)
+    with Image.open(written) as actual:
+        assert stamp.verify_footer(actual, FOOTER, auto) == (True, 1.0)
+
+
 def test_auto_ink_prefers_the_light_entry_on_an_exact_tie(stamp, tmp_path):
     raw = _save(_scene((20, 30, 40)), tmp_path / "slide.png")
     auto = {**STYLE, "color": "auto", "light_color": "#FFFFFF", "dark_color": "#ffffff"}

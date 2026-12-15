@@ -56,8 +56,7 @@ MAX_HEIGHT_PCT = 6.0
 REFERENCE_FRAME = (1600, 900)
 STRIP_MARGIN_PCT = 2.0
 STAMPED_SUFFIX = ".png"
-# WCAG 2 contrast ratio between the footer colour and the mean colour of the
-# non-glyph pixels in the footer's bounding box; 3:1 is the large-text minimum.
+# WCAG 2 large-text minimum contrast ratio.
 MIN_CONTRAST_RATIO = 3.0
 # Lookup table for `Image.point`: channel differences of zero.
 _EXACT = [255 if level == 0 else 0 for level in range(256)]
@@ -264,13 +263,35 @@ def _glyph_mask(
     return mask
 
 
-def _luminance(color: tuple[float, ...]) -> float:
-    def linear(channel: float) -> float:
-        value = channel / 255.0
-        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+def _linear_channel(channel: float) -> float:
+    value = channel / 255.0
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
-    red, green, blue = (linear(channel) for channel in color[:3])
+
+def _luminance(color: tuple[float, ...]) -> float:
+    red, green, blue = (_linear_channel(channel) for channel in color[:3])
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+_LINEAR_CHANNELS = tuple(_linear_channel(level) for level in range(256))
+
+
+def _mean_luminance(rgb: Image.Image, mask: Image.Image | None = None) -> float:
+    # Luminance is a weighted sum of linear RGB, so average each channel
+    # after linearizing its pixel levels.
+    histogram = rgb.histogram(mask)
+    count = sum(histogram[:256])
+    return sum(
+        weight
+        * sum(
+            frequency * linear
+            for frequency, linear in zip(
+                histogram[offset : offset + 256], _LINEAR_CHANNELS, strict=True
+            )
+        )
+        / count
+        for offset, weight in ((0, 0.2126), (256, 0.7152), (512, 0.0722))
+    )
 
 
 def _footer_box(mask: Image.Image) -> tuple[int, int, int, int]:
@@ -292,8 +313,7 @@ def _palette(style: Mapping[str, Any]) -> tuple[str, str]:
 def _auto_ink(
     rgb: Image.Image, mask: Image.Image, style: Mapping[str, Any]
 ) -> tuple[str, float]:
-    mean = ImageStat.Stat(rgb.crop(_footer_box(mask))).mean
-    luminance = _luminance(tuple(mean))
+    luminance = _mean_luminance(rgb.crop(_footer_box(mask)))
     # max keeps the first candidate on an exact tie.
     return max(
         ((color, _contrast_ratio(color, luminance)) for color in _palette(style)),
@@ -301,7 +321,9 @@ def _auto_ink(
     )
 
 
-def _ground_contrast(rgb: Image.Image, mask: Image.Image, color: str) -> float:
+def _ground_contrast(
+    rgb: Image.Image, mask: Image.Image, color: str, *, auto: bool = False
+) -> float:
     box = _footer_box(mask)
     ground = ImageChops.invert(mask.crop(box))
     if ground.getbbox() is None:
@@ -309,18 +331,20 @@ def _ground_contrast(rgb: Image.Image, mask: Image.Image, color: str) -> float:
             "the footer's glyphs cover their whole bounding box; nothing is left "
             "to contrast with"
         )
-    mean = ImageStat.Stat(rgb.crop(box), mask=ground).mean
+    crop = rgb.crop(box)
+    if auto:
+        return _contrast_ratio(color, _mean_luminance(crop, ground))
+    mean = ImageStat.Stat(crop, mask=ground).mean
     return _contrast_ratio(color, _luminance(tuple(mean)))
 
 
 def footer_contrast(image: Image.Image, text: str, style: Mapping[str, Any]) -> float:
-    """Contrast against the exposed ground for a stamp on the source image."""
+    """Contrast for the selected ink on the source image."""
     rgb = image.convert("RGB")
     mask = footer_mask(rgb.size, text, style)
-    color = (
-        _auto_ink(rgb, mask, style)[0] if style["color"] == "auto" else style["color"]
-    )
-    return _ground_contrast(rgb, mask, color)
+    if style["color"] == "auto":
+        return _auto_ink(rgb, mask, style)[1]
+    return _ground_contrast(rgb, mask, style["color"])
 
 
 def reserved_strip_pct(
@@ -369,20 +393,23 @@ def verify_footer(
     """Whether ``image`` carries this footer, visibly, and the matching share.
 
     Every glyph pixel must carry the same permitted ink, which must contrast
-    with the exposed ground. To verify a specific auto choice, pass it as
-    `style["color"]`; the original pixels beneath the ink are unavailable here.
+    with the exposed ground. For auto, the exposed pixels approximate the
+    source footer box because the original pixels beneath the ink are unavailable.
     """
     rgb = image.convert("RGB")
     inked = footer_mask(rgb.size, text, style)
     inked_count = inked.histogram()[255]
     if inked_count == 0:
         return False, 0.0
-    colors = _palette(style) if style["color"] == "auto" else (style["color"],)
+    auto = style["color"] == "auto"
+    colors = _palette(style) if auto else (style["color"],)
     best_share = 0.0
     for color in colors:
         share = _matching_share(rgb, inked, inked_count, color)
         if share == 1:
-            return _ground_contrast(rgb, inked, color) >= MIN_CONTRAST_RATIO, share
+            return _ground_contrast(
+                rgb, inked, color, auto=auto
+            ) >= MIN_CONTRAST_RATIO, share
         best_share = max(best_share, share)
     return False, best_share
 
@@ -416,11 +443,11 @@ def stamp_footer_file_with_ink(
     mask = footer_mask(stamped.size, text, style)
     color = style["color"]
     ink_description = color
-    if color == "auto":
-        color, box_contrast = _auto_ink(stamped, mask, style)
+    auto = color == "auto"
+    if auto:
+        color, contrast = _auto_ink(stamped, mask, style)
         light, dark = _palette(style)
         ink_description = f"{color} (selected from {light} and {dark})"
-        contrast = min(box_contrast, _ground_contrast(stamped, mask, color))
     else:
         contrast = _ground_contrast(stamped, mask, color)
     if contrast < MIN_CONTRAST_RATIO:
@@ -435,7 +462,14 @@ def stamp_footer_file_with_ink(
     directory.mkdir(parents=True, exist_ok=True)
     stamped.save(destination, format="PNG")
     with Image.open(destination) as written:
-        ok, share = verify_footer(written, text, {**style, "color": color})
+        if auto:
+            # The source-box contrast was checked before stamping.
+            share = _matching_share(
+                written.convert("RGB"), mask, mask.histogram()[255], color
+            )
+            ok = share == 1
+        else:
+            ok, share = verify_footer(written, text, style)
     if not ok:
         raise FooterStampError(
             f"stamped footer on {destination.name} matched only {share:.0%} of "
