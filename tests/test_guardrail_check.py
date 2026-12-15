@@ -476,6 +476,8 @@ def test_sourced_claim_in_label_passes_attribution(
         "https://-.com",
         "https://bad_host.com",
         "https://example.com..invalid",
+        "https://example.com:abc",
+        "https://example.com:99999/report",
         "LAUNCH (2024)",
     ],
 )
@@ -500,6 +502,12 @@ def test_label_marker_without_a_source_name_does_not_cite(
         "Source: 3M",
         'Source: "Gartner"',
         "Sources: Gartner",
+        "https://example.com.",
+        "(https://example.com.)",
+        "https://example.com, 2025",
+        "https://bücher.de",
+        "https://example.xn--p1ai",
+        "https://Data.Example.com:8443/report?x=1#y",
     ],
 )
 def test_label_with_a_named_source_cites(

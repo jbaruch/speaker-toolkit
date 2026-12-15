@@ -26,6 +26,7 @@ import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -281,6 +282,25 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_HOST_LABEL_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
+
+
+def _cites_url(text: str) -> bool:
+    """True when the text holds an http(s) URL with a valid host and port."""
+    for match in _URL_RE.finditer(text):
+        parts = urlsplit(match.group().rstrip(".,;:!?)]}'\""))
+        try:
+            parts.port  # raises ValueError for a malformed or out-of-range port
+            host = (parts.hostname or "").encode("idna").decode("ascii")
+        except (ValueError, UnicodeError):
+            continue
+        labels = host.split(".")
+        if len(labels) >= 2 and all(_HOST_LABEL_RE.fullmatch(lab) for lab in labels):
+            return True
+    return False
+
+
 def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     """Heuristic: slides with percentages / large numbers should mention a source.
 
@@ -307,13 +327,11 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         r"\bstudy\b|\baccording to\b|https?://",
         re.IGNORECASE,
     )
-    # A label cites with a marker followed by text, or a URL with a domain.
+    # A label cites with a marker followed by text, or a well-formed URL.
     # Like source_re, this is a heuristic: it cannot judge whether the named
     # source is real, so a placeholder such as "Source: TBD" still passes.
     label_source_re = re.compile(
-        r"\b(?:sources?|citation)\s*:\s*\S"
-        r"|\baccording to\s+\w"
-        r"|https?://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?=[/:?#)\s]|$)",
+        r"\b(?:sources?|citation)\s*:\s*\S|\baccording to\s+\w",
         re.IGNORECASE,
     )
     missing: list[int] = []
@@ -323,7 +341,7 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         # Labels are visible text: their claims count, but deadpan labels
         # ("Source code", "STUDY (EMPTY)", "LAUNCH (2024)") never cite.
         sourced = source_re.search(blob) or any(
-            label_source_re.search(text) for text in labels
+            label_source_re.search(text) or _cites_url(text) for text in labels
         )
         if pct_re.search(" | ".join([blob, *labels])) and not sourced:
             missing.append(s.n)
