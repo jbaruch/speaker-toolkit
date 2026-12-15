@@ -56,6 +56,16 @@ pages, while the page count records the complete inspected deck.
 | [2026-06-25 · AgentCon St. Louis · Skill Issue](https://speaking.jbaru.ch/talks/agentcon-st-louis-2026-skill-issue/) | 18 | `primary-brick-diorama` | Independently inspected deck retains the same studded material and primary-color treatment, including page 8; changed shownotes and closing artwork do not create a second style. |
 | [2026-09-03 · JavaZone · 300 Tokens](https://speaking.jbaru.ch/talks/2026-09-03-javazone-2026-300-tokens/) | 33 | `midnight-terminal` | Independently inspected near-black, monospaced variant corroborates Devoxx UK. Chapter colors and thin rules are content-level conventions; no illustrated style is invented from the title. |
 
+### Later correction: BaselOne 2026
+
+The 2026-12-14 correction of `wartime-technical-manual` (#623) draws its robot
+cast from one delivery outside the original window. All 42 pages were inspected
+on a contact sheet, and page 21 individually; its public download (no account cookies) is fingerprinted below.
+
+| Delivery / public shownotes | Pages | Catalog entries | Visual evidence and exclusions |
+|---|---:|---|---|
+| [2026-10-15 · BaselOne · Engineering Context So AI Stops Guessing](https://speaking.jbaru.ch/talks/baselone-2026-context/) | 42 | `wartime-technical-manual` | Pages 1–21 are sepia technical-manual plates and pages 22–41 are the same engraving in dusk blue. Page 21 shows the robot cast: riveted 1940s bodies, army boots, varied head silhouettes and one prop per job (judge wig, investigator magnifier, foreman hard hat and clipboard, architect plans). HERDR signage, the human officer and talk-specific props are scene content. |
+
 ## Source fingerprints
 
 These SHA-256 values identify the exact inspected PDF bytes. Public Drive links
@@ -88,3 +98,4 @@ downloads. Rendering outputs remained private.
 | [Voxxed Luxembourg](https://drive.google.com/file/d/11mGbaAvS_HWAWuUBFXUeYJxNWJOdqBx8/view) | `1cc22c044d5b66f3be7f251a4dc9033e024f75f33fbf2e7139da3a7ec1b4ea77` |
 | [AgentCon St. Louis](https://drive.google.com/file/d/1YTRSxWWEh1ukHRccs7b_eVJ8jiBq3AN5/view) | `e98a17fbf06ac0f8186e12c876dc42fa8376f3197ddc0755cb69f8c981c7dcf8` |
 | [JavaZone](https://drive.google.com/file/d/1M0JDvLyqiVkRDN7dk5ENjWsJDaAfXFWe/view) | `1ca0a4655e9676701e823b6f6d7ed985d9db99d12c91be4cdcb9ec6afd1136c3` |
+| [BaselOne Context](https://drive.google.com/file/d/1uwSElspATMPy6cIdQ7bmA8JxDZAKkuoO/view) | `9445c73fc472a9f9c5a023d7255957b8e3da8b53e86fa475e5319508d2446a77` |
