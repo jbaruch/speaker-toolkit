@@ -284,10 +284,9 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 
 _MARKER_RE = re.compile(r"\b(?:sources?|citation)\s*:|\baccording to\b", re.IGNORECASE)
-_NAME_START_RE = re.compile(r"\d*[^\W\d_]")
-# A URL scheme, even a garbled one ("https//x", "https ://x"); a bare word
-# such as "HTTP Archive" is a name.
-_SCHEME_RE = re.compile(r"https?(?:\s*:|//)", re.IGNORECASE)
+# A URL scheme, even a garbled one ("https//x", "https ://x", "https //x");
+# a bare word such as "HTTP Archive" is a name.
+_SCHEME_RE = re.compile(r"https?\s*(?::|//)", re.IGNORECASE)
 # A spelled-out magnitude after a number ("84 million") is never a name, but
 # "Million Insights" is. "84M" stays ambiguous with "3M".
 _MAGNITUDE_RE = re.compile(r"\d*(?:thousand|million|billion|trillion)", re.IGNORECASE)
@@ -297,7 +296,7 @@ def _cites_marker(text: str) -> bool:
     """True when a citation marker is followed by a source name.
 
     The name is the first word, or the second when the first is a plain
-    number ("451 Research"), ignoring leading punctuation. It must
+    number ("451 Research"), ignoring the first word's leading punctuation. It must
     start with a letter (digits may lead, as in 3M) and must not be a URL,
     which _cites_url judges.
     """
@@ -306,13 +305,15 @@ def _cites_marker(text: str) -> bool:
         checked = 0
         for found in re.finditer(r"\S+", tail):
             word = _strip_leading_marks(found.group())
+            if checked and word != found.group():
+                break  # after a number, "/ month" or "(YoY)" annotates it
             if not word:
                 continue
             rest = _strip_leading_marks(tail[found.start() :])
             if _SCHEME_RE.match(_strip_digits(rest)):
                 break
             after_number = checked == 1 or word[:1].isdigit()
-            if _NAME_START_RE.match(word) and not (
+            if _starts_with_name(word) and not (
                 after_number and _MAGNITUDE_RE.match(word)
             ):
                 return True
@@ -332,11 +333,17 @@ def _strip_leading_marks(text: str) -> str:
     index = 0
     while index < len(text) and not (
         text[index].isalnum()
-        or text[index] in "%‰"
+        or text[index] in "%‰％"
         or unicodedata.category(text[index]) == "Sc"
     ):
         index += 1
     return text[index:]
+
+
+def _starts_with_name(word: str) -> bool:
+    """True when the word starts with a letter, optionally after digits (3M)."""
+    rest = _strip_digits(word)
+    return bool(rest) and rest[0].isalpha()
 
 
 def _strip_digits(text: str) -> str:
