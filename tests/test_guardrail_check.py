@@ -718,6 +718,8 @@ def test_profile_website_and_handle_are_required_literally(
     [
         ("https://x.io/talks", "@jbaruch2 x.io/talks2", "FAIL"),
         ("x.io", "@jbaruch examplex.io", "FAIL"),
+        ("x.io", "@jbaruch x.io.example.com", "FAIL"),
+        ("x.io", "@jbaruch, x.io.", "PASS"),
         ("www.x.io", "@jbaruch x.io", "PASS"),
         ("HTTPS://WWW.X.IO/", "@JBaruch x.io", "PASS"),
         ("x.io", "@jbaruch https://www.x.io/", "PASS"),

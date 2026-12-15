@@ -452,7 +452,7 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         else None,
         "website": (
             re.compile(
-                rf"(?<![\w.-])(?:https?://)?(?:www\.)?{re.escape(site)}(?![\w-])"
+                rf"(?<![\w.-])(?:https?://)?(?:www\.)?{re.escape(site)}(?![\w-]|\.\w)"
             )
             if site
             else None
