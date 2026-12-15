@@ -29,6 +29,25 @@ def test_matcher_reports_both_directions_and_keeps_repeated_text_visible():
     }
 
 
+@pytest.mark.parametrize(
+    "declared,ocr_lines,extras",
+    [
+        (["RELEASE CHECKLIST"], ["RELEASE", "DRAFT", "CHECKLIST"], ["DRAFT"]),
+        (["TOP", "TOP SECRET"], ["TOP", "SECRET", "TOP"], []),
+        (["CONTROL PANEL", "ON"], ["CONTROL", "ON", "PANEL"], []),
+    ],
+    ids=["undeclared-stamp", "shared-prefix", "interleaved-label"],
+)
+def test_matcher_assigns_only_lines_belonging_to_each_declaration(
+    declared, ocr_lines, extras
+):
+    assert review.diff_text(declared, ocr_lines) == {
+        "misses": [],
+        "extras": extras,
+        "licensed": [],
+    }
+
+
 def test_matcher_limits_line_windows_and_does_not_spend_licence_on_matched_lines():
     actual = review.diff_text(
         ["ALPHA BRAVO CHARLIE DELTA", "ONE TWO THREE FOUR FIVE"],

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 from difflib import SequenceMatcher
+from itertools import chain, combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -73,37 +74,58 @@ def _declared_text(slide: Slide, anchor: StyleAnchor | None) -> list[str]:
     return declared
 
 
+def _is_text_part(value: str, line: str) -> bool:
+    if line in value:
+        return True
+
+    matcher = SequenceMatcher(None, "", line, autojunk=False)
+    for width in range(1, len(value) + 1):
+        # Even a perfect alignment cannot overcome this length difference.
+        if 2 * min(width, len(line)) / (width + len(line)) < MATCH_RATIO:
+            continue
+        for start in range(len(value) - width + 1):
+            matcher.set_seq1(value[start : start + width])
+            if matcher.ratio() >= MATCH_RATIO:
+                return True
+    return False
+
+
 def diff_text(
     declared: list[str], ocr_lines: list[str], licence: int = 0
 ) -> dict[str, list[str]]:
-    """Match each declaration to one disjoint adjacent OCR window.
+    """Assign ordered OCR fragments to declarations, longest first.
 
-    Prefer higher scores and then shorter windows, so an exact line does not
-    absorb nearby extras and a repeated OCR occurrence remains reviewable.
-    Treat unmatched OCR lines as individual elements for the licence allowance.
+    Prefer higher scores, fewer lines, then earlier OCR positions. Each line
+    must individually fit somewhere in the declaration, so interleaved text
+    can be matched separately or reported as extra.
     """
     expected = [_NON_TEXT.sub("", value.upper()) for value in declared]
     lines = [_NON_TEXT.sub("", line.upper()) for line in ocr_lines]
-    candidates: list[tuple[float, int, int, int]] = []
-    for start, line in enumerate(lines):
-        if not line:
-            continue
-        for stop in range(start + 1, min(len(lines), start + MAX_LINES) + 1):
-            if not lines[stop - 1]:
-                break
-            text = "".join(lines[start:stop])
-            for i, value in enumerate(expected):
-                score = SequenceMatcher(None, value, text, autojunk=False).ratio()
-                if score >= MATCH_RATIO:
-                    candidates.append((-score, stop - start, start, i))
-
     found: set[int] = set()
     covered: set[int] = set()
-    for _, length, start, i in sorted(candidates):
-        window = range(start, start + length)
-        if i not in found and covered.isdisjoint(window):
+    for i in sorted(range(len(expected)), key=lambda i: -len(expected[i])):
+        value = expected[i]
+        eligible = [
+            j
+            for j, line in enumerate(lines)
+            if line and j not in covered and _is_text_part(value, line)
+        ]
+        groups = chain.from_iterable(
+            combinations(eligible, size) for size in range(1, MAX_LINES + 1)
+        )
+        best: tuple[int, ...] = ()
+        best_score = 0.0
+        for group in groups:
+            text = "".join(lines[j] for j in group)
+            score = SequenceMatcher(None, value, text, autojunk=False).ratio()
+            if score >= MATCH_RATIO and score > best_score:
+                best = group
+                best_score = score
+                if score == 1.0:
+                    break
+        if best:
             found.add(i)
-            covered.update(window)
+            covered.update(best)
     unmatched = [
         line for i, line in enumerate(ocr_lines) if lines[i] and i not in covered
     ]
