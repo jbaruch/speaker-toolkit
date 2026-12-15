@@ -416,15 +416,25 @@ def test_branding_warns_when_no_footer_elements(guardrail_check, outline):
     assert label == "WARN"
 
 
-def test_branding_detects_elements_in_declared_labels(
+def test_label_text_does_not_satisfy_footer_branding(
     guardrail_check, outline_schema, base_data
 ):
     data = copy.deepcopy(base_data)
     profile = {"design_rules": {"footer": {"elements": ["@labelspeaker"]}}}
-    outline = outline_schema.Outline.model_validate(data)
-    assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
-
     data["slides"][0]["labels"] = [{"object": "sign", "text": "@LabelSpeaker"}]
     outline = outline_schema.Outline.model_validate(data)
 
-    assert guardrail_check.check_branding(outline, profile)[0] == "PASS"
+    assert guardrail_check.check_branding(outline, profile)[0] == "FAIL"
+
+
+def test_label_text_does_not_satisfy_data_attribution(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["text_overlay"] = "The company reduced costs by 70%"
+    outline = outline_schema.Outline.model_validate(data)
+    before = guardrail_check.check_data_attribution(outline)[0]
+    data["slides"][0]["labels"] = [{"object": "crate", "text": "Source code"}]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == before

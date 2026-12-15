@@ -95,13 +95,12 @@ def _duration_in_range(duration: float, range_str: str) -> bool:
 
 
 def _slide_text_blob(slide: _os.Slide) -> str:
-    """Concatenate the visual brief, text overlay, and declared label texts."""
+    """All on-slide text concatenated — visual + text_overlay (NOT script)."""
     parts: list[str] = []
     if slide.visual:
         parts.append(slide.visual)
     if slide.text_overlay:
         parts.append(slide.text_overlay)
-    parts.extend(label.text for label in slide.labels)
     return " | ".join(parts)
 
 
@@ -334,7 +333,10 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     spoken_hits: list[str] = []
 
     for s in outline.slides:
-        blob = _slide_text_blob(s).lower()
+        # Declared labels are rendered on-slide text too.
+        blob = " | ".join(
+            [_slide_text_blob(s), *(label.text for label in s.labels)]
+        ).lower()
         for w in words:
             if re.search(rf"\b{re.escape(w)}\b", blob):
                 on_slide_hits.append(f'"{w}" on slide {s.n}')
@@ -370,19 +372,18 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
     Profile's `design_rules.footer.elements` is the speaker's footer
     checklist (handle, conference hashtag, shownotes URL, etc.). Each
-    element token should appear in the slide text, usually in the footer.
+    element token should appear in at least one slide's text overlay or
+    visual — usually the footer rendered into every slide's overlay.
     """
     footer = profile.get("design_rules", {}).get("footer") or {}
     elements = footer.get("elements") or []
     if not elements:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
-    # Search each footer element as a literal substring (case-insensitive).
+    # Build one big text-blob from all slide overlays/visuals and search
+    # for each footer element as a literal substring (case-insensitive).
     blob = " ".join(
-        " ".join(
-            [s.text_overlay or "", s.visual or "", *(label.text for label in s.labels)]
-        )
-        for s in outline.slides
+        ((s.text_overlay or "") + " " + (s.visual or "")) for s in outline.slides
     ).lower()
 
     missing: list[str] = []
