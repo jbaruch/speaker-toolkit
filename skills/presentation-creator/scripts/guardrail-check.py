@@ -287,10 +287,10 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     Claims include percentages, currency, comma-grouped counts, large
     integers, and explicit magnitudes: unsourced, they FAIL. A bare
     four-digit number shaped like a year (1000-2099) or a 24-hour time
-    (0000-2359) is context on its own. Followed by a unit or a word ending
-    in s it may be a count ("1500 developers") or prose ("1944 marks a
-    turning point"); a regex cannot tell a plural from a verb, so those
-    slides WARN for the author to decide instead of failing. The visual is
+    (0000-2359) is context on its own. Followed by a word it may be a count
+    ("1500 test cases") or prose ("1944 field manual"); a regex cannot tell
+    which, so those slides WARN for the author to decide instead of
+    failing. A 24-hour time before "hours" or "hrs" stays context. The visual is
     art direction and can name a source alongside the text overlay. Labels
     only make claims. A report needs an attribution cue such as `source`,
     `via`, or `(2024)`.
@@ -308,11 +308,11 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         """,
         re.IGNORECASE | re.VERBOSE,
     )
-    # Year- or time-shaped number before a unit or an s-ending word.
+    # Year- or time-shaped number followed by a word: maybe a count.
     maybe_count_re = re.compile(
         r"""
         \b(?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)\b)
-        \d{4}\s+(?:[^\W\d_]+s|people|[kmg]b|ms|kg|km|byte|second|minute|day)\b
+        \d{4}\s+[^\W\d_]
         """,
         re.IGNORECASE | re.VERBOSE,
     )

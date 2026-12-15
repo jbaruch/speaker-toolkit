@@ -429,7 +429,10 @@ def test_data_attribution_field_manual(guardrail_check, outline_schema, base_dat
 
     data["slides"][3]["visual"] = "Include the source name, the testing audit."
     outline = outline_schema.Outline.model_validate(data)
-    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
+    status, detail = guardrail_check.check_data_attribution(outline)
+    # "1944 field manual" may be a count to a regex: the author decides.
+    assert status == "WARN"
+    assert detail.endswith("slides [2]")
 
 
 @pytest.mark.parametrize(
@@ -454,8 +457,8 @@ def test_data_attribution_flags_quantities_in_slide_content(
 @pytest.mark.parametrize(
     "text",
     [
-        "A worn 1944 field manual",
-        "REVIEW TOOLING (1944 MODEL)",
+        "1944",
+        "REVIEW TOOLING (1944)",
         "ORDERS FOR MONDAY, 0900",
         "Report at 0900 hours",
     ],
@@ -479,6 +482,10 @@ def test_data_attribution_passes_years_and_times(
         "1944 kg",
         "1500 byte payload limit",
         "1500 second timeout",
+        "1500 test cases",
+        "1500 developer accounts",
+        "A worn 1944 field manual",
+        "REVIEW TOOLING (1944 MODEL)",
         "1944 marks a turning point",
         "In 2018 Kubernetes shipped",
     ],
