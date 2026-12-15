@@ -448,3 +448,18 @@ def test_unsourced_claim_in_label_fails_attribution(
     outline = outline_schema.Outline.model_validate(data)
 
     assert guardrail_check.check_data_attribution(outline)[0] == "FAIL"
+
+
+def test_sourced_claim_in_label_passes_attribution(
+    guardrail_check, outline_schema, base_data
+):
+    data = copy.deepcopy(base_data)
+    data["slides"][0]["labels"] = [
+        {
+            "object": "chart",
+            "text": "Source: JetBrains Developer Ecosystem Survey (2024) — 84%",
+        }
+    ]
+    outline = outline_schema.Outline.model_validate(data)
+
+    assert guardrail_check.check_data_attribution(outline)[0] == "PASS"
