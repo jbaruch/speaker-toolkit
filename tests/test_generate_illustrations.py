@@ -5,6 +5,7 @@ onto the generator's view; these tests drive the canonical fixture.
 """
 
 import copy
+import hashlib
 import io
 import json
 import os
@@ -2774,6 +2775,12 @@ def test_gemini_build_reuses_base_request_without_attaching_style_references(
     gi.run_generate(
         outline, ["1"], lane_options=gi.ImageProviderOptions(gemini_image_size="4K")
     )
+    receipt = tmp_path / "illustrations" / ".slide-01.png.gemini-geometry.json"
+    assert json.loads(receipt.read_text()) == {
+        "schema_version": 1,
+        "sha256": hashlib.sha256(_RENDERED).hexdigest(),
+        "geometry": ["2:3", "4K"],
+    }
 
     # Refreshing the outline's layout cannot change the base frame's geometry.
     data = yaml.safe_load(outline.read_text())
@@ -2796,3 +2803,33 @@ def test_gemini_build_reuses_base_request_without_attaching_style_references(
     assert parts[0]["inlineData"]["data"] == _B64_RENDERED
     assert "Erase the label" in parts[1]["text"]
     assert "style reference" not in parts[1]["text"]
+
+
+@pytest.mark.parametrize(
+    ("version_fields", "warning"),
+    [
+        ({"schema_version": 2}, "unsupported schema_version"),
+        ({"schema_version": True}, "unsupported schema_version"),
+        ({}, "unsupported schema_version"),
+        (None, "Expecting property name"),
+    ],
+    ids=["unknown-version", "boolean-version", "unversioned", "invalid-json"],
+)
+def test_unusable_gemini_geometry_receipt(
+    generate_illustrations, tmp_path, capsys, version_fields, warning
+):
+    image = tmp_path / "slide-01.png"
+    image.write_bytes(_RENDERED)
+    receipt = tmp_path / ".slide-01.png.gemini-geometry.json"
+    record = {
+        "sha256": hashlib.sha256(_RENDERED).hexdigest(),
+        "geometry": ["2:3", "4K"],
+    }
+    receipt.write_text(
+        "{" if version_fields is None else json.dumps(record | version_fields)
+    )
+
+    assert generate_illustrations._read_base_geometry(image) is None
+    diagnostic = capsys.readouterr().err
+    assert str(receipt) in diagnostic
+    assert warning in diagnostic

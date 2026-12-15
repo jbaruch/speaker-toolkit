@@ -190,6 +190,17 @@ positioning:
 └── <style-slug>/<format>/<model>.<ext>
 ```
 
+The illustrations generator owns the Gemini geometry receipt at
+`illustrations/.<base-image-filename>.gemini-geometry.json`. After writing a
+generated Gemini base image, it writes a JSON object with integer
+`schema_version` set to `1`, the base image's hex `sha256`, and `geometry`
+as `[aspect_ratio, image_size]` with a string aspect ratio and a string size
+or `null` for the provider default. Later `--build` edits reuse the request
+geometry when the receipt version is supported and the image hash matches.
+You can safely delete the receipt. With no usable receipt, builds use the
+outline format and `--image-size` (or the model default). Unversioned,
+unsupported, or malformed receipts emit a warning naming the file.
+
 ## Title Safe Zone
 
 The `Safe zone:` line in each FULL slide block tells the script to append a

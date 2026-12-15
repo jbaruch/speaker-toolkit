@@ -750,6 +750,9 @@ def _geometry_receipt(image_path):
     return path.with_name(f".{path.name}.gemini-geometry.json")
 
 
+_GEOMETRY_RECEIPT_VERSION = 1
+
+
 def _record_base_geometry(image_path, image_bytes, geometry):
     """Retain the generation request for a later, separate --build run."""
     receipt = _geometry_receipt(image_path)
@@ -758,6 +761,7 @@ def _record_base_geometry(image_path, image_bytes, geometry):
         temp.write_text(
             json.dumps(
                 {
+                    "schema_version": _GEOMETRY_RECEIPT_VERSION,
                     "sha256": hashlib.sha256(image_bytes).hexdigest(),
                     "geometry": geometry,
                 }
@@ -771,18 +775,30 @@ def _record_base_geometry(image_path, image_bytes, geometry):
 
 def _read_base_geometry(image_path):
     """Use the receipt only while it describes the current source bytes."""
+    path = _geometry_receipt(image_path)
     try:
-        receipt = json.loads(_geometry_receipt(image_path).read_text(encoding="utf-8"))
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        version = receipt.get("schema_version") if isinstance(receipt, dict) else None
+        if type(version) is not int or version != _GEOMETRY_RECEIPT_VERSION:
+            raise ValueError("unsupported schema_version (expected integer 1)")
         aspect, size = receipt["geometry"]
+        if aspect not in {
+            sizing["gemini_aspect"] for sizing in FORMAT_SIZING.values()
+        } or size not in (None, "1K", "2K", "4K"):
+            raise ValueError("invalid geometry")
         if (
-            aspect in {sizing["gemini_aspect"] for sizing in FORMAT_SIZING.values()}
-            and size in (None, "1K", "2K", "4K")
-            and receipt["sha256"]
+            receipt["sha256"]
             == hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
         ):
             return aspect, size
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(
+            f"  WARNING: Ignoring geometry receipt {path}: {exc}. "
+            "Using outline format and build image-size settings.",
+            file=sys.stderr,
+        )
     return None
 
 
