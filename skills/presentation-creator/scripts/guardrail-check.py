@@ -287,9 +287,9 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
     Claims include percentages, currency, comma-grouped counts, large
     integers, and explicit magnitudes: unsourced, they FAIL. A bare
     four-digit number shaped like a year (1000-2099) or a 24-hour time
-    (0000-2359) is context when it stands alone: at the end of a field,
-    before closing punctuation, or a time before "hours"/"hrs". Followed by
-    anything else it may be a count ("1500 test cases") or prose ("1944
+    (0000-2359) is context when it ends its field, allowing closing
+    punctuation and, for a time, "hours"/"hrs". Followed by anything else
+    it may be a count ("1500 test cases") or prose ("1944
     field manual"); a regex cannot tell which, so those slides WARN for the
     author to decide instead of failing. "1500+" is a claim. The visual is
     art direction and can name a source alongside the text overlay. Labels
@@ -310,16 +310,15 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         """,
         re.IGNORECASE | re.VERBOSE,
     )
-    # A four-digit number that does not stand alone: maybe a count. Alone
-    # means at the end of the field, before closing punctuation, or a time
-    # before "hours"/"hrs".
+    # A four-digit number that does not end its field: maybe a count. Only
+    # closing punctuation may follow it ("(1944)", "MONDAY, 0900"), and a
+    # time may end with "hours"/"hrs" ("at 0900 hours").
     maybe_count_re = re.compile(
         r"""
         (?<!\d)(?<!\d[.,])             # not inside 3.1415 or 12,3456
-        (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)   # "0900 hours" alone
-           \s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w)))
+        (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)[),.;:!?\]'"\u2019\u201d\s]*$)
         \d{4}(?!\d)
-        (?!\s*(?:$|[),.;:!?\]'"\u2019\u201d](?!\w)))
+        (?![),.;:!?\]'"\u2019\u201d\s]*$)
         """,
         re.IGNORECASE | re.VERBOSE,
     )

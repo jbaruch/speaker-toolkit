@@ -416,7 +416,7 @@ def test_data_attribution_field_manual(guardrail_check, outline_schema, base_dat
         {"object": "sign", "text": "REVIEW TOOLING (1944 MODEL)"}
     ]
     data["slides"][2]["text_overlay"] = "ORDERS FOR MONDAY, 0900"
-    data["slides"][2]["title"] = "Report at 0900 hours, or by 1730 HRS"
+    data["slides"][2]["title"] = "Report at 0900 hours"
     data["slides"][3]["labels"] = [
         {"object": "sign", "text": "ASSERTS REAL BEHAVIOR (90%)"}
     ]
@@ -479,7 +479,6 @@ def test_data_attribution_keeps_fields_apart(
     [
         "1944",
         "REVIEW TOOLING (1944)",
-        "Since 1944, nothing changed.",
         "Pi is 3.1415 rad",
         "ORDERS FOR MONDAY, 0900",
         "Report at 0900 hours",
@@ -516,6 +515,9 @@ def test_data_attribution_passes_years_and_times(
         "1999 hrs of downtime",
         "1200 hours saved",
         "1730 hrs of downtime",
+        "1200 hours, saved annually",
+        "1730 hrs: downtime",
+        "Since 1944, nothing changed.",
         "1944 \u2014 the year",
         "A worn 1944 field manual",
         "REVIEW TOOLING (1944 MODEL)",
