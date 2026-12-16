@@ -1,7 +1,7 @@
 # Runtime Selection
 
-Set `host_python` to the current host's explicit absolute interpreter path (not
-a PATH lookup). The resolver below is stdlib-only, and `host_python` runs it and
+Set `host_python` to the absolute path of a Python 3.10 or later interpreter on
+the current host. The resolver below is stdlib-only, and `host_python` runs it and
 nothing else. Resolve the configured interpreter before any other toolkit
 command:
 
@@ -18,7 +18,9 @@ Output: one JSON object on stdout. On `ok: true` (exit 0), set `python_path` and
 references runs on `"{python_path}"`. Shell scripts keep the `bash` invocation
 their step shows.
 
-On `ok: false` (exit 1) with `reason_code: database_generation_conflict`,
+On `ok: false` (exit 1) with `reason_code: host_interpreter_unsupported`,
+select a supported absolute `host_python` and rerun against the same database.
+On `ok: false` with `reason_code: database_generation_conflict`,
 another writer changed the database mid-read: run the resolver once more
 before anything else. On any other `ok: false`, stop publishing and invoke
 `Skill(skill: "vault-ingress")` with this repair-only handoff as context:
