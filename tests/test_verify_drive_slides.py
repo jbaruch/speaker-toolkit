@@ -1,4 +1,4 @@
-"""Exercise the Drive slide link verifier with fixed provider metadata."""
+"""Exercise the Drive slide link verifier and its publishing instructions."""
 
 import hashlib
 import json
@@ -111,15 +111,20 @@ def test_unverifiable_drive_metadata_returns_no_url(tmp_path, fields, diagnostic
 
 
 @pytest.mark.parametrize(
-    ("download", "diagnostic"),
+    ("file_id", "download", "diagnostic"),
     [
-        (PDF_BYTES, None),
-        (b"%PDF-1.7\nslides Content\n", "differs from the export"),
-        (None, "Cannot read the downloaded PDF"),
-        (b"<html>Sign in to Google Drive</html>", "HTML interstitial or sign-in page"),
+        (FILE_ID, PDF_BYTES, None),
+        ("bad/id", PDF_BYTES, "Pass the selected Drive file ID"),
+        (FILE_ID, b"%PDF-1.7\nslides Content\n", "differs from the export"),
+        (FILE_ID, None, "Cannot read the downloaded PDF"),
+        (
+            FILE_ID,
+            b"<html>Sign in to Google Drive</html>",
+            "HTML interstitial or sign-in page",
+        ),
     ],
 )
-def test_signed_out_download(tmp_path, download, diagnostic):
+def test_signed_out_download(tmp_path, file_id, download, diagnostic):
     pdf = tmp_path / "export.pdf"
     pdf.write_bytes(PDF_BYTES)
     downloaded = tmp_path / "download.pdf"
@@ -131,7 +136,7 @@ def test_signed_out_download(tmp_path, download, diagnostic):
             sys.executable,
             str(VERIFY),
             str(pdf),
-            FILE_ID,
+            file_id,
             "--downloaded",
             str(downloaded),
         ],
@@ -152,3 +157,9 @@ def test_signed_out_download(tmp_path, download, diagnostic):
         assert result.returncode == 1
         assert result.stdout == ""
         assert diagnostic in result.stderr
+
+
+def test_slide_hosting_allows_download_when_checksums_are_missing():
+    skill = (VERIFY.parents[1] / "SKILL.md").read_text()
+    hosting = skill.split("### Slide PDF Hosting", 1)[1].split("\n#", 1)[0]
+    assert "signed-out download" in " ".join(hosting.split())
