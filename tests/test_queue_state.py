@@ -27,7 +27,7 @@ from pptx import Presentation
 from pptx.util import Inches
 from pypdf import PdfWriter
 
-from conftest import CURRENT_ROOT_SCHEMA_VERSION, current_tracking_config
+from conftest import CURRENT_ROOT_SCHEMA_VERSION, SCRIPTS_VP, current_tracking_config
 from test_validate_profile import _set_projection
 
 
@@ -1429,7 +1429,8 @@ def test_normalize_preserves_ordered_generation_reasons(tmp_path, return_validat
 
 
 @pytest.fixture
-def stale_evidence_candidate(tmp_path):
+def stale_evidence_candidate(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(SCRIPTS_VP)
     filename = "reinvent-2026-dark-factory.md"
     talk = _scored_talk(
         "3Ff3XxV4KSE",
@@ -1558,6 +1559,12 @@ def test_evidence_read_failure_contract(
     "case,reason_code",
     [
         ("reverified", None),
+        ("partial", None),
+        ("claimless_partial", "persisted_evidence_not_reverified"),
+        ("copied_quality", "persisted_evidence_not_reverified"),
+        ("redirected_quality", "persisted_evidence_not_reverified"),
+        ("verified_timing", None),
+        ("changed_vtt", "persisted_evidence_not_reverified"),
         ("digest_mismatch", "persisted_evidence_not_reverified"),
         ("different_reason", "not_persisted_evidence_stale_requeue"),
         ("different_generation", "persisted_evidence_not_reverified"),
@@ -1565,7 +1572,40 @@ def test_evidence_read_failure_contract(
 )
 def test_restore_persisted_evidence(stale_evidence_candidate, case, reason_code):
     path, filename, quality = stale_evidence_candidate
-    original = _read_db(path)["talks"][0]
+    database = _read_db(path)
+    original = database["talks"][0]
+    vtt = quality.with_suffix("").with_suffix(".vtt")
+    if case in {"partial", "claimless_partial"}:
+        original["status"] = "processed_partial"
+        if case == "partial":
+            original["_queue_claim"] = _completed_claim("processed_partial")
+        else:
+            del original["_queue_claim"]
+    if case in {"verified_timing", "changed_vtt"}:
+        timing = importlib.import_module("transcript_timing")
+        original["transcript_source"] = "manual"
+        transcript = path.parent / original["transcript_path"]
+        text = transcript.read_text()
+        vtt.write_text(f"WEBVTT\n\n00:00:00.000 --> 00:00:04.000\n{text}")
+        receipt = timing.write_timing_receipt(
+            transcript,
+            text,
+            [{"text": text, "start": 0, "end": 4}],
+            source="vtt",
+            provenance=timing.vtt_timing_provenance(
+                transcript, vtt, hashlib.sha256(vtt.read_bytes()).hexdigest(), 4
+            ),
+        )
+        identity = dict(
+            timing_artifact_path=receipt.relative_to(path.parent).as_posix(),
+            timing_artifact_root="vault",
+            timing_artifact_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest(),
+        )
+        observations = original["pattern_observations"]
+        observations["source_inspection"][0].update(identity)
+        for assessment in observations["applicability_assessments"]:
+            assessment["evidence_citations"][0].update(identity)
+    path.write_text(json.dumps(database))
     original_quality = quality.read_bytes()
     quality.write_bytes(original_quality + b"\n")
     requeue = _run(path, "normalize", "--intake")
@@ -1582,7 +1622,15 @@ def test_restore_persisted_evidence(stale_evidence_candidate, case, reason_code)
         talk["reprocess_reason"] = "source_added"
     if case == "different_generation":
         talk["pattern_catalog_fingerprint"] = "0" * 64
-    if case != "digest_mismatch":
+    if case == "changed_vtt":
+        vtt.write_text("WEBVTT\n")
+    if case in {"copied_quality", "redirected_quality"}:
+        duplicate = quality.with_name("copy.quality.json")
+        duplicate.write_bytes(original_quality)
+        database = json.loads(
+            json.dumps(database).replace(quality.name, duplicate.name)
+        )
+    if case not in {"digest_mismatch", "redirected_quality"}:
         quality.write_bytes(original_quality)
     path.write_text(json.dumps(database), encoding="utf-8")
     before = path.read_bytes()

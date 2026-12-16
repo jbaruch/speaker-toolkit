@@ -73,9 +73,10 @@ without `--intake`.
   from the vault-ingress skill. The owner re-verifies the stored result against
   the current scoring generation and its persisted evidence, including digests.
   Remove `--dry-run` to write the verified restoration. The command restores
-  the completed claim's processed status, or `processed` for a claimless record,
+  the completed claim's `processed` or `processed_partial` result,
   clears the stale reason and any stored freshness details, and keeps the
-  existing generation and claim. A successful write reports the exact-input
+  existing generation and claim. Without a completed claim the prior result
+  cannot be verified, so restoration is refused. A successful write reports the exact-input
   backup path. An ineligible record returns
   `not_persisted_evidence_stale_requeue`. A result that fails verification returns
   `persisted_evidence_not_reverified` with details, or `artifact_dataless` if

@@ -4526,6 +4526,16 @@ def assess_persisted_pattern_evidence_freshness(
             if timing
             else "artifact"
         )
+        if timing or quality:
+            # Only the verified transcript snapshot binds receipts to this
+            # transcript and, for timing, to the current acquisition source.
+            verified = current_context.get(f"{prefix}_identity")
+            persisted = {
+                key: owner.get(key)
+                for key in (f"{prefix}_root", f"{prefix}_path", f"{prefix}_sha256")
+            }
+            if verified != persisted:
+                reasons.add(f"{label}:{prefix}_context_drift")
         raw_path = owner.get(f"{prefix}_path")
         digest = owner.get(f"{prefix}_sha256")
         root = identity_root(

@@ -828,10 +828,12 @@ def command_restore_evidence(
         )
 
     claim = talk.get("_queue_claim")
-    restored_status = claim.get("result_status") if claim else "processed"
+    restored_status = claim.get("result_status") if claim else None
     if (
-        claim and claim["state"] != "completed"
-    ) or restored_status not in ELIGIBLE_STATUSES:
+        not claim
+        or claim["state"] != "completed"
+        or restored_status not in ELIGIBLE_STATUSES
+    ):
         raise QueueStateError(
             f"{args.filename}: no completed processed result in the current claim; "
             "use the normal queue to process the talk",
