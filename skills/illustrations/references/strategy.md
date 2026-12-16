@@ -132,8 +132,9 @@ to a PATH interpreter.
 The check writes no files. Exit 0 reports JSON `status` and `detail`. Surface
 a `WARN` when no requirements are configured. Exit 1 lists missing required
 elements on stderr. Stop, correct the footer with the speaker, and rerun the
-check until it exits 0. If the speaker wants a different footer convention,
-change `design_rules.footer` in the profile first. Exit 2 indicates invalid inputs. Correct them and rerun before rendering.
+check until it exits 0. A different footer convention belongs in the profile:
+hand it to `Skill(skill: "vault-profile")`, then rerun the check against the
+regenerated profile. Exit 2 indicates invalid inputs. Correct them and rerun before rendering.
 
 ## Step 6: Narrow the Model Shortlist
 
@@ -234,9 +235,11 @@ and model are picked together.
    ANCHOR]. <scene description>` Image prompt). For poster grids, set the
    checked text from Step 5 as `footer` and each candidate's `footer_treatment` to suit its
    palette, such as deep navy ink on cream paper. The render prefers an existing
-   `style_anchor.embedded_footer` in the outline over `footer`, so first set that
-   field to the checked text (an adapted or revised outline may carry a stale
-   one; removing it instead breaks a stamped footer's `footer_style`). See
+   `style_anchor.embedded_footer` in the outline over `footer`. When the outline
+   already has a `style_anchor` (an adapted or revised outline may carry a stale
+   footer), set that field to the checked text; never remove it, since a stamped
+   footer's `footer_style` requires it. Without an anchor, leave it absent and
+   rely on `footer`. See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
    ```bash
