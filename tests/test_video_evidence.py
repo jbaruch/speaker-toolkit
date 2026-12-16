@@ -1068,7 +1068,9 @@ def test_generation_change_between_ffprobe_and_digest_is_closed(
         video_evidence._dispatch_supervised_worker(request)
 
     assert caught.value.reason_code == "worker_generation_changed"
-    assert caught.value.details == {"generation_names": ["video"]}
+    assert caught.value.details["generation_names"] == ["video"]
+    assert caught.value.details["phase"] == "probe_parse"
+    assert "inode" in caught.value.details["changed_fields"]
 
 
 def test_generation_change_wins_over_stable_ffprobe_failure(
@@ -1119,7 +1121,9 @@ def test_generation_change_wins_over_stable_ffprobe_failure(
         video_evidence._dispatch_supervised_worker(request)
 
     assert caught.value.reason_code == "worker_generation_changed"
-    assert caught.value.details == {"generation_names": ["video"]}
+    assert caught.value.details["generation_names"] == ["video"]
+    assert caught.value.details["phase"] == "probe_parse"
+    assert "inode" in caught.value.details["changed_fields"]
 
 
 def test_digest_growth_maps_to_generation_change_not_ffprobe_output_limit(
@@ -1136,7 +1140,9 @@ def test_digest_growth_maps_to_generation_change_not_ffprobe_output_limit(
         video_evidence._digest_exact_generation(artifact, expected)
 
     assert caught.value.reason_code == "worker_generation_changed"
-    assert caught.value.details == {"generation_names": ["video"]}
+    assert caught.value.details["generation_names"] == ["video"]
+    assert caught.value.details["phase"] == "descriptor"
+    assert "size" in caught.value.details["changed_fields"]
 
 
 def test_singleflight_waiter_deadline_does_not_cancel_leader(

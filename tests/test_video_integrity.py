@@ -1,9 +1,11 @@
 """Full-decode integrity, independent stream extents, and failure boundaries."""
 
 import copy
+import errno
 import hashlib
 import importlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -297,16 +299,116 @@ def test_invalid_deadline_rejected_before_reading(timeout, monkeypatch):
         integrity.verify_video_integrity("missing.mp4", timeout_seconds=timeout)
 
 
-def test_generation_change_between_probe_and_decode_is_rejected(recording, monkeypatch):
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="requires ffmpeg and ffprobe",
+)
+def test_ctime_only_metadata_drift_is_reverified(recording, monkeypatch):
     run = integrity.run_authenticated_worker
+    setxattr = getattr(os, "setxattr", None)
+    xattr = shutil.which("xattr") if sys.platform == "darwin" else None
+    if setxattr is None and xattr is None:
+        pytest.skip("requires extended attributes")
 
-    def replaced(*args, **kwargs):
-        recording.write_bytes(recording.read_bytes() + b"changed")
+    original = integrity.video.FileGeneration.from_stat(recording.stat())
+    original_digest = hashlib.sha256(recording.read_bytes()).hexdigest()
+    settled = None
+
+    def update_metadata(*args, **kwargs):
+        nonlocal settled
+        if settled is None:
+            try:
+                if setxattr is not None:
+                    setxattr(recording, "user.speaker-toolkit", b"sync-metadata")
+                else:
+                    assert xattr is not None
+                    subprocess.run(
+                        [
+                            xattr,
+                            "-w",
+                            "com.speaker-toolkit.test",
+                            "sync-metadata",
+                            recording,
+                        ],
+                        check=True,
+                        capture_output=True,
+                        timeout=5,
+                    )
+            except OSError as exc:
+                if exc.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+                    raise
+                pytest.skip("fixture filesystem does not support xattrs")
+            except subprocess.CalledProcessError as exc:
+                if b"not supported" not in exc.stderr.lower():
+                    raise
+                pytest.skip("fixture filesystem does not support xattrs")
+            settled = integrity.video.FileGeneration.from_stat(recording.stat())
+            assert settled.differs_only_in_change_time(original)
         return run(*args, **kwargs)
 
-    monkeypatch.setattr(integrity, "run_authenticated_worker", replaced)
-    with pytest.raises(integrity.SupervisorError, match="generation_changed"):
+    monkeypatch.setattr(integrity, "run_authenticated_worker", update_metadata)
+    report = integrity.verify_video_integrity(recording, timeout_seconds=30)
+    observed = integrity.video.FileGeneration.from_stat(recording.stat())
+    assert observed.differs_only_in_change_time(original)
+    assert report["source_generation"] == observed.to_dict()
+    assert report["source_sha256"] == original_digest
+    assert hashlib.sha256(recording.read_bytes()).hexdigest() == original_digest
+
+
+@pytest.mark.parametrize(
+    ("change", "field", "phase"),
+    [
+        ("bytes", "sha256", "integrity_digest"),
+        ("size", "size", "integrity_preflight"),
+        ("inode", "inode", "integrity_preflight"),
+        ("redirect", "path", "integrity_preflight"),
+    ],
+)
+def test_generation_change_between_probe_and_decode_is_rejected(
+    recording, monkeypatch, change, field, phase
+):
+    if os.name == "nt" and change in {"bytes", "redirect"}:
+        pytest.skip("requires POSIX change-time or symlink semantics")
+    # A free box makes the same-size edit independently decodable.
+    with recording.open("ab") as stream:
+        stream.write(b"\x00\x00\x00\x0cfreeold!")
+    run = integrity.run_authenticated_worker
+    injected = False
+
+    def mutate(*args, **kwargs):
+        nonlocal injected
+        if injected:
+            return run(*args, **kwargs)
+        injected = True
+        before = recording.stat()
+        if change == "bytes":
+            with recording.open("r+b") as stream:
+                stream.seek(-4, os.SEEK_END)
+                stream.write(b"new!")
+            os.utime(recording, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert integrity.video.FileGeneration.from_stat(
+                recording.stat()
+            ).differs_only_in_change_time(
+                integrity.video.FileGeneration.from_stat(before)
+            )
+        elif change == "size":
+            with recording.open("ab") as stream:
+                stream.write(b"changed")
+        elif change == "inode":
+            replacement = recording.with_name("replacement.mp4")
+            shutil.copy2(recording, replacement)
+            replacement.replace(recording)
+        else:
+            original = recording.rename(recording.with_name("redirected.mp4"))
+            recording.symlink_to(original)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(integrity, "run_authenticated_worker", mutate)
+    with pytest.raises(integrity.SupervisorError, match="generation_changed") as caught:
         integrity.verify_video_integrity(recording)
+    assert caught.value.details["phase"] == phase
+    assert field in caught.value.details["changed_fields"]
+    assert str(recording) not in repr(caught.value.details)
 
 
 def test_decode_deadline_is_enforced(recording):

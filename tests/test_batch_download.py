@@ -367,6 +367,45 @@ def test_decode_failure_cannot_promote_a_nonempty_download(tmp_path, monkeypatch
     assert not (tmp_path / "slides-rebuild" / OK_ID / f"{OK_ID}.mp4").exists()
 
 
+def test_completed_download_is_reverified_without_downloading_again(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "source.mp4"
+    _video_fixture(source)
+    monkeypatch.setenv("FAKE_VIDEO_SOURCE", str(source))
+    ytdlp = _fake_ytdlp(tmp_path, FAKE_OK)
+    with monkeypatch.context() as patch:
+
+        def temporarily_unavailable(_path):
+            raise downloader.VideoIntegrityError("worker_timeout")
+
+        patch.setattr(downloader, "_verify_download", temporarily_unavailable)
+        result = downloader.download_one(ytdlp, tmp_path, OK_ID)
+
+    target_dir = tmp_path / "slides-rebuild" / OK_ID
+    assert result.get("reason_code") == "worker_timeout"
+    assert not (target_dir / f"{OK_ID}.mp4").exists()
+    ytdlp.unlink()
+
+    def reject_again(path):
+        assert path.read_bytes() == source.read_bytes()
+        raise downloader.VideoIntegrityError("worker_timeout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(downloader, "_verify_download", reject_again)
+        result = downloader.download_one(ytdlp, tmp_path, OK_ID)
+    assert result.get("reason_code") == "worker_timeout"
+    assert not (target_dir / f"{OK_ID}.mp4").exists()
+
+    result = downloader.download_one(ytdlp, tmp_path, OK_ID)
+    assert result["outcome"] == "ok"
+    target = target_dir / f"{OK_ID}.mp4"
+    assert result["path"] == str(target)
+    assert target.read_bytes() == source.read_bytes()
+    assert result["integrity"]["ok"] is True
+    assert not (target_dir / f"{OK_ID}.downloaded.mp4").exists()
+
+
 def test_changed_promoted_object_cannot_reuse_verified_receipt(tmp_path):
     source = tmp_path / "source.mp4"
     _video_fixture(source)

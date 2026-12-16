@@ -36,9 +36,11 @@ import time
 from typing import Any, BinaryIO, NoReturn, cast
 
 from artifact_supervisor import (
+    FileGeneration,
     JsonValue,
     SupervisorError,
     SupervisorLimits,
+    WorkerResult,
     _PipeDrainer,
     isolate_protocol_output,
     read_worker_request,
@@ -339,16 +341,53 @@ def verify_video_integrity(
     artifact = Path(os.path.abspath(path))
     probe = video.probe_video_artifact(artifact)
     command = [sys.executable, os.fspath(Path(__file__).resolve()), WORKER_FLAG]
-    result = run_authenticated_worker(
-        command,
-        "video_integrity",
-        {"video": probe.generation},
-        {"path": os.fspath(artifact), "sha256": probe.source_sha256},
-        replace(LIMITS, wall_seconds=timeout_seconds),
-        immutable_process_identity=command[:2],
-        sensitive_values=(artifact,),
-        pipeline_generation=PIPELINE_VERSION,
-    )
+    deadline = time.monotonic() + timeout_seconds
+
+    def verify_generation(generation: FileGeneration) -> WorkerResult:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SupervisorError("worker_timeout")
+        return run_authenticated_worker(
+            command,
+            "video_integrity",
+            {"video": generation},
+            {"path": os.fspath(artifact), "sha256": probe.source_sha256},
+            replace(LIMITS, wall_seconds=remaining),
+            immutable_process_identity=command[:2],
+            sensitive_values=(artifact,),
+            pipeline_generation=PIPELINE_VERSION,
+        )
+
+    generation = probe.generation
+    try:
+        result = verify_generation(generation)
+    except SupervisorError as exc:
+        if exc.reason_code != "worker_generation_changed" or exc.details.get(
+            "changed_fields"
+        ) != ["ctime_ns"]:
+            raise
+        try:
+            settled = video._run_bounded_metadata_worker(
+                artifact, trusted_root=None, deadline_monotonic=deadline
+            )
+        except video.VideoEvidenceError as recheck:
+            if recheck.reason_code != "video_artifact_unavailable":
+                raise
+            raise video._worker_generation_change(
+                "video", phase="integrity_recheck", fields=("path",)
+            ) from recheck
+        if settled.generation == generation:
+            raise
+        if not settled.generation.differs_only_in_change_time(generation):
+            raise video._worker_generation_change(
+                "video",
+                phase="integrity_recheck",
+                fields=video._changed_generation_fields(generation, settled.generation),
+            ) from exc
+        # Retry once under the same deadline with exact worker bindings. The
+        # original digest still governs both the decoded snapshot and live file.
+        generation = settled.generation
+        result = verify_generation(generation)
     if result.diagnostics.byte_count or not isinstance(result.payload, dict):
         raise VideoIntegrityError("integrity_result_invalid")
     if set(result.payload) != {"container_duration_seconds", "streams"}:
@@ -358,7 +397,7 @@ def verify_video_integrity(
         "ok": True,
         "source_sha256": probe.source_sha256,
         "source_size_bytes": probe.source_size_bytes,
-        "source_generation": probe.generation.to_dict(),
+        "source_generation": generation.to_dict(),
         "pipeline_version": PIPELINE_VERSION,
         **result.payload,
     }
@@ -383,14 +422,30 @@ def _worker() -> int:
                 raise SupervisorError("invalid_worker_request")
             artifact = Path(request.payload["path"])
             expected = request.expected_generations["video"]
-            before = video._metadata_receipt_in_probe_worker(artifact, None)
-            if (
-                before.generation != expected
-                or video._availability(expected).state != "local"
-            ):
-                raise SupervisorError("worker_generation_changed")
+            before = video._metadata_receipt_in_probe_worker(
+                artifact, None, phase="integrity_preflight"
+            )
+            if before.generation != expected:
+                raise video._worker_generation_change(
+                    "video",
+                    phase="integrity_preflight",
+                    fields=video._changed_generation_fields(
+                        expected, before.generation
+                    ),
+                )
+            if video._availability(expected).state != "local":
+                raise video._worker_generation_change(
+                    "video",
+                    phase="integrity_preflight",
+                    fields=("flags", "file_attributes"),
+                )
             with video._prepared_video_source(artifact, expected) as prepared:
-                report = decode_recording(prepared.probe_artifact)
+                decode_failure: VideoIntegrityError | None = None
+                try:
+                    report = decode_recording(prepared.probe_artifact)
+                except VideoIntegrityError as exc:
+                    decode_failure = exc
+                    report = {}
                 digest = video._digest_open_descriptor(
                     prepared.source_descriptor, expected
                 )
@@ -398,10 +453,15 @@ def _worker() -> int:
                     prepared.probe_descriptor, prepared.probe_generation
                 )
                 if digest != request.payload["sha256"] or snapshot_digest != digest:
-                    raise SupervisorError("worker_generation_changed")
-            after = video._metadata_receipt_in_probe_worker(artifact, None)
-            if after.generation != expected:
-                raise SupervisorError("worker_generation_changed")
+                    raise video._worker_generation_change(
+                        "video", phase="integrity_digest", fields=("sha256",)
+                    )
+                if decode_failure is not None:
+                    raise decode_failure
+            after = video._metadata_receipt_in_probe_worker(
+                artifact, None, phase="integrity_complete"
+            )
+            video._require_same_receipt(before, after, phase="integrity_complete")
             write_worker_response(
                 request,
                 payload=cast(JsonValue, report),
