@@ -743,9 +743,19 @@ def test_the_documented_speaker_correction_requeue_applies(
 
 
 @pytest.mark.parametrize("field", ["video_local_path", "video_path"])
-@pytest.mark.parametrize("kind", ["absolute", "parent-escape", "symlink-escape"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "absolute",
+        "parent-escape",
+        "symlink-escape",
+        "absolute-inside",
+        "internal-link",
+        "surrogate",
+    ],
+)
 @pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
-def test_repair_refuses_out_of_vault_video(tmp_path, field, kind, apply):
+def test_repair_refuses_invalid_video(tmp_path, field, kind, apply, monkeypatch):
     vault = tmp_path / "vault"
     vault.mkdir()
     recording = tmp_path / "talk.mp4"
@@ -757,12 +767,24 @@ def test_repair_refuses_out_of_vault_video(tmp_path, field, kind, apply):
     repair = plan["repairs"][0]
     repair["expect"][field] = repair["expect"].pop("video_local_path")
     repair["set"].pop("video_local_path")
+    inside = vault / "inside.mp4"
+    inside.write_bytes(b"recording")
     locators = {
+        "absolute-inside": str(inside),
+        "internal-link": "link.mp4",
+        "surrogate": "\ud800.mp4",
         "absolute": str(recording),
         "parent-escape": "../talk.mp4",
         "symlink-escape": "link.mp4",
     }
+    database_arg = str(database_path)
+    if kind == "internal-link":
+        (vault / "link.mp4").symlink_to(inside)
     if kind == "symlink-escape":
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        database_arg = "~/vault/tracking-database.json"
         (vault / "link.mp4").symlink_to(recording)
     repair["set"][field] = locators[kind]
     write_json(plan_path, plan)
@@ -771,7 +793,7 @@ def test_repair_refuses_out_of_vault_video(tmp_path, field, kind, apply):
     command = [
         sys.executable,
         str(SCRIPT),
-        str(database_path),
+        database_arg,
         str(plan_path),
     ]
     if apply:
@@ -782,7 +804,42 @@ def test_repair_refuses_out_of_vault_video(tmp_path, field, kind, apply):
     report = json.loads(result.stdout)
     assert report["ok"] is False
     assert f"talk.md.{field}" in report["error"]
+    if kind == "surrogate":
+        assert "UTF-8" in report["error"]
+    if kind in {"symlink-escape", "internal-link"}:
+        assert "symlink_or_reparse" in report["error"]
     assert "recordings/" in report["error"]
     assert "vault-relative path" in report["error"]
     assert database_path.read_bytes() == before
     assert not (vault / ".backups").exists()
+
+
+def test_repair_registers_relative_video_from_parent(tmp_path):
+    vault = tmp_path / "vault"
+    recordings = vault / "recordings"
+    recordings.mkdir(parents=True)
+    (recordings / "talk.mp4").write_bytes(b"recording")
+    database = vault / "tracking-database.json"
+    write_json(database, base_database())
+    plan = preserved_media_repair()
+    locator = "recordings/talk.mp4"
+    plan["repairs"][0]["set"]["video_local_path"] = locator
+    write_json(vault / "plan.json", plan)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "../vault/tracking-database.json",
+            "plan.json",
+            "--apply",
+        ],
+        cwd=vault,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert json.loads(result.stdout)["ok"] is True
+    assert json.loads(database.read_text())["talks"][0]["video_local_path"] == locator

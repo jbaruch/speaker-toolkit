@@ -74,6 +74,7 @@ from video_evidence import (
     VideoArtifactProbe,
     VideoEvidenceAssessment,
     VideoEvidenceError,
+    validate_video_locator_metadata,
     validate_video_source_receipt,
     video_source_receipt_lineage_drift,
 )
@@ -409,17 +410,6 @@ def _trusted_root_description(root_kind: str) -> str:
     return "the trusted root"
 
 
-def _relative_to_artifact_root(
-    candidate: Path, root: Path, *, label: str, root_kind: str
-) -> Path:
-    try:
-        return candidate.relative_to(root)
-    except ValueError as exc:
-        raise PatternEvidenceError(
-            f"{label} resolves outside {_trusted_root_description(root_kind)}"
-        ) from exc
-
-
 def _resolve_local_bounded_artifact(
     trusted_root: str | Path,
     value: object,
@@ -450,9 +440,12 @@ def _resolve_local_bounded_artifact(
         if admitted_root is None:  # pragma: no cover - trusted_root is required
             raise PatternEvidenceError(f"{label} has no trusted root")
         canonical_root = admitted_root
-    relative = _relative_to_artifact_root(
-        candidate, canonical_root, label=label, root_kind=root_kind
-    )
+    try:
+        relative = candidate.relative_to(canonical_root)
+    except ValueError as exc:
+        raise PatternEvidenceError(
+            f"{label} resolves outside {_trusted_root_description(root_kind)}"
+        ) from exc
     suffixes = frozenset({suffix}) if isinstance(suffix, str) else suffix
     if not relative.parts or candidate.suffix.casefold() not in suffixes:
         raise PatternEvidenceError(f"{label} must use one of {sorted(suffixes)}")
@@ -500,6 +493,11 @@ def _resolve_local_video_artifact(
     suffixes: frozenset[str] = _VIDEO_SUFFIXES,
 ) -> Path:
     """Resolve one video locator lexically; the bounded probe owns leaf I/O."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise PatternEvidenceError(f"{label} must be valid UTF-8") from exc
     return _resolve_local_bounded_artifact(
         trusted_root,
         value,
@@ -518,12 +516,12 @@ def validate_registered_video_locator(
         if classify_artifact_locator(value) != "relative":
             raise PatternEvidenceError(f"{label} must be relative to the vault root")
         try:
-            resolved = candidate.resolve()
-        except (OSError, RuntimeError) as exc:
-            raise PatternEvidenceError(f"{label} could not be resolved: {exc}") from exc
-        _relative_to_artifact_root(
-            resolved, _canonical_video_root(vault_root), label=label, root_kind="vault"
-        )
+            validate_video_locator_metadata(
+                candidate, trusted_root=_canonical_video_root(vault_root)
+            )
+        except VideoEvidenceError as exc:
+            reason = exc.details.get("failure_kind", exc.reason_code)
+            raise PatternEvidenceError(f"{label}: {reason}") from exc
     except PatternEvidenceError as exc:
         raise PatternEvidenceError(
             f"{exc}. Place a copy of the recording (e.g. 720p) under the vault's "

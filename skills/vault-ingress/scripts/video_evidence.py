@@ -717,6 +717,18 @@ def _run_bounded_metadata_worker(
     return receipt
 
 
+def validate_video_locator_metadata(artifact: Path, *, trusted_root: Path) -> None:
+    """Check descendant links without requiring the recording to be present."""
+    try:
+        _run_bounded_metadata_worker(
+            artifact, trusted_root=trusted_root, deadline_monotonic=None
+        )
+    except VideoEvidenceError as exc:
+        # Missing recordings remain the responsibility of the availability probe.
+        if exc.details.get("failure_kind") != "missing":
+            raise
+
+
 def _probe_generation_singleflight(
     artifact: Path,
     *,

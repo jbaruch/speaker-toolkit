@@ -4949,16 +4949,26 @@ def test_a_conflicting_record_binds_no_source_identity(preflight_vault, vault_fi
 
 
 @pytest.mark.parametrize("field", ["video_local_path", "video_path"])
-def test_selected_preflight_blocks_out_of_vault_video(
-    preflight_vault, vault_fixture, field
-):
-    recording = vault_fixture["root"].parent / "talk.mp4"
+@pytest.mark.parametrize(
+    "kind", ["outside", "absolute-inside", "internal-link", "relative"]
+)
+def test_selected_preflight_video_locator(preflight_vault, vault_fixture, field, kind):
+    root = vault_fixture["root"]
+    directory = root.parent if kind == "outside" else root / "recordings"
+    directory.mkdir(exist_ok=True)
+    recording = directory / "talk.mp4"
+    locator = str(recording)
+    if kind == "internal-link":
+        (root / "alias").symlink_to(directory, target_is_directory=True)
+        locator = "alias/talk.mp4"
+    elif kind == "relative":
+        locator = "recordings/talk.mp4"
     recording.write_bytes(b"recording")
     talk = base_talk(
         status="needs-reprocessing",
         transcript_source="none",
         reprocess_reason="source_added",
-        **{field: str(recording)},
+        **{field: locator},
     )
     path = write_database(vault_fixture, [talk], current=True)
     result = subprocess.run(
@@ -4974,6 +4984,10 @@ def test_selected_preflight_blocks_out_of_vault_video(
         timeout=30,
     )
 
+    if kind == "relative":
+        assert result.returncode == 0, result.stdout
+        assert json.loads(result.stdout)["ok"] is True
+        return
     assert result.returncode == 1
     report = json.loads(result.stdout)
     assert report["ok"] is False

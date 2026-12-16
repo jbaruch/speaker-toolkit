@@ -382,7 +382,7 @@ def execute(
             if field in set_values:
                 try:
                     validate_registered_video_locator(
-                        database_path.absolute().parent,
+                        database_snapshot.path.parent,
                         set_values[field],
                         label=f"{repair['filename']}.{field}",
                     )
