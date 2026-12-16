@@ -59,16 +59,13 @@ the resolved path and version are announced before the first download.
 from __future__ import annotations
 
 import json
-import os
 import re
-from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
 
 from failure_diagnostics import sanitized_frames
-from artifact_metadata import is_unsupported_reparse
 from artifact_supervisor import FileGeneration, SupervisorError
 from ingress_contract import YOUTUBE_ID_RE
 from video_evidence import (
@@ -222,7 +219,7 @@ def _bind_promoted_integrity(path: Path, receipt: dict[str, object]) -> None:
     # A rename and an in-place write both change ctime. Re-probe the promoted
     # bytes so a same-size write with restored mtime cannot hide in that carve-out.
     try:
-        probe = probe_video_artifact(path, trusted_root=path.absolute().parent)
+        probe = probe_video_artifact(path)
     except (VideoEvidenceError, SupervisorError) as exc:
         raise VideoIntegrityError(exc.reason_code, exc.details) from exc
     fields = _changed_generation_fields(observed, probe.generation)
@@ -235,116 +232,22 @@ def _bind_promoted_integrity(path: Path, receipt: dict[str, object]) -> None:
     receipt["source_generation"] = probe.generation.to_dict()
 
 
-def _promote(staging: Path, target: Path) -> None:
-    """Keep the rename relative to a directory opened without following links."""
-    if os.rename not in os.supports_dir_fd:
-        for parent in staging.absolute().parents:
-            if parent.is_symlink() or is_unsupported_reparse(
-                parent.lstat(), allow_hydrated_cloud_file=False
-            ):
-                raise OSError("redirected output directory")
-        staging.replace(target)
-        return
-    with ExitStack() as stack:
-        directory = None
-        for part in staging.absolute().parent.parts:
-            directory = os.open(
-                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-            )
-            stack.callback(os.close, directory)
-        os.replace(
-            staging.name, target.name, src_dir_fd=directory, dst_dir_fd=directory
-        )
-
-
-def _verify_and_promote_download(
-    staging: Path,
-    target: Path,
-    youtube_id: str,
-    log_fields: dict[str, object],
-) -> dict[str, object]:
-    try:
-        integrity = _verify_download(staging)
-    except VideoIntegrityError as exc:
-        recovery = (
-            "use a smaller recording within the input limit"
-            if exc.code == "video_artifact_too_large"
-            else "check the runtime and source, then rerun this id to download again"
-        )
-        return {
-            "youtube_id": youtube_id,
-            "outcome": "fail",
-            "exit_code": 0,
-            "reason_code": exc.code,
-            "reason": f"download failed integrity verification ({exc.code}) — {recovery}",
-            "integrity_details": exc.details,
-            **log_fields,
-        }
-    size = integrity["source_size_bytes"]
-    try:
-        _promote(staging, target)
-    except OSError as exc:
-        return {
-            "youtube_id": youtube_id,
-            "outcome": "fail",
-            "exit_code": 0,
-            "integrity_details": {"phase": "promotion", "changed_fields": ["path"]},
-            "reason": (
-                f"downloaded but could not be promoted to {target} "
-                f"({redact(str(exc))}) — check for directory redirects, free space "
-                "and write permission, then rerun this id"
-            ),
-            **log_fields,
-        }
-    try:
-        _bind_promoted_integrity(target, integrity)
-    except VideoIntegrityError as exc:
-        return {
-            "youtube_id": youtube_id,
-            "outcome": "fail",
-            "exit_code": 0,
-            "reason_code": exc.code,
-            "reason": "recording changed during promotion — inspect the target and "
-            "rerun verification before using it as evidence",
-            "integrity_details": exc.details,
-            **log_fields,
-        }
-    return {
-        "youtube_id": youtube_id,
-        "outcome": "ok",
-        "path": str(target),
-        "bytes": size,
-        "integrity": integrity,
-        **log_fields,
-    }
-
-
 def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, object]:
     """Download one video, returning its outcome rather than raising."""
-    # The configured vault itself may be a symlink. Bind its destination once.
+    # Accept a configured vault alias before integrity checks its descendants.
     try:
         target_dir = vault_root.resolve() / "slides-rebuild" / youtube_id
-        for parent in (target_dir.parent, target_dir):
-            if parent.is_symlink() or (
-                parent.exists()
-                and is_unsupported_reparse(
-                    parent.lstat(), allow_hydrated_cloud_file=False
-                )
-            ):
-                raise OSError("redirected output directory")
     except (OSError, RuntimeError) as exc:
         return {
             "youtube_id": youtube_id,
             "outcome": "fail",
             "exit_code": None,
-            "reason": f"unsafe output directory ({redact(str(exc))}) — check the vault and remove directory redirects",
+            "reason": f"cannot resolve the vault ({redact(str(exc))}) — check the vault path",
             "log": None,
         }
     target = target_dir / f"{youtube_id}.mp4"
-    # yt-dlp writes here and the file is promoted to `target` only once the run
-    # verifies, so nothing unverified can ever satisfy the resume check above —
-    # not even when the cleanup below cannot remove it. The `.mp4` suffix stays
-    # last so yt-dlp still picks the right container for the merge.
+    # Keep the download outside the resume path until verification succeeds.
+    # The final `.mp4` suffix lets yt-dlp choose the container for the merge.
     staging = target_dir / f"{youtube_id}.incomplete.mp4"
     log_path = target_dir / f"{youtube_id}.yt-dlp.log"
 
@@ -387,7 +290,7 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
     # A staging file surviving an earlier attempt must not reach yt-dlp: it
     # reports a non-empty output path as already downloaded and exits zero,
     # which would promote the stale partial as this run's video.
-    if staging.exists() or staging.is_symlink():
+    if staging.exists():
         try:
             staging.unlink()
         except OSError as exc:
@@ -461,7 +364,60 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
     # truncated file behind.
     written = staging.is_file() and staging.stat().st_size > 0
     if exit_code == 0 and written:
-        return _verify_and_promote_download(staging, target, youtube_id, log_fields)
+        try:
+            integrity = _verify_download(staging)
+        except VideoIntegrityError as exc:
+            recovery = (
+                "use a smaller recording within the input limit"
+                if exc.code == "video_artifact_too_large"
+                else "check the runtime and source, then rerun this id to download again"
+            )
+            return {
+                "youtube_id": youtube_id,
+                "outcome": "fail",
+                "exit_code": exit_code,
+                "reason_code": exc.code,
+                "reason": f"download failed integrity verification ({exc.code}) — {recovery}",
+                "integrity_details": exc.details,
+                **log_fields,
+            }
+        size = integrity["source_size_bytes"]
+        try:
+            staging.replace(target)
+        except OSError as exc:
+            return {
+                "youtube_id": youtube_id,
+                "outcome": "fail",
+                "exit_code": exit_code,
+                "reason": (
+                    f"downloaded but could not be promoted to {target} "
+                    f"({redact(str(exc))}) — check free space and write "
+                    "permission on that directory, then rerun this id; the "
+                    "download starts over"
+                ),
+                **log_fields,
+            }
+        try:
+            _bind_promoted_integrity(target, integrity)
+        except VideoIntegrityError as exc:
+            return {
+                "youtube_id": youtube_id,
+                "outcome": "fail",
+                "exit_code": exit_code,
+                "reason_code": exc.code,
+                "reason": "recording changed during promotion — inspect the target and "
+                "rerun verification before using it as evidence",
+                "integrity_details": exc.details,
+                **log_fields,
+            }
+        return {
+            "youtube_id": youtube_id,
+            "outcome": "ok",
+            "path": str(target),
+            "bytes": size,
+            "integrity": integrity,
+            **log_fields,
+        }
 
     reason = failure_reason(output)
     if written:

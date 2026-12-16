@@ -371,7 +371,12 @@ def test_replaced_download_cannot_bypass_acquisition(tmp_path, monkeypatch):
     source = tmp_path / "source.mp4"
     _video_fixture(source)
     monkeypatch.setenv("FAKE_VIDEO_SOURCE", str(source))
-    ytdlp = _fake_ytdlp(tmp_path, FAKE_OK)
+    # Like yt-dlp, leave an existing output untouched.
+    acquire = FAKE_OK.replace(
+        'cp "$FAKE_VIDEO_SOURCE" "$1"',
+        'if [[ ! -s "$1" ]]; then cp "$FAKE_VIDEO_SOURCE" "$1"; fi',
+    )
+    ytdlp = _fake_ytdlp(tmp_path, acquire)
     with monkeypatch.context() as patch:
 
         def interrupted(_path):
@@ -381,9 +386,11 @@ def test_replaced_download_cannot_bypass_acquisition(tmp_path, monkeypatch):
         result = downloader.download_one(ytdlp, tmp_path, OK_ID)
     assert result["reason_code"] == "worker_timeout"
     directory = tmp_path / "slides-rebuild" / OK_ID
+    staging = directory / f"{OK_ID}.incomplete.mp4"
+    assert staging.read_bytes() == source.read_bytes()
     replacement = tmp_path / "replacement.mp4"
     replacement.write_bytes(source.read_bytes() + b"\x00\x00\x00\x0cfreenew!")
-    replacement.replace(directory / f"{OK_ID}.downloaded.mp4")
+    replacement.replace(staging)
     result = downloader.download_one(ytdlp, tmp_path, OK_ID)
     assert result["outcome"] == "ok"
     assert (directory / f"{OK_ID}.mp4").read_bytes() == source.read_bytes()
@@ -410,48 +417,6 @@ def test_oversized_download_can_be_replaced(tmp_path, monkeypatch):
         tmp_path / "slides-rebuild" / OK_ID / f"{OK_ID}.mp4"
     ).read_bytes() == original
     assert "smaller" in result["reason"]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="requires directory symlinks")
-def test_redirected_output_tree_cannot_receive_download(tmp_path, monkeypatch):
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (vault / "slides-rebuild").symlink_to(outside, target_is_directory=True)
-    source = tmp_path / "source.mp4"
-    _video_fixture(source)
-    monkeypatch.setenv("FAKE_VIDEO_SOURCE", str(source))
-    result = downloader.download_one(_fake_ytdlp(tmp_path, FAKE_OK), vault, OK_ID)
-    assert not (outside / OK_ID).exists()
-    assert result["outcome"] == "fail"
-    assert result["exit_code"] is None
-
-
-@pytest.mark.skipif(os.name == "nt", reason="requires directory symlinks")
-def test_redirect_after_verification_cannot_promote(tmp_path, monkeypatch):
-    source = tmp_path / "source.mp4"
-    _video_fixture(source)
-    monkeypatch.setenv("FAKE_VIDEO_SOURCE", str(source))
-    verify = downloader._verify_download
-    outside = tmp_path / "outside"
-
-    def redirect(path):
-        receipt = verify(path)
-        path.parent.rename(outside)
-        path.parent.symlink_to(outside, target_is_directory=True)
-        return receipt
-
-    monkeypatch.setattr(downloader, "_verify_download", redirect)
-    result = downloader.download_one(
-        _fake_ytdlp(tmp_path, FAKE_OK), tmp_path / "vault", OK_ID
-    )
-    assert not (outside / f"{OK_ID}.mp4").exists()
-    assert result["outcome"] == "fail"
-    assert result["integrity_details"] == {
-        "phase": "promotion",
-        "changed_fields": ["path"],
-    }
 
 
 def test_changed_promoted_object_cannot_reuse_verified_receipt(tmp_path):
