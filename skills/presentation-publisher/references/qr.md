@@ -89,15 +89,16 @@ path make the check before resolving the link.
    corner, and its side length, in inches. Supply those values as
    `--rect SLIDE:x,y,size[,rotation]`. Rotation is clockwise in degrees about
    the square's center and defaults to zero. Repeat the flag once per target slide.
-   Reuse the same flags on reruns to reposition and rotate tracked replacements
-   consistently. Invalid rectangles or rectangles for untargeted slides exit 1
-   before shortening or writing. Combining `--rect` with `--png-only` exits 2.
+   On reruns, omit `--rect` to preserve the tracked QR's position, size and
+   rotation. Supply a new rectangle to move it. Invalid rectangles or rectangles
+   for untargeted slides exit 1 before shortening or writing.
+   Combining `--rect` with `--png-only` exits 2.
 
    Use the current DeckOps VBA module for rectangle placement. Follow the
    re-import steps in [DeckOps setup](../../presentation-builder/references/deck-editing-setup.md)
    if the module is stale. To verify placement in PowerPoint, run the deck
    command on a disposable copy with a rotated reserved box and inspect the QR's
-   position, size and rotation. Run it again with the same flags and confirm
+   position, size and rotation. Run it again without `--rect` and confirm
    that each box still contains exactly one QR at the requested geometry.
 
    The script is a non-owner dual reader and a current-schema writer. Dry-run

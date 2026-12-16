@@ -68,7 +68,7 @@ Option Explicit
 ' the RUNNING PowerPoint for DeckOpsVersion() and compares the answer to the stamp
 ' in the shipped module; a mismatch means the container holds a stale import and
 ' the user must re-import (see references/deck-editing-setup.md Step 3).
-Public Const DECKOPS_STAMP As String = "8f7ddeaaa0c7d3f2"
+Public Const DECKOPS_STAMP As String = "a6c1bafb73fb2478"
 
 Public Function DeckOpsVersion() As Variant
     DeckOpsVersion = DECKOPS_STAMP
@@ -652,7 +652,8 @@ End Function
 ' followed by ":<rL,rT,rW,rH>[,<rL,rT,rW,rH>...]" — rects (POINTS) of existing
 ' QRs to remove. The new QR is placed at the FIRST rect (exact in-place replace),
 ' else bottom-right. Append @left,top,size,rotation to the slide number to
-' override placement in points and clockwise degrees.
+' override placement in points and clockwise degrees. @rotation alone keeps
+' the first rect's position and dimensions.
 Public Function InsertQR(ByVal basePath As String, _
                          ByVal outPath As String, _
                          ByVal pngPath As String, _
@@ -724,8 +725,12 @@ Public Function InsertQR(ByVal basePath As String, _
 
             If UBound(target) = 1 Then
                 pos = Split(target(1), ",")
-                pL = Val(pos(0)): pT = Val(pos(1))
-                pW = Val(pos(2)): pH = pW: angle = Val(pos(3))
+                If UBound(pos) = 0 Then
+                    angle = Val(pos(0))
+                Else
+                    pL = Val(pos(0)): pT = Val(pos(1))
+                    pW = Val(pos(2)): pH = pW: angle = Val(pos(3))
+                End If
             End If
             Set shp = s.Shapes.AddPicture(FileName:=pngPath, LinkToFile:=msoFalse, _
                 SaveWithDocument:=msoTrue, Left:=pL, Top:=pT, Width:=pW, Height:=pH)

@@ -1098,23 +1098,13 @@ def _two_color_metrics(blob):
 
 
 def _picture_is_qr(shape):
-    """A picture is an (inherited) QR when it is square, at least
-    QR_DETECT_MIN_INCHES on a side, ~2-color, and roughly balanced between those
-    colors.
-
-    Size-independent by design: a deck adapted from another talk carries that
-    talk's QR at whatever size it used (the same QR can appear at 1.8" and 2.8"),
-    so a size band can't identify it. The two-color + balance test does, while the
-    floor rejects tiny icons and the square test rejects banners/photos.
-    """
+    """Check square geometry and balanced two-color content at any display size."""
     if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
         return False
     w, h = shape.width, shape.height
     if w is None or h is None:
         return False
-    if abs(w - h) >= Inches(QR_SQUARE_TOL_INCHES) or min(w, h) < Inches(
-        QR_DETECT_MIN_INCHES
-    ):
+    if abs(w - h) >= Inches(QR_SQUARE_TOL_INCHES):
         return False
     try:
         blob = shape.image.blob
@@ -1127,13 +1117,15 @@ def _picture_is_qr(shape):
     return err < QR_RECON_ERR_MAX and minority >= QR_MIN_MINORITY
 
 
-def _qr_pictures(slide):
+def _qr_pictures(slide, grids=()):
     """The QR-looking pictures on a slide, in z-order (first = lowest-index)."""
-    return [
-        shape
-        for shape in slide.shapes
-        if _picture_is_qr(shape) and shape.left is not None and shape.top is not None
-    ]
+    for shape in slide.shapes:
+        if not _picture_is_qr(shape) or shape.left is None or shape.top is None:
+            continue
+        # An exact payload match distinguishes small reserved QRs from icons.
+        tracked = bool(grids) and _picture_encodes_any(shape.image.blob, grids)
+        if tracked or min(shape.width, shape.height) >= Inches(QR_DETECT_MIN_INCHES):
+            yield shape, tracked
 
 
 def _points_rect(shape):
@@ -1147,7 +1139,7 @@ def find_qr_rects(slide):
     The VBA writer can't run PIL, so QR identification happens here and the
     geometry is handed to InsertQR for exact in-place replacement.
     """
-    return [_points_rect(shape) for shape in _qr_pictures(slide)]
+    return [_points_rect(shape) for shape, _ in _qr_pictures(slide)]
 
 
 def tracked_qr_payloads(tracking_db, *current_urls):
@@ -1234,10 +1226,8 @@ def _picture_encodes_any(blob, grids):
 def _split_qr_shapes(slide, grids):
     """(tracked, foreign) QR pictures, in slide z-order."""
     tracked, foreign = [], []
-    for shape in _qr_pictures(slide):
-        # _picture_is_qr already refused a picture with no readable image.
-        owner = tracked if _picture_encodes_any(shape.image.blob, grids) else foreign
-        owner.append(shape)
+    for shape, issued in _qr_pictures(slide, grids):
+        (tracked if issued else foreign).append(shape)
     return tracked, foreign
 
 
@@ -1264,6 +1254,15 @@ def _new_qr_rect(prs):
         side,
         side,
     )
+
+
+def _rotated_bounds(rect, rotation):
+    """Axis-aligned bounds after rotating about the picture center."""
+    left, top, width, height = rect
+    angle = math.radians(rotation % 180)
+    c, s = abs(math.cos(angle)), abs(math.sin(angle))
+    w, h = width * c + height * s, width * s + height * c
+    return left + (width - w) / 2, top + (height - h) / 2, w, h
 
 
 def _rects_overlap(first, second):
@@ -1296,15 +1295,20 @@ def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
         slide = prs.slides[idx]
         tracked, foreign = _split_qr_shapes(slide, grids)
         removal = [_points_rect(shape) for shape in tracked]
-        placement = removal[0] if removal else corner
         override = (overrides or {}).get(idx)
         if override is not None:
             left, top, size, rotation = override
-            angle = math.radians(rotation)
-            extent = size * (abs(math.cos(angle)) + abs(math.sin(angle)))
-            offset = (extent - size) / 2
-            placement = (left - offset, top - offset, extent, extent)
-        if any(_rects_overlap(placement, _points_rect(shape)) for shape in foreign):
+            placement = _rotated_bounds((left, top, size, size), rotation)
+        elif tracked:
+            placement = _rotated_bounds(removal[0], tracked[0].rotation)
+        else:
+            placement = corner
+        if any(
+            _rects_overlap(
+                placement, _rotated_bounds(_points_rect(shape), shape.rotation)
+            )
+            for shape in foreign
+        ):
             covered.append(idx + 1)
         tracked_elements = {id(shape._element) for shape in tracked}
         if any(
@@ -1479,7 +1483,9 @@ def _format_qr_spec(slide_specs):
     the new QR at the FIRST rect (exact in-place replacement, preserving the
     inherited size); with no rects it places a new QR bottom-right. Entries are
     joined by ";". A placement override follows the slide number as
-    "@left,top,size,rotation" and takes precedence over both defaults. Detection is content-based (see find_qr_rects) because the VBA
+    "@left,top,size,rotation" and takes precedence over both defaults.
+    "@rotation" alone preserves the first removal rect's dimensions and tilt.
+    Detection is content-based (see find_qr_rects) because the VBA
     writer can't run PIL — so the chosen geometry travels in this spec.
     """
     parts = []
@@ -2001,8 +2007,14 @@ def _publish(
             )
         )
         print(f"Target slides: {[i + 1 for i in slide_indices]}")
+        qr_rects_by_idx = {}
+        placements = overrides.copy()
         for idx, slide in enumerate(prs.slides):
-            tracked, foreign = split_qr_rects(slide, grids)
+            tracked, foreign = _split_qr_shapes(slide, grids)
+            if idx in slide_indices:
+                qr_rects_by_idx[idx] = [_points_rect(shape) for shape in tracked]
+                if tracked and tracked[0].rotation and idx not in overrides:
+                    placements[idx] = (tracked[0].rotation,)
             if foreign:
                 print(
                     f"WARNING: slide {idx + 1} keeps {len(foreign)} QR(s) that encode "
@@ -2024,9 +2036,6 @@ def _publish(
         # different backgrounds (e.g., shownotes vs closing/thank-you).
         # Group slides by their QR color scheme to avoid redundant PNGs.
         slide_colors = {}  # idx -> (qr_bg, qr_fg)
-        # Existing-QR geometry per target slide (points), captured while the deck
-        # is open — the PowerPoint writer can't run PIL, so it gets these rects.
-        qr_rects_by_idx = {}  # idx -> [(L, T, W, H), ...]
         for idx in slide_indices:
             if explicit_bg:
                 bg_rgb = explicit_bg
@@ -2042,7 +2051,6 @@ def _publish(
             qr_bg = bg_rgb if bg_match else (255, 255, 255)
             qr_fg = choose_fg_color(qr_bg)
             slide_colors[idx] = (qr_bg, qr_fg)
-            qr_rects_by_idx[idx] = split_qr_rects(prs.slides[idx], grids)[0]
             placement = (
                 "replace in place" if qr_rects_by_idx[idx] else "new (bottom-right)"
             )
@@ -2086,7 +2094,7 @@ def _publish(
                     (
                         qr_path,
                         [
-                            (i + 1, qr_rects_by_idx[i], overrides.get(i))
+                            (i + 1, qr_rects_by_idx[i], placements.get(i))
                             for i in indices
                         ],
                     )

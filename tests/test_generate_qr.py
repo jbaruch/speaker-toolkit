@@ -471,7 +471,7 @@ def _qr_png(generate_qr, tmp_path, url, *, fg=(0, 0, 0), bg=(255, 255, 255)):
 
 def _place_qr(generate_qr, prs, slide_index, tmp_path, url, *, left=8.0, **colors):
     """Place a real QR on a slide, at 2 inches square."""
-    prs.slides[slide_index].shapes.add_picture(
+    return prs.slides[slide_index].shapes.add_picture(
         _qr_png(generate_qr, tmp_path, url, **colors),
         Inches(left),
         Inches(5),
@@ -815,6 +815,46 @@ def test_parse_qr_rects_converts_inches_and_defaults_rotation(generate_qr):
 def test_parse_qr_rects_refuses_invalid_input(generate_qr, values, error):
     with pytest.raises(ValueError, match=error):
         generate_qr.parse_qr_rects(values, 2)
+
+
+def test_move_small_tracked_qr_removes_old_picture(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(2)
+    qr = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    qr.width = qr.height = Inches(1.1)
+    qr.rotation = 345
+    assert _qr_deck_run(
+        generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:4,2,1.1", specs=True
+    ) == ["1@288,144,79.2,0:72.00,360.00,79.20,79.20;2"]
+
+
+def test_rerun_inherits_tracked_rotation(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(1)
+    qr = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    qr.rotation = 345
+    assert _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, specs=True) == [
+        "1@345:72.00,360.00,144.00,144.00"
+    ]
+
+
+@pytest.mark.parametrize("rotated", ["foreign", "override", "tracked"])
+def test_rotation_alone_blocks_overlap(
+    generate_qr, monkeypatch, tmp_path, capsys, rotated
+):
+    prs = make_deck(1)
+    foreign = _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=2)
+    foreign.rotation = 45 if rotated == "foreign" else 0
+    # The upright squares have a 0.05 inch gap. Either rotated corner crosses it.
+    if rotated == "tracked":
+        tracked = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=4.05)
+        tracked.rotation = 45
+        args = ()
+    else:
+        args = ("--rect", "1:4.05,5,2,45" if rotated == "override" else "1:4.05,5,2")
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *args)
+    assert exc.value.code == 1
+    assert "would cover a QR" in capsys.readouterr().err
 
 
 def test_rect_overrides_new_and_tracked_placement(generate_qr, monkeypatch, tmp_path):
