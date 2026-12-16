@@ -69,8 +69,8 @@ without `--intake`.
   leaves the database unchanged. `load-vault.py` also refuses with
   `artifact_dataless` on stderr and emits no profile input.
 - To undo a stale-evidence requeue after the evidence becomes readable, run
-  `python3 scripts/queue-state.py <tracking-database.json> restore-evidence --filename <talk.md> --dry-run`
-  from the vault-ingress skill. The owner re-verifies the stored result against
+  `"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/queue-state.py" "{vault_root}/tracking-database.json" restore-evidence --filename <talk.md> --dry-run`.
+  The owner re-verifies the stored result against
   the current scoring generation and its persisted evidence, including digests.
   Remove `--dry-run` to write the verified restoration. The command restores
   the completed claim's `processed` or `processed_partial` result,
