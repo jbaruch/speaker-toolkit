@@ -733,8 +733,9 @@ def main():
         choices=["hide", "show"],
         help="Whether slides show the template's layout graphics (halftone "
         "overlay, slide number, footer, date). Default hide. "
-        "poster-theatrical always hides. Written on the backgrounds manifest "
-        "as layout_graphics for ApplyBackgrounds, which applies it to every slide.",
+        "Poster-theatrical always hides. Show requires a safe_zone slide "
+        "without builds so ApplyBackgrounds can read the setting from the "
+        "backgrounds manifest and apply it to every slide.",
     )
     args = ap.parse_args()
     if not args.outline.is_file():
@@ -767,6 +768,13 @@ def main():
         )
     # In poster-theatrical mode, FULL slides get a background only (text baked in).
     poster_full_slides = parse_full_slides(args.outline) if poster else set()
+    build_counts = parse_build_counts(args.outline)
+    # Only safe-zone slides that survive ExpandBuilds feed the standard manifest.
+    if layout_graphics == "show" and not (zones.keys() - build_counts.keys()):
+        raise SystemExit(
+            "ERROR: no backgrounds manifest will be written. Layout graphics "
+            "require a safe_zone slide without builds, so drop --layout-graphics show."
+        )
     total_slides = len(zones) + len(img_txt_slides) + len(poster_full_slides)
     if total_slides == 0:
         _progress(
@@ -808,7 +816,7 @@ def main():
             args.scrim_alpha,
             poster_full_slides,
             footer,
-            parse_build_counts(args.outline),
+            build_counts,
             outline_schema.deck_positions(
                 outline_schema.load_outline_partial(args.outline).slides
             ),

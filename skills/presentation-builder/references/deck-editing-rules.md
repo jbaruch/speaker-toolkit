@@ -82,7 +82,8 @@ generating slide structure (see [slide-generation-rules](slide-generation-rules.
   insert FULL-slide pictures. IMG+TXT slides keep a left-column picture shape.
   The manifest carries `layout_graphics`: `hide` (the default) or `show`.
   Pass `--layout-graphics show` only when this deck should keep the template
-  texture and slide number. `composition: poster-theatrical` always writes
+  texture and slide number. The option requires a backgrounds manifest, so at
+  least one `safe_zone` slide must have no builds. `composition: poster-theatrical` always writes
   `hide`; `--layout-graphics show` on a poster deck is an error.
 - `RunDeckOps.bas`'s `ApplyBackgrounds` then sets all FULL backgrounds via
   `Slide.Background.Fill.UserPicture` and applies `layout_graphics` to every

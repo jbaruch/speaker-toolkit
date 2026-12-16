@@ -6,6 +6,8 @@ partial outlines via _write_outline.
 
 import copy
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -816,6 +818,55 @@ def test_poster_refuses_to_show_layout_graphics(
         apply_illustrations.main()
 
     assert "always hide layout graphics" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "slide",
+    [
+        {"format": "IMG+TXT", "image_prompt": "P"},
+        {"format": "FULL"},
+        {
+            "format": "FULL",
+            "image_prompt": "P",
+            "safe_zone": {"zone": "upper_third", "surface": "sky"},
+            "builds": [
+                {"step": 0, "desc": "a", "erase": "e"},
+                {"step": 1, "desc": "b"},
+            ],
+        },
+    ],
+    ids=["img-txt-only", "nothing-to-apply", "build-parent-only"],
+)
+def test_show_requires_a_backgrounds_manifest(apply_illustrations, tmp_path, slide):
+    from PIL import Image
+
+    deck = tmp_path / "deck.pptx"
+    make_deck(2).save(str(deck))
+    images = tmp_path / "illustrations"
+    images.mkdir()
+    Image.new("RGB", (160, 90)).save(images / "slide-02.jpg")
+    outline = _write_outline(tmp_path, [{"n": 2, **slide}])
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            apply_illustrations.__file__,
+            deck,
+            images,
+            outline,
+            "--layout-graphics",
+            "show",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert "backgrounds manifest" in result.stderr
+    assert "drop --layout-graphics show" in result.stderr
+    assert not result.stdout
+    assert not (tmp_path / "deck-with-titles.pptx").exists()
+    assert not (tmp_path / "deck-with-titles.backgrounds.json").exists()
 
 
 @pytest.mark.parametrize(
