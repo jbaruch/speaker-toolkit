@@ -748,7 +748,7 @@ def test_pptx_metadata_invocation_contract_includes_fixed_identity(
         "immutable_process_identity": captured["command"][:2],
         "sensitive_values": (deck,),
         "schema_generation": 4,
-        "pipeline_generation": "1.5.0",
+        "pipeline_generation": "1.6.0",
     }
     assert os.fspath(deck) not in "\n".join(cast(list[str], captured["command"]))
 

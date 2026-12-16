@@ -85,7 +85,7 @@ def _result(source_root: Path, relative: str, **overrides: Any) -> dict[str, Any
     content = (source_root / relative).read_bytes()
     return {
         "schema_version": 4,
-        "pipeline_version": "1.5.0",
+        "pipeline_version": "1.6.0",
         "input_fingerprint": {
             "algorithm": "sha256",
             "digest": hashlib.sha256(content).hexdigest(),
@@ -268,7 +268,7 @@ def test_the_receipt_names_an_artifact_that_verifies_on_disk(
 
     evidence = report["mutation_plan"]["mutations"][0]["record"]["visual_evidence"]
     assert evidence["extractor_schema_version"] == 4
-    assert evidence["pipeline_version"] == "1.5.0"
+    assert evidence["pipeline_version"] == "1.6.0"
     assert evidence["source_fingerprint"] == result["input_fingerprint"]
     artifact = vault / evidence["artifact"]["path"]
     assert (
@@ -945,8 +945,8 @@ def test_cli_refuses_an_unusable_database_without_echoing_it(
         {"schema_version": 3},
         {"schema_version": 5},
         {"schema_version": "4"},
-        {"pipeline_version": "1.4.0"},
-        {"pipeline_version": "1.6.0"},
+        {"pipeline_version": "1.5.0"},
+        {"pipeline_version": "1.7.0"},
     ],
     ids=[
         "old-schema",

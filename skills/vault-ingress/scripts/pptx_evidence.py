@@ -74,7 +74,7 @@ from pdf_evidence import (
 
 
 PPTX_EXTRACTION_SCHEMA_VERSION = 4
-PPTX_EXTRACTION_PIPELINE_VERSION = "1.5.0"
+PPTX_EXTRACTION_PIPELINE_VERSION = "1.6.0"
 ARCHIVE_RECOVERY_SCHEMA_VERSION = 1
 NATIVE_DECK_AUDIT_SCHEMA_VERSION = 1
 RENDER_INSPECTION_SCHEMA_VERSION = 1
@@ -4349,6 +4349,14 @@ def _valid_slide_visual(
             elif statuses == {"unavailable"}:
                 expected_method = "shapes+ocr_unavailable"
 
+    if typed_reasons != sorted(expected_reasons):
+        print(
+            f"ERROR: slide {slide_number} render_required_reasons mismatch; "
+            "check the worker's render classification",
+            file=sys.stderr,
+        )
+        return False
+
     expected_has_text_frames = any(
         shape["has_text_frame"] is True for shape in typed_shapes
     )
@@ -4359,7 +4367,6 @@ def _valid_slide_visual(
         and value["has_image"] is expected_has_image
         and (expected_has_image or value["image_area_ratio"] == 0)
         and value["has_unsupported_content"] is bool(typed_unsupported)
-        and typed_reasons == sorted(expected_reasons)
         and value["render_required"] is bool(expected_reasons)
         and value["text_extraction_confidence"]
         == ("low" if expected_reasons else "high")

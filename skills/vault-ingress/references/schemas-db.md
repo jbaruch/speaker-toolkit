@@ -478,7 +478,7 @@ customization, not the owner default. See the
     "visual_evidence": {
       "outcome": "succeeded",
       "extractor_schema_version": 4,
-      "pipeline_version": "1.5.0",
+      "pipeline_version": "1.6.0",
       "source_fingerprint": {
         "algorithm": "sha256",
         "digest": "64 lowercase hex characters",
@@ -530,7 +530,7 @@ customization, not the owner default. See the
     "visual_evidence": {
       "outcome": "failed",
       "extractor_schema_version": 4,
-      "pipeline_version": "1.5.0",
+      "pipeline_version": "1.6.0",
       "source_fingerprint": {
         "algorithm": "sha256",
         "digest": "64 lowercase hex characters",
@@ -2379,7 +2379,7 @@ Produced by `skills/vault-ingress/scripts/pptx-extraction.py`.
 ```json
 {
   "schema_version": 4,
-  "pipeline_version": "1.5.0",
+  "pipeline_version": "1.6.0",
   "input_fingerprint": {
     "algorithm": "sha256",
     "digest": "64 lowercase hex characters",
@@ -2573,7 +2573,7 @@ Produced by `skills/vault-ingress/scripts/pptx-extraction.py`.
   "native_deck_audit": {
     "schema_version": 1,
     "extraction_schema_version": 4,
-    "extraction_pipeline_version": "1.5.0",
+    "extraction_pipeline_version": "1.6.0",
     "source_pptx_sha256": "64 lowercase hex characters",
     "source_pptx_size_bytes": 123456,
     "slide_count": 60,
@@ -2608,7 +2608,8 @@ v1 added the version/fingerprint, v2 added `native_timing` to every slide plus
 picture, and background capability/asset bindings required. `pipeline_version`
 tracks extraction behavior and
 changes when the walk, classification, confidence, OCR, recovery, timing, or
-receipt behavior changes; current is `1.5.0`. Pipeline 1.5 applies the shared
+receipt behavior changes; current is `1.6.0`. Pipeline 1.6 records both render reasons
+for a large picture over an image background. Pipeline 1.5 applied the shared
 bounded PDF ceiling, complete page-tree walk, and repair-diagnostic rejection to
 render receipts produced inside the already-contained PPTX extraction worker.
 
@@ -2660,7 +2661,7 @@ closed.
 
 Directory extraction is selected only with `--directory`. Its public result is
 the strict schema-v1 completeness envelope below; this generation is independent
-of the per-deck extractor schema v4 and pipeline 1.5.0:
+of the per-deck extractor schema v4 and pipeline 1.6.0:
 
 ```json
 {

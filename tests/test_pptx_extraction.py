@@ -2805,6 +2805,70 @@ def _set_background_image(slide, image_path):
     return r_id
 
 
+@pytest.fixture
+def picture_over_background_payload(pptx_extraction, pptx_evidence, tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    background = tmp_path / "background.png"
+    picture = tmp_path / "picture.png"
+    _png_with_text(background, text="BACKGROUND")
+    _png_with_text(picture, text="PICTURE")
+    _set_background_image(slide, background)
+    slide.shapes.add_picture(
+        str(picture), Inches(0), Inches(0), Inches(9), Inches(7.125)
+    )
+    path = tmp_path / "deck.pptx"
+    prs.save(str(path))
+    labels = {picture.read_bytes(): "PICTURE", background.read_bytes(): "BACKGROUND"}
+    extraction = pptx_extraction._extract_pptx_in_process(
+        str(path),
+        ocr_fn=lambda blobs: {
+            "engine": "tesseract",
+            "engine_version": "5.3.0",
+            "result_confidence": 95.0,
+            "recovered_text": labels[blobs[0]],
+        },
+    )
+    return {
+        "schema_version": pptx_evidence.PPTX_ARTIFACT_PROBE_SCHEMA_VERSION,
+        "status": "available",
+        "extraction": extraction,
+    }
+
+
+def test_picture_over_background_validates_both_ocr_channels(
+    pptx_evidence, picture_over_background_payload
+):
+    extraction = pptx_evidence._decode_extraction_worker_payload(
+        picture_over_background_payload, expected_ocr=True
+    )
+    slide = extraction["per_slide_visual"][0]
+    assert slide["ocr_text"] == "PICTURE | BACKGROUND"
+    assert slide["render_required_reasons"] == ["background_image", "large_picture"]
+
+
+def test_picture_over_background_rejects_missing_render_reason(
+    pptx_evidence, picture_over_background_payload, capsys
+):
+    extraction = picture_over_background_payload["extraction"]
+    # Reproduce the worker bug with an internally consistent audit.
+    reasons = ["background_image"]
+    extraction["per_slide_visual"][0]["render_required_reasons"] = reasons
+    fingerprint = extraction["input_fingerprint"]
+    extraction["native_deck_audit"] = pptx_evidence.build_native_deck_audit(
+        source_pptx_sha256=fingerprint["digest"],
+        source_pptx_size_bytes=fingerprint["size_bytes"],
+        slide_count=1,
+        render_required_reasons={1: reasons},
+    )
+    with pytest.raises(pptx_evidence.PptxEvidenceError) as caught:
+        pptx_evidence._decode_extraction_worker_payload(
+            picture_over_background_payload, expected_ocr=True
+        )
+    assert caught.value.reason_code == "pptx_probe_malformed_result"
+    assert "slide 1 render_required_reasons mismatch" in capsys.readouterr().err
+
+
 def test_background_image_blob_is_ocrd_with_distinct_provenance(
     pptx_extraction,
     tmp_path,
@@ -3174,7 +3238,7 @@ def test_versions_and_input_fingerprint_are_stable_and_content_addressed(
     changed = pptx_extraction._extract_pptx_in_process(str(modified), ocr=False)
 
     assert pptx_extraction.SCHEMA_VERSION == 4
-    assert pptx_extraction.PIPELINE_VERSION == "1.5.0"
+    assert pptx_extraction.PIPELINE_VERSION == "1.6.0"
     assert first["schema_version"] == pptx_extraction.SCHEMA_VERSION
     assert first["pipeline_version"] == pptx_extraction.PIPELINE_VERSION
     assert first["input_fingerprint"] == second["input_fingerprint"]

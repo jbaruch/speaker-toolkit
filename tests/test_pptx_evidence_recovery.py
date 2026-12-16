@@ -1985,7 +1985,7 @@ def test_extractor_reports_recovered_media_and_keeps_schema_versions_distinct(
     result = pptx_extraction._extract_pptx_in_process(deck, ocr=False)
 
     assert result["schema_version"] == 4
-    assert result["pipeline_version"] == "1.5.0"
+    assert result["pipeline_version"] == "1.6.0"
     assert result["archive_recovery"][0]["part_name"] == damaged_part
     assert result["corrupt_assets"] == [
         {
@@ -2172,10 +2172,10 @@ def test_full_extraction_request_binds_options_generations_and_limit_profile(
         "rendered_pdf_path": str(rendered),
         "inspected_page_ranges": [[1, 1]],
         "extraction_schema_version": 4,
-        "extraction_pipeline_version": "1.5.0",
+        "extraction_pipeline_version": "1.6.0",
     }
     assert captured["kwargs"]["schema_generation"] == 4
-    assert captured["kwargs"]["pipeline_generation"] == "1.5.0"
+    assert captured["kwargs"]["pipeline_generation"] == "1.6.0"
     command_text = "\n".join(str(item) for item in captured["command"])
     assert str(deck) not in command_text
     assert str(rendered) not in command_text
@@ -3919,7 +3919,7 @@ def test_public_extractor_runs_healthy_deck_through_real_worker(
     )
 
     assert result["schema_version"] == 4
-    assert result["pipeline_version"] == "1.5.0"
+    assert result["pipeline_version"] == "1.6.0"
     assert result["slide_count"] == 1
     assert result["pptx_path"] == deck.name
 
