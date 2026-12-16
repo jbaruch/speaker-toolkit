@@ -115,6 +115,25 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
   identically after, per Step 9. Confirm the footer mode with the speaker
   after they see the Step 8 model-drawn preview.
 
+For poster-theatrical composition, check the captured text before any image
+generation, including the Step 8 exploration grid. Pass the exact proposed
+`style_anchor.embedded_footer` as one argument and the resolved
+`speaker-profile.json` path (`-` when no profile is available).
+
+```bash
+python3 "{speaker_toolkit_root}/skills/presentation-creator/scripts/guardrail-check.py" \
+  --embedded-footer "<captured footer text>" "<speaker-profile.json>"
+```
+
+The check writes no files. Exit 0 reports JSON `status` and `detail`. Surface
+a `WARN` when no requirements are configured. Exit 1 lists missing required
+elements on stderr. Stop and correct the footer, then rerun the check, unless
+the speaker explicitly approves the omissions for this exact text. Before
+rendering under an override, record the speaker's approval, exact footer and
+omitted elements in a YAML comment in the strategy's `outline.yaml`. Preserve
+the comment beside `style_anchor.embedded_footer` when baking the anchor in
+Step 9. Exit 2 indicates invalid inputs. Correct them and rerun before rendering.
+
 ## Step 6: Narrow the Model Shortlist
 
 Filter the roster by the Step 4 priorities before rendering anything. This stages
@@ -212,7 +231,7 @@ and model are picked together.
    representative slide per format (central to the deck's concept, not the title
    slide, not an edge case; each slide must already have a complete `[STYLE
    ANCHOR]. <scene description>` Image prompt). For poster grids, set the
-   captured text as `footer` and each candidate's `footer_treatment` to suit its
+   checked text from Step 5 as `footer` and each candidate's `footer_treatment` to suit its
    palette, such as deep navy ink on cream paper. See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
@@ -242,7 +261,7 @@ prompts, aspect-ratio tokens, reserved keywords) into the anchor at the same tim
 
 When the composition is poster-theatrical, also set
 `style_anchor.composition: poster-theatrical`,
-`style_anchor.embedded_footer: <footer text>`, and
+`style_anchor.embedded_footer: <checked footer text from Step 5>`, and
 `style_anchor.text_treatment: <how the baked title renders>` (e.g. "glowing
 hand-script neon on an in-scene surface"). Copy the chosen candidate's
 `footer_treatment` and any cap heights into `style_anchor`. Generation embeds the
@@ -258,7 +277,9 @@ title-free plate such as a speaker bio) while the footer is still applied,
 model-rendered or stamped; an absent `text_overlay` bakes the slide's `title`.
 Putting the treatment in the anchor is what keeps every baked title consistent
 across the deck. `footer_treatment` replaces the default model-rendered footer
-styling. A stamped footer uses `footer_style`.
+styling. A stamped footer uses `footer_style`. If the footer text changes after Step 5,
+repeat its check before the next render. An override applies only to the text
+and omissions the speaker approved.
 
 An image model rendering the same literal footer still varies its font, size,
 spacing and baseline from slide to slide. To take the footer out of its hands

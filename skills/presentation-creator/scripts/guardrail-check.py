@@ -17,6 +17,13 @@ Usage:
 
 Output: one schema-v1 JSON report to stdout. Exits 0 even if a check has FAIL
 status; malformed inputs exit non-zero with diagnostics on stderr.
+
+Strategy usage:
+    guardrail-check.py --embedded-footer <footer-text> <speaker-profile.json|->
+
+Checks the literal footer without an outline. Emits a JSON status and detail
+on stdout for PASS or WARN (exit 0). Missing elements exit 1, and invalid
+inputs exit 2, both with diagnostics on stderr. No files are written.
 """
 
 from __future__ import annotations
@@ -423,18 +430,24 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     one distinct token per descriptor, and other elements as
     case-insensitive substrings after stripping `{placeholder}` text.
     """
+    anchor = outline.style_anchor
+    if anchor and anchor.composition == _os.Composition.poster_theatrical:
+        footer_text = anchor.embedded_footer or ""
+    else:
+        footer_text = " ".join(s.text_overlay or "" for s in outline.slides)
+    return check_footer_elements(footer_text, profile, "outline")
+
+
+def check_footer_elements(
+    footer_text: str, profile: dict, location: str
+) -> tuple[str, str]:
+    """Check the supplied text using the profile's footer convention."""
     footer = profile.get("design_rules", {}).get("footer") or {}
     elements = footer.get("elements") or []
     if not elements:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
-    anchor = outline.style_anchor
-    if anchor and anchor.composition == _os.Composition.poster_theatrical:
-        # A poster deck's only footer is the embedded one, if any.
-        blob = (anchor.embedded_footer or "").lower()
-    else:
-        blob = " ".join(s.text_overlay or "" for s in outline.slides).lower()
-
+    blob = footer_text.lower()
     missing: list[str] = []
     # Descriptors of one kind (#conference, #topic) each need their own token.
     used: dict[str, set[str]] = {}
@@ -482,7 +495,7 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         if not found:
             missing.append(elem)
     if missing:
-        return "FAIL", f"required footer elements not detected in outline: {missing}"
+        return "FAIL", f"required footer elements not detected in {location}: {missing}"
     return "PASS", f"all required footer elements present ({len(elements)})"
 
 
@@ -585,17 +598,20 @@ def main(argv: list[str]) -> int:
     if len(argv) not in {3, 4}:
         print(
             f"Usage: {argv[0]} <outline.yaml> <speaker-profile.json|-> "
-            "[rhetoric-style-summary.md]",
+            "[rhetoric-style-summary.md]\n"
+            f"       {argv[0]} --embedded-footer <footer-text> <speaker-profile.json|->",
             file=sys.stderr,
         )
         return 2
 
-    outline_path, profile_path = argv[1], argv[2]
-    try:
-        outline = _os.load_outline(outline_path)
-    except (OSError, yaml.YAMLError, ValidationError) as exc:
-        print(f"failed to load {outline_path}: {exc}", file=sys.stderr)
-        return 1
+    footer_only = argv[1] == "--embedded-footer"
+    if footer_only and len(argv) != 4:
+        print(
+            "--embedded-footer requires footer text and a speaker profile",
+            file=sys.stderr,
+        )
+        return 2
+    profile_path = argv[3] if footer_only else argv[2]
 
     profile_load_error: str | None = None
     if profile_path == "-":
@@ -614,6 +630,27 @@ def main(argv: list[str]) -> int:
             profile_load_error = (
                 f"failed to load {profile_path}: profile must be an object"
             )
+
+    if footer_only:
+        if profile_load_error is not None:
+            print(profile_load_error, file=sys.stderr)
+            return 2
+        status, detail = check_footer_elements(argv[2], profile, "embedded footer")
+        if status == "FAIL":
+            print(
+                f"{detail}. Add the missing elements and rerun the check.",
+                file=sys.stderr,
+            )
+            return 1
+        print(json.dumps({"status": status, "detail": detail}))
+        return 0
+
+    outline_path = argv[1]
+    try:
+        outline = _os.load_outline(outline_path)
+    except (OSError, yaml.YAMLError, ValidationError) as exc:
+        print(f"failed to load {outline_path}: {exc}", file=sys.stderr)
+        return 1
 
     profile_only_resolution = resolve_creator_pattern_history(profile)
     summary_path: Path | None = None
