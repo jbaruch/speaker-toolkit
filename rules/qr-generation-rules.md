@@ -12,4 +12,4 @@ applyTo: "skills/presentation-publisher/** — when generating or replacing QR c
 ## Boundary
 
 Use only `generate-qr.py`. Stop and ask for missing shortener configuration. Stop for missing direct API credentials (MCP-preresolved links need none). Ask about an unset custom domain and save the answer, including null. Use only the talk slug as back-half. Encode raw URLs only for explicit `shortener: none`.
-Catalog every artifact. Replace only tracked codes in place at their original sizes. Protect unrelated images and stop on conflicts before provider calls. Closing means last visible slide. Respect explicit `--slides` and report tracked codes outside it.
+Catalog every artifact. Replace only tracked codes in place at their original sizes and rotations. Use `--rect` only for new QRs that fit on the slide after rotation. Protect unrelated images and stop on conflicts before provider calls. Closing means last visible slide. Respect explicit `--slides` and report tracked codes outside it.

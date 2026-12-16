@@ -717,7 +717,9 @@ def test_parse_slide_numbers_refuses_a_bad_value(generate_qr, raw, message):
         generate_qr.parse_slide_numbers(raw, 3)
 
 
-def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra, specs=False):
+def _qr_deck_run(
+    generate_qr, monkeypatch, tmp_path, prs, *extra, specs=False, direct=False
+):
     """Run the deck flow against a saved deck and a tracked catalog, capturing the
     insertion jobs instead of driving PowerPoint."""
     vault = tmp_path / "vault"
@@ -774,8 +776,7 @@ def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra, specs=False):
             "this-talk",
             "--shownotes-url",
             "https://site.test/this-talk",
-            "--short-url",
-            "https://jbaru.ch/this-talk",
+            *([] if direct else ["--short-url", "https://jbaru.ch/this-talk"]),
             "--vault",
             str(vault),
             *extra,
@@ -792,9 +793,9 @@ def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra, specs=False):
 
 
 def test_parse_qr_rects_converts_inches_and_defaults_rotation(generate_qr):
-    assert generate_qr.parse_qr_rects(["2:1.25,2,1.5", "1:-1,0,2,345"], 2) == {
+    assert generate_qr.parse_qr_rects(["2:1.25,2,1.5", "1:1,1,2,345"], 2) == {
         1: (90, 144, 108, 0),
-        0: (-72, 0, 144, 345),
+        0: (72, 72, 144, 345),
     }
 
 
@@ -817,14 +818,18 @@ def test_parse_qr_rects_refuses_invalid_input(generate_qr, values, error):
         generate_qr.parse_qr_rects(values, 2)
 
 
-def test_move_small_tracked_qr_removes_old_picture(generate_qr, monkeypatch, tmp_path):
+def test_rect_refuses_small_tracked_qr(generate_qr, monkeypatch, tmp_path, capsys):
     prs = make_deck(2)
     qr = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
     qr.width = qr.height = Inches(1.1)
     qr.rotation = 345
-    assert _qr_deck_run(
-        generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:4,2,1.1", specs=True
-    ) == ["1@288,144,79.2,0:72.00,360.00,79.20,79.20;2"]
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:4,2,1.1", direct=True
+        )
+    assert exc.value.code == 1
+    assert "slide 1 already has a tracked QR" in capsys.readouterr().err
 
 
 def test_rect_refuses_small_foreign_qr(generate_qr, monkeypatch, tmp_path, capsys):
@@ -870,7 +875,7 @@ def test_rotation_alone_blocks_overlap(
     assert "would cover a QR" in capsys.readouterr().err
 
 
-def test_rect_overrides_new_and_tracked_placement(generate_qr, monkeypatch, tmp_path):
+def test_rect_only_changes_new_placement(generate_qr, monkeypatch, tmp_path):
     prs = make_deck(2)
     _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=8.0)
     # The foreign QR would block default placement on slide 2.
@@ -882,11 +887,9 @@ def test_rect_overrides_new_and_tracked_placement(generate_qr, monkeypatch, tmp_
         tmp_path,
         prs,
         "--rect",
-        "1:1,1,1.5,345",
-        "--rect",
-        "2:2,2,1",
+        "2:2,2,1,345",
         specs=True,
-    ) == ["1@72,72,108,345:576.00,360.00,144.00,144.00;2@144,144,72,0"]
+    ) == ["1:576.00,360.00,144.00,144.00;2@144,144,72,345"]
 
 
 @pytest.mark.parametrize(
@@ -907,6 +910,22 @@ def test_rect_refuses_unsafe_deck_run(
         _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", rect)
     assert exc_info.value.code == 1
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "rect", ["1:-1,0,2", "1:0,-1,2", "1:7,1,2", "1:1,5,2", "1:6,4,2,45"]
+)
+def test_rect_refuses_out_of_bounds(generate_qr, monkeypatch, tmp_path, capsys, rect):
+    prs = make_deck(1)
+    prs.slide_width = Inches(8)
+    prs.slide_height = Inches(6)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr, monkeypatch, tmp_path, prs, "--rect", rect, direct=True
+        )
+    assert exc.value.code == 1
+    assert "outside slide 1" in capsys.readouterr().err
 
 
 def test_rect_requires_a_deck(generate_qr, monkeypatch, capsys):

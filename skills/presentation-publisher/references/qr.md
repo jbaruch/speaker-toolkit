@@ -88,10 +88,11 @@ path make the check before resolving the link.
    Measure each square's unrotated left and top from the slide's top-left
    corner, and its side length, in inches. Supply those values as
    `--rect SLIDE:x,y,size[,rotation]`. Rotation is clockwise in degrees about
-   the square's center and defaults to zero. Repeat the flag once per target slide.
-   On reruns, omit `--rect` to preserve the tracked QR's position, size and
-   rotation. Supply a new rectangle to move it. Invalid rectangles or rectangles
-   for untargeted slides exit 1 before shortening or writing.
+   the square's center and defaults to zero.
+   Use one `--rect` per new insertion. The entire rotated square must fit
+   inside the slide. Omit `--rect` on slides with a tracked QR to preserve
+   its position, size and rotation. Invalid rectangles and overrides on
+   tracked or untargeted slides exit 1 before shortening or writing.
    Combining `--rect` with `--png-only` exits 2.
 
    Use the current DeckOps VBA module for rectangle placement. Follow the
@@ -113,8 +114,8 @@ path make the check before resolving the link.
      for solid fill; falls back to white with a warning for theme-colored fills)
    - Auto-select foreground color (black on light backgrounds, white on dark) using
      WCAG relative luminance
-   - Replace tracked QRs at the supplied rectangle or at the existing position by
-     default, and leave every other QR with a warning
+   - Replace tracked QRs in place at their existing size and rotation,
+     and leave every other QR with a warning
      naming its slide, per §9 of the QR generation rules
    - Exit 1 before any shortener call, naming the slides, when the new QR would
      overlap a QR it doesn't track or a replacement would delete another picture

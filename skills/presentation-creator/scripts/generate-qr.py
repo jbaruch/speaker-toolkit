@@ -1332,8 +1332,24 @@ def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
         removal = [_points_rect(shape) for shape in tracked]
         override = (overrides or {}).get(idx)
         if override is not None:
+            if tracked:
+                raise ValueError(
+                    f"slide {idx + 1} already has a tracked QR. Remove --rect for "
+                    "that slide to preserve its position, size and rotation."
+                )
             left, top, size, rotation = override
             placement = _rotated_bounds((left, top, size, size), rotation)
+            x, y, width, height = placement
+            if (
+                x < 0
+                or y < 0
+                or x + width > prs.slide_width.pt
+                or y + height > prs.slide_height.pt
+            ):
+                raise ValueError(
+                    f"--rect extends outside slide {idx + 1}. Keep the entire "
+                    "QR inside the slide after rotation."
+                )
         elif tracked:
             placement = _rotated_bounds(removal[0], tracked[0].rotation)
         else:
@@ -1518,7 +1534,7 @@ def _format_qr_spec(slide_specs):
     the new QR at the FIRST rect (exact in-place replacement, preserving the
     inherited size); with no rects it places a new QR bottom-right. Entries are
     joined by ";". A placement override follows the slide number as
-    "@left,top,size,rotation" and takes precedence over both defaults.
+    "@left,top,size,rotation" for new insertions only.
     "@rotation" alone preserves the first removal rect's dimensions and tilt.
     Detection is content-based (see find_qr_rects) because the VBA
     writer can't run PIL — so the chosen geometry travels in this spec.
@@ -1732,7 +1748,7 @@ def main():
         action="append",
         default=[],
         metavar="SLIDE:x,y,size[,rotation]",
-        help="Override QR placement on a target slide. Repeat per slide. "
+        help="Place a new QR on a slide without a tracked QR. Repeat per slide. "
         "Use inches and clockwise degrees. Requires a deck.",
     )
     parser.add_argument(
@@ -1930,7 +1946,7 @@ def _publish(
             print(
                 f"ERROR: the new QR would cover a QR this vault didn't issue on slide(s) "
                 f"{covered}, such as an organizer's survey code. Pick other slides with "
-                "--slides, adjust placement with --rect, or move that QR, and re-run. No QR PNG, deck, or "
+                "--slides, adjust new insertions with --rect, or move that QR, and re-run. No QR PNG, deck, or "
                 "tracking-database change was made.",
                 file=sys.stderr,
             )
@@ -2048,7 +2064,7 @@ def _publish(
             tracked, foreign = _split_qr_shapes(slide, grids)
             if idx in slide_indices:
                 qr_rects_by_idx[idx] = [_points_rect(shape) for shape in tracked]
-                if tracked and tracked[0].rotation and idx not in overrides:
+                if tracked and tracked[0].rotation:
                     placements[idx] = (tracked[0].rotation,)
             if foreign:
                 print(
