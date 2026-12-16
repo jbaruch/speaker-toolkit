@@ -236,9 +236,11 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
     """Download one video, returning its outcome rather than raising."""
     # Validate the configured vault before inspecting or clearing staging files.
     try:
-        resolved_vault = vault_root.resolve(strict=True)
-        if not resolved_vault.is_dir():
+        # Ask the OS first: pathlib folds `file/..` lexically on some platforms,
+        # while stat() refuses to traverse a non-directory.
+        if not vault_root.is_dir():
             raise NotADirectoryError(f"not a directory: {vault_root}")
+        resolved_vault = vault_root.resolve(strict=True)
         target_dir = resolved_vault / "slides-rebuild" / youtube_id
     except (OSError, RuntimeError) as exc:
         return {
