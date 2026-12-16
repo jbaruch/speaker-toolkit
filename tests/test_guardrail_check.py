@@ -2,6 +2,8 @@
 
 import copy
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -70,6 +72,96 @@ def test_main_emits_one_structured_json_report(guardrail_check, capsys):
         "scope": "current_outline",
     }
     assert report["required_companion_check"].endswith("check-rhetorical.py")
+
+
+def run_footer_check(footer, profile):
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "skills/presentation-creator/scripts/guardrail-check.py"
+    )
+
+    return subprocess.run(
+        [sys.executable, str(script), "--embedded-footer", footer, str(profile)],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_embedded_footer_warns_without_profile():
+    result = run_footer_check("pro.ti o", "-")
+
+    assert result.returncode == 0
+    report = json.loads(result.stdout)
+    assert report["status"] == "WARN"
+    assert "design_rules.footer.elements" in report["detail"]
+
+
+@pytest.mark.parametrize(
+    ("contents", "field"),
+    [
+        (
+            '{"design_rules":{"footer":{"elements":"port.io"}}}',
+            "design_rules.footer.elements",
+        ),
+        (
+            '{"design_rules":{"footer":{"elements":[" "]}}}',
+            "design_rules.footer.elements",
+        ),
+        (
+            '{"design_rules":{"footer":{"elements":[1]}}}',
+            "design_rules.footer.elements",
+        ),
+        ('{"design_rules":null}', "design_rules"),
+        ('{"design_rules":{"footer":[]}}', "design_rules.footer"),
+        ('{"speaker":[]}', "speaker"),
+        ('{"speaker":{"handle":1}}', "speaker.handle"),
+        ('{"speaker":{"website":true}}', "speaker.website"),
+        (None, "speaker-profile.json"),
+    ],
+)
+def test_embedded_footer_rejects_invalid_profile(tmp_path, contents, field):
+    profile = tmp_path / "speaker-profile.json"
+    if contents is not None:
+        profile.write_text(contents, encoding="utf-8")
+
+    result = run_footer_check("pro.ti o", profile)
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert field in result.stderr
+    assert "rerun" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("footer", "exit_code"),
+    [
+        ("@jbaruch #AIAgentsSeattle speaking.jbaru.ch", 1),
+        ("@jbaruch #AIAgentsSeattle port.io speaking.jbaru.ch", 0),
+    ],
+)
+def test_embedded_footer_gate(tmp_path, footer, exit_code):
+    profile = tmp_path / "speaker-profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "speaker": {"handle": "@jbaruch", "website": "speaking.jbaru.ch"},
+                "design_rules": {
+                    "footer": {
+                        "elements": ["@handle", "#conference", "port.io", "website"]
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = run_footer_check(footer, profile)
+
+    assert result.returncode == exit_code
+    if exit_code:
+        assert "port.io" in result.stderr
+    else:
+        assert json.loads(result.stdout)["status"] == "PASS"
 
 
 def test_main_rejects_invalid_input_without_stdout(guardrail_check, tmp_path, capsys):

@@ -43,7 +43,8 @@ Usual + one Mode Match + one Wild Card).
 against one sensible shortlisted model immediately, writes `style-explore/` +
 `rendered.json` + `index.md`, and shows the result — deferring deeper refinement.
 It is the sanctioned way to go fast: it still renders and shows, never silently
-bakes. Mechanically it is a one-style, one-model `candidates.json` fed to the same
+bakes. A poster-theatrical quick default still runs the Step 5 footer
+check before it renders. Mechanically it is a one-style, one-model `candidates.json` fed to the same
 `--style-explore`, so it flows through the same Step 9 gate — no separate path.
 
 **No-profile / summary-only.** When `visual_style_history` is null or absent,
@@ -114,6 +115,26 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
   **stamped** (Bleed, stamped footer) leaves it out of generation and stamps it
   identically after, per Step 9. Confirm the footer mode with the speaker
   after they see the Step 8 model-drawn preview.
+
+For poster-theatrical composition, check the captured text before any image
+generation, including the Step 8 exploration grid. Pass the exact proposed
+`style_anchor.embedded_footer` as one argument and the resolved
+`speaker-profile.json` path (`-` when no profile is available). Run it with
+the configured `python_path`, resolved through the tracking database owner
+reader as in [thumbnails.md](thumbnails.md) Pre-Flight item 5; never fall back
+to a PATH interpreter.
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/guardrail-check.py" \
+  --embedded-footer "<captured footer text>" "<speaker-profile.json>"
+```
+
+The check writes no files. Exit 0 reports JSON `status` and `detail`. Surface
+a `WARN` when no requirements are configured. Exit 1 lists missing required
+elements on stderr. Stop, correct the footer with the speaker, and rerun the
+check until it exits 0. A different footer convention belongs in the profile:
+hand it to `Skill(skill: "vault-profile")`, then rerun the check against the
+regenerated profile. Exit 2 indicates invalid inputs. Correct them and rerun before rendering.
 
 ## Step 6: Narrow the Model Shortlist
 
@@ -212,8 +233,13 @@ and model are picked together.
    representative slide per format (central to the deck's concept, not the title
    slide, not an edge case; each slide must already have a complete `[STYLE
    ANCHOR]. <scene description>` Image prompt). For poster grids, set the
-   captured text as `footer` and each candidate's `footer_treatment` to suit its
-   palette, such as deep navy ink on cream paper. See
+   checked text from Step 5 as `footer` and each candidate's `footer_treatment` to suit its
+   palette, such as deep navy ink on cream paper. The render prefers an existing
+   `style_anchor.embedded_footer` in the outline over `footer`. When the outline
+   already has a `style_anchor` (an adapted or revised outline may carry a stale
+   footer), set that field to the checked text; never remove it, since a stamped
+   footer's `footer_style` requires it. Without an anchor, leave it absent and
+   rely on `footer`. See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
    ```bash
@@ -242,7 +268,7 @@ prompts, aspect-ratio tokens, reserved keywords) into the anchor at the same tim
 
 When the composition is poster-theatrical, also set
 `style_anchor.composition: poster-theatrical`,
-`style_anchor.embedded_footer: <footer text>`, and
+`style_anchor.embedded_footer: <checked footer text from Step 5>`, and
 `style_anchor.text_treatment: <how the baked title renders>` (e.g. "glowing
 hand-script neon on an in-scene surface"). Copy the chosen candidate's
 `footer_treatment` and any cap heights into `style_anchor`. Generation embeds the
@@ -258,7 +284,8 @@ title-free plate such as a speaker bio) while the footer is still applied,
 model-rendered or stamped; an absent `text_overlay` bakes the slide's `title`.
 Putting the treatment in the anchor is what keeps every baked title consistent
 across the deck. `footer_treatment` replaces the default model-rendered footer
-styling. A stamped footer uses `footer_style`.
+styling. A stamped footer uses `footer_style`. If the footer text changes after Step 5,
+repeat its check before the next render.
 
 An image model rendering the same literal footer still varies its font, size,
 spacing and baseline from slide to slide. To take the footer out of its hands
