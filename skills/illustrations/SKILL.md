@@ -334,7 +334,7 @@ that order), with optional `--out`, `--image-ext`, `--scrim-color`,
 `<stem>-with-titles.pptx` next to the input deck unless `--out` is given.
 Layout graphics (the template's texture overlay, slide number, footer and
 date) are hidden by default; `show` keeps them, is recorded in the
-backgrounds manifest, and needs at least one FULL background slide (it exits 1
+backgrounds manifest, and needs at least one `safe_zone` FULL slide without builds (it exits 1
 otherwise). A poster-theatrical deck always hides them and refuses `show`.
 
 ```bash
