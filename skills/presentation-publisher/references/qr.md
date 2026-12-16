@@ -25,8 +25,11 @@ this action explicitly. Follow the provider/domain choices below:
 **MCP path (preferred when Bitly or Rebrandly MCP server is installed):**
 - Bitly MCP: `npx @bitly/mcp` — covers link creation, update, QR, and analytics
 - Rebrandly MCP: see rebrandly.com MCP documentation
-- Agent creates or updates the short link via MCP tools, then passes the resolved
-  URL to `generate-qr.py` via `--short-url`
+- First run `generate-qr.py` with `--dry-run` and the same deck, `--slides` and
+  `--rect` arguments. It runs the placement and collision preflight without
+  provider calls or deck writes; stop on a nonzero exit.
+- Only then create or update the short link via MCP tools, and pass the resolved
+  URL to the real `generate-qr.py` run via `--short-url`
 - `--shownotes-url` is ALWAYS required — it is the canonical redirect target the
   catalog records. Passing only the short URL would make the record claim the
   short link redirects to itself
