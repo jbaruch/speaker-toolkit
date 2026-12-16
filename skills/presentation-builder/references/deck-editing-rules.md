@@ -50,10 +50,12 @@ generating slide structure (see [slide-generation-rules](slide-generation-rules.
 ## Add a Generated Illustration as a Slide Background
 
 - A generated illustration must become the slide's BACKGROUND FILL, not a
-  top-pasted picture: the layout's halftone-dot overlay sits above the slide
-  background but below shapes, so a pasted picture lands above the dots.
+  top-pasted picture. python-pptx drops a `<p:bg>` picture fill on save.
+  The template's layout graphics (halftone texture, slide number, footer, date)
+  are hidden on every built slide. They are not part of the house style unless
+  the backgrounds manifest sets `layout_graphics` to `show`.
 - Don't hand-build the slide in python-pptx: a fresh deck can't borrow the
-  source deck's layout (and its overlay).
+  source deck's layouts.
 - `RunDeckOps.bas`'s `MakeBgImageSlide` clones a comic template slide, sets
   `Slide.Background.Fill.UserPicture`, retitles, and saves a 1-slide deck. Pick a
   template whose title sits in the image's clear safe zone. Invoke via
@@ -67,15 +69,26 @@ generating slide structure (see [slide-generation-rules](slide-generation-rules.
 ## Set Illustration Backgrounds in Bulk at Creation Time
 
 - When building a NEW deck, FULL-slide illustrations must also be slide
-  BACKGROUND FILLS, not picture shapes — same overlay reason as above. python-pptx
+  BACKGROUND FILLS, not picture shapes. python-pptx
   must not insert them as shapes, and must not be the last writer (it re-drops
   `<p:bg>` fills on save).
+- `BuildDeck` and `ExpandBuilds` hide layout graphics on every slide they
+  create (`DisplayMasterShapes` false, and the slide number, footer and date
+  hidden) and set `SlideShowTransition.EntryEffect` to none. The template's
+  fade-through-black must not survive onto built or expanded slides. Neither
+  choice is a BuildDeck option.
 - `apply-illustrations-to-deck.py` records each FULL slide in a backgrounds
   manifest (`--backgrounds-out`) and applies only scrim + title; it does NOT
   insert FULL-slide pictures. IMG+TXT slides keep a left-column picture shape.
+  The manifest carries `layout_graphics`: `hide` (the default) or `show`.
+  Pass `--layout-graphics show` only when this deck should keep the template
+  texture and slide number. `composition: poster-theatrical` always writes
+  `hide`; `--layout-graphics show` on a poster deck is an error.
 - `RunDeckOps.bas`'s `ApplyBackgrounds` then sets all FULL backgrounds via
-  `Slide.Background.Fill.UserPicture` in one pass. Invoke via
+  `Slide.Background.Fill.UserPicture` and applies `layout_graphics` to every
+  slide in the deck, including build frames. Invoke via
   `bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/apply-backgrounds.sh" <baseCopy> <out> <manifest.json>`.
+  A deck with no FULL backgrounds never writes a manifest, so it stays hidden.
 - Run this as the FINAL write of the build — after the structural walk, scrim/
   title, and speaker-note injection — so no later python-pptx save drops the fills.
 
@@ -83,7 +96,9 @@ generating slide structure (see [slide-generation-rules](slide-generation-rules.
 
 - `RunDeckOps.bas`'s `ExpandBuilds` replaces each progressive-reveal parent slide
   with its build frames as full-bleed background-fill slides, via real PowerPoint
-  slide insertion — never python-pptx. Invoke via
+  slide insertion — never python-pptx. Each frame has no transition and hidden
+  layout graphics, so the sequence does not fade through black and does not pick
+  the template texture back up. Invoke via
   `bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/expand-builds.sh" <baseCopy> <out> <builds-manifest.json>`
   (manifest from `build-expansion-manifest.py`).
 - Run `ExpandBuilds` BEFORE the by-index passes (notes, backgrounds, QR): it
@@ -117,7 +132,10 @@ generating slide structure (see [slide-generation-rules](slide-generation-rules.
     `expand-builds.applescript`, `insert-qr.applescript`,
     `make-bg-slide.applescript` and `make-placeholder-slide.applescript` —
     Step 6, item 5: open the pass's output in PowerPoint and Keynote, confirm no
-    "Repair" prompt and the expected slides, art and backgrounds.
+    "Repair" prompt and the expected slides, art and backgrounds. Also confirm
+    slideshow advance does not fade through black, and that a default or poster
+    deck shows no layout halftone or slide number over the art. A deck built
+    with `layout_graphics: show` should show that texture again.
   - Adding a driver means adding it to this list with its procedure.
 - [deckops-doctor.py](../../presentation-creator/scripts/deckops-doctor.py) splits along the same line: the AppleScript probe is exempt,
   while path derivation, probe-output parsing, and the verdict table are unit-tested

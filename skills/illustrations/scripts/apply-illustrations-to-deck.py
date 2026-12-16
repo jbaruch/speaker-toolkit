@@ -11,9 +11,10 @@ FULL — an illustrated slide (one with an `image_prompt`, which generation
   1. Record the slide + illustration in the backgrounds manifest (--backgrounds-out),
      keyed by its deck slide number after ExpandBuilds (a build parent has none).
      The illustration becomes the slide BACKGROUND FILL via a later ApplyBackgrounds
-     VBA pass (apply-backgrounds.sh) — NOT a python-pptx picture shape, which would
-     sit above the layout's halftone-dot overlay and which a python-pptx round-trip
-     would drop. See skills/presentation-builder/references/deck-editing-rules.md.
+     VBA pass (apply-backgrounds.sh) — NOT a python-pptx picture shape, which a
+     python-pptx round-trip would drop. Layout graphics (halftone, slide number,
+     footer, date) are hidden unless the manifest says ``layout_graphics: show``.
+     See skills/presentation-builder/references/deck-editing-rules.md.
   2. Add a zone-sized semi-transparent scrim above the (later) background and below
      the text (if not already present).
   3. Reposition title text boxes into the designed safe zone:
@@ -43,7 +44,8 @@ See `skills/illustrations/references/title-overlay-rules.md` for the title-overl
 Usage:
     apply-illustrations-to-deck.py DECK ILLUSTRATIONS_DIR OUTLINE_YAML \\
         [--out OUT_DECK] [--image-ext jpg|jpeg|png] \\
-        [--scrim-color RRGGBB] [--scrim-alpha 0-100000]
+        [--scrim-color RRGGBB] [--scrim-alpha 0-100000] \\
+        [--layout-graphics hide|show]
 
 Stdout is one JSON object: ``ok``, the written ``deck`` (null when the outline
 has nothing to apply), ``updated`` and ``eligible`` slide counts, the per-slide
@@ -175,6 +177,24 @@ SCRIM_SHAPE_NAME = "_title_scrim"
 # are baked into the image, so FULL slides get a background only — no scrim, no
 # overlaid title. QR is the only thing inserted afterward.
 POSTER_COMPOSITION = "poster-theatrical"
+
+
+def resolve_layout_graphics(poster: bool, requested: str) -> str:
+    """``hide`` or ``show`` for the backgrounds manifest.
+
+    Slides hide the template's layout graphics unless the caller opts in.
+    A poster-theatrical deck always hides: its title and footer are baked into
+    the art, and the layout's halftone and slide number would paint over them.
+    """
+    if requested not in ("hide", "show"):
+        raise ValueError(f"layout_graphics must be 'hide' or 'show', got {requested!r}")
+    if poster and requested == "show":
+        raise ValueError(
+            "poster-theatrical decks always hide layout graphics (the template "
+            "halftone, slide number, footer and date paint over the baked title "
+            "and footer); drop --layout-graphics show"
+        )
+    return "hide" if poster else requested
 
 
 def parse_composition(outline_path: Path) -> str | None:
@@ -707,6 +727,15 @@ def main():
         "(default: <out_stem>.backgrounds.json). Feed it to "
         "apply-backgrounds.sh to set the backgrounds via PowerPoint.",
     )
+    ap.add_argument(
+        "--layout-graphics",
+        default="hide",
+        choices=["hide", "show"],
+        help="Whether slides show the template's layout graphics (halftone "
+        "overlay, slide number, footer, date). Default hide. "
+        "poster-theatrical always hides. Written on the backgrounds manifest "
+        "as layout_graphics for ApplyBackgrounds, which applies it to every slide.",
+    )
     args = ap.parse_args()
     if not args.outline.is_file():
         raise SystemExit(f"ERROR: outline not found: {args.outline}")
@@ -720,6 +749,10 @@ def main():
         out_deck.stem + ".backgrounds.json"
     )
     poster = parse_composition(args.outline) == POSTER_COMPOSITION
+    try:
+        layout_graphics = resolve_layout_graphics(poster, args.layout_graphics)
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
     zones = parse_zones(args.outline)
     img_txt_slides = parse_img_txt_slides(args.outline)
     # Poster-theatrical decks are all background-only FULL slides — no Safe zones,
@@ -787,7 +820,8 @@ def main():
 
     if backgrounds:
         manifest = {
-            "backgrounds": {str(n): path for n, path in sorted(backgrounds.items())}
+            "layout_graphics": layout_graphics,
+            "backgrounds": {str(n): path for n, path in sorted(backgrounds.items())},
         }
         try:
             backgrounds_out.write_text(json.dumps(manifest, indent=2) + "\n")

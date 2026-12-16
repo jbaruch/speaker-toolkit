@@ -761,6 +761,105 @@ def test_an_unreadable_poster_image_exits_with_its_fix(
     assert "regenerate or replace it" in str(exc.value)
 
 
+def test_poster_manifest_hides_layout_graphics(
+    apply_illustrations, tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    deck = tmp_path / "deck.pptx"
+    make_deck(3).save(str(deck))
+    illust_dir = tmp_path / "illustrations"
+    illust_dir.mkdir()
+    Image.new("RGB", (1536, 864), (30, 40, 50)).save(illust_dir / "slide-02.jpg")
+    outline = _poster_outline_with_footer_style(tmp_path, "@jbaruch", {})
+    manifest_path = tmp_path / "backgrounds.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "apply-illustrations-to-deck.py",
+            str(deck),
+            str(illust_dir),
+            str(outline),
+            "--backgrounds-out",
+            str(manifest_path),
+        ],
+    )
+
+    apply_illustrations.main()
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["layout_graphics"] == "hide"
+
+
+def test_poster_refuses_to_show_layout_graphics(
+    apply_illustrations, tmp_path, monkeypatch
+):
+    outline = _write_outline(
+        tmp_path,
+        [{"n": 1, "format": "FULL", "text_overlay": "T", "image_prompt": "P"}],
+        composition="poster-theatrical",
+        embedded_footer="@jbaruch",
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "apply-illustrations-to-deck.py",
+            str(tmp_path / "deck.pptx"),
+            str(tmp_path / "illustrations"),
+            str(outline),
+            "--layout-graphics",
+            "show",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        apply_illustrations.main()
+
+    assert "always hide layout graphics" in str(exc.value)
+
+
+def test_show_is_the_explicit_opt_in_on_the_manifest(
+    apply_illustrations, tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    deck = tmp_path / "deck.pptx"
+    make_deck(2).save(str(deck))
+    illust_dir = tmp_path / "illustrations"
+    illust_dir.mkdir()
+    Image.new("RGB", (1536, 864), (30, 40, 50)).save(illust_dir / "slide-02.jpg")
+    outline = _write_outline(
+        tmp_path,
+        [
+            {
+                "n": 2,
+                "format": "FULL",
+                "image_prompt": "P",
+                "safe_zone": {"zone": "upper_third", "surface": "sky"},
+            }
+        ],
+    )
+    manifest_path = tmp_path / "backgrounds.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "apply-illustrations-to-deck.py",
+            str(deck),
+            str(illust_dir),
+            str(outline),
+            "--layout-graphics",
+            "show",
+            "--backgrounds-out",
+            str(manifest_path),
+        ],
+    )
+
+    apply_illustrations.main()
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["layout_graphics"] == "show"
+
+
 def test_an_unwritable_backgrounds_manifest_exits_with_its_fix(
     apply_illustrations, tmp_path, monkeypatch
 ):

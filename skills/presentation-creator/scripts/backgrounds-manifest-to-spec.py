@@ -3,10 +3,13 @@
 
 The manifest is produced by `apply-illustrations-to-deck.py --backgrounds-out`:
 
-    {"backgrounds": {"<1-based slide #>": "/abs/image", ...}}
+    {"layout_graphics": "hide"|"show", "backgrounds": {"<1-based slide #>": "/abs/image", ...}}
 
+``layout_graphics`` is optional and defaults to hide inside ApplyBackgrounds.
+When present it is emitted as a leading ``layout_graphics=hide|show`` token.
 The spec string consumed by the ApplyBackgrounds VBA macro is
-`<#>=<path>;<#>=<path>...`, sorted by slide number. Paths may not contain the
+`[layout_graphics=hide|show;]<#>=<path>;<#>=<path>...`, sorted by slide number.
+Paths may not contain the
 `;` or `=` delimiters. This deterministic conversion is split out of
 `apply-backgrounds.sh` so it can be unit-tested (the VBA side cannot run in CI).
 
@@ -25,7 +28,8 @@ def manifest_to_spec(manifest: object) -> str:
     Raises ValueError (with an actionable message) on any malformed input: a
     non-object manifest, a non-object `backgrounds`, an empty manifest, a
     non-integer slide key, a non-string path, or a path containing a `;`/`=`
-    delimiter (which would corrupt the spec the macro parses).
+    delimiter (which would corrupt the spec the macro parses). A present
+    ``layout_graphics`` must be ``hide`` or ``show``.
     """
     if not isinstance(manifest, dict):
         raise ValueError(
@@ -55,6 +59,14 @@ def manifest_to_spec(manifest: object) -> str:
         raise ValueError(f"slide key {key!r} is not an integer")
 
     tokens = []
+    layout_graphics = manifest.get("layout_graphics")
+    if layout_graphics is not None:
+        if layout_graphics not in ("hide", "show"):
+            raise ValueError(
+                "manifest 'layout_graphics' must be 'hide' or 'show', "
+                f"got {layout_graphics!r}"
+            )
+        tokens.append(f"layout_graphics={layout_graphics}")
     for key in sorted(backgrounds, key=slide_num):
         path = backgrounds[key]
         if not isinstance(path, str):

@@ -68,7 +68,7 @@ Option Explicit
 ' the RUNNING PowerPoint for DeckOpsVersion() and compares the answer to the stamp
 ' in the shipped module; a mismatch means the container holds a stale import and
 ' the user must re-import (see references/deck-editing-setup.md Step 3).
-Public Const DECKOPS_STAMP As String = "e8874b9a01514ec2"
+Public Const DECKOPS_STAMP As String = "5649b1a263af3183"
 
 Public Function DeckOpsVersion() As Variant
     DeckOpsVersion = DECKOPS_STAMP
@@ -269,14 +269,17 @@ End Function
 
 ' Set per-slide BACKGROUND FILLS in bulk — the creation-time counterpart of
 ' MakeBgImageSlide. Each illustration becomes the slide's background (not a
-' top-pasted picture shape), so the layout's halftone-dot overlay covers it
-' and a python-pptx round-trip can't drop it. Run this as the FINAL write of
-' the build pipeline (after structure / scrim / title / notes), since any
-' later python-pptx save would re-drop the <p:bg> fills.
+' top-pasted picture shape) so a python-pptx round-trip can't drop it. The
+' layout's halftone, slide number, footer and date stay hidden unless specStr
+' carries layout_graphics=show (poster decks never do). This pass walks every
+' slide for that flag, including ExpandBuilds frames. Run it as the FINAL
+' write of the build pipeline (after structure / scrim / title / notes), since
+' any later python-pptx save would re-drop the <p:bg> fills.
 ' Invoked via:
 '   run VB macro macro name "ApplyBackgrounds" list of parameters _
 '       {basePath, outPath, specStr}
-' specStr = "<1-based slide #>=/posix/path[;<#>=/posix/path2 ...]"
+' specStr = "[layout_graphics=hide|show;]<1-based slide #>=/posix/path[;...]"
+' Absent layout_graphics means hide.
 Public Function ApplyBackgrounds(ByVal basePath As String, _
                                  ByVal outPath As String, _
                                  ByVal specStr As String) As Variant
@@ -292,7 +295,8 @@ Public Function ApplyBackgrounds(ByVal basePath As String, _
 
     Dim pairs() As String, k As Long, eq As Long
     Dim num As Long, imgPath As String, applied As Long
-    Dim s As Slide
+    Dim s As Slide, graphicsTok As String, leftKey As String
+    graphicsTok = ""
     pairs = Split(Trim(specStr), ";")
     applied = 0
     For k = LBound(pairs) To UBound(pairs)
@@ -300,17 +304,33 @@ Public Function ApplyBackgrounds(ByVal basePath As String, _
             eq = InStr(pairs(k), "=")
             If eq = 0 Then Err.Raise vbObjectError + 516, , _
                 "Bad spec token (need '#=path'): " & pairs(k)
-            num = CLng(Trim(Left(pairs(k), eq - 1)))
-            imgPath = Trim(Mid(pairs(k), eq + 1))
-            curTok = "bg:" & num
-            If num < 1 Or num > base.Slides.Count Then Err.Raise vbObjectError + 517, , _
-                "Slide " & num & " out of range (deck has " & base.Slides.Count & ")"
-            Set s = base.Slides(num)
-            s.FollowMasterBackground = msoFalse
-            s.Background.Fill.UserPicture imgPath
-            applied = applied + 1
+            leftKey = LCase(Trim(Left(pairs(k), eq - 1)))
+            If leftKey = "layout_graphics" Then
+                graphicsTok = LCase(Trim(Mid(pairs(k), eq + 1)))
+                If graphicsTok <> "hide" And graphicsTok <> "show" Then Err.Raise vbObjectError + 518, , _
+                    "layout_graphics must be hide or show, got: " & graphicsTok
+            Else
+                num = CLng(leftKey)
+                imgPath = Trim(Mid(pairs(k), eq + 1))
+                curTok = "bg:" & num
+                If num < 1 Or num > base.Slides.Count Then Err.Raise vbObjectError + 517, , _
+                    "Slide " & num & " out of range (deck has " & base.Slides.Count & ")"
+                Set s = base.Slides(num)
+                s.FollowMasterBackground = msoFalse
+                s.Background.Fill.UserPicture imgPath
+                applied = applied + 1
+            End If
         End If
     Next k
+
+    ' Every slide, not only the ones named in the spec: build frames and text
+    ' slides inherit the template's layout picture and slide number otherwise.
+    curTok = "layout-graphics"
+    Dim gi As Long, showGraphics As Boolean
+    showGraphics = (graphicsTok = "show")
+    For gi = 1 To base.Slides.Count
+        SetLayoutGraphics base.Slides(gi), showGraphics
+    Next gi
 
     curTok = "save"
     base.SaveCopyAs FileName:=outPath
@@ -332,8 +352,10 @@ Fail3:
 End Function
 
 ' Expand progressive-reveal BUILD sequences: replace each parent slide with its
-' ordered build frames as full-bleed BACKGROUND-FILL slides (the layout's
-' halftone-dot overlay covers them, same as other full-bleed slides). Speaker
+' ordered build frames as full-bleed BACKGROUND-FILL slides. Each frame ends
+' with no transition and with the layout's graphics hidden, same as BuildDeck,
+' so consecutive frames play as one animation and the template's halftone and
+' slide number do not cover the art. Speaker
 ' notes go on the FINAL frame only. Structural slide insertion goes through real
 ' PowerPoint here — never python-pptx (rules/deck-editing-rules.md).
 '
@@ -366,6 +388,7 @@ Public Function ExpandBuilds(ByVal basePath As String, _
     AssertNotOpen BaseName(basePath)
     curTok = "open:base"
     Set base = Presentations.Open(FileName:=basePath, WithWindow:=msoTrue)
+    ClearMasterTransitions base
 
     Dim records() As String, r As Long
     Dim fields() As String, frames() As String
@@ -389,6 +412,8 @@ Public Function ExpandBuilds(ByVal basePath As String, _
                 Set lay = base.Slides(parent).CustomLayout
                 For m = LBound(frames) To UBound(frames)
                     Set ns = base.Slides.AddSlide(parent + m, lay)
+                    ClearSlideTransition ns
+                    SetLayoutGraphics ns, False
                     ns.FollowMasterBackground = msoFalse
                     ns.Background.Fill.UserPicture Trim(frames(m))
                     If m = UBound(frames) And Len(noteText) > 0 Then SetNotesBody ns, noteText
@@ -763,6 +788,7 @@ Public Function BuildDeck(ByVal basePath As String, _
     AssertNotOpen BaseName(basePath)
     curTok = "open:base"
     Set base = Presentations.Open(FileName:=basePath, WithWindow:=msoTrue)
+    ClearMasterTransitions base
 
     ' Read the custom layouts WHILE the template's slides still exist. Deleting all
     ' slides first makes Mac PowerPoint prune the now-unused layouts, so
@@ -798,6 +824,8 @@ Public Function BuildDeck(ByVal basePath As String, _
                     If lay < 1 Or lay > layouts.Count Then Err.Raise vbObjectError + 522, , _
                         "SLIDE layout index " & f(1) & " out of range (template has " & layouts.Count & " custom layouts)"
                     Set cur = base.Slides.AddSlide(base.Slides.Count + 1, layouts(lay))
+                    ClearSlideTransition cur
+                    SetLayoutGraphics cur, False
                     Set curTbl = Nothing
                     placed = placed + 1
                 Case "TITLE": SetPlaceholderText cur, ppPlaceholderTitle, f(1)
@@ -877,6 +905,36 @@ Fail8:
     On Error GoTo 0
     BuildDeck = em
 End Function
+
+' The template master carries a fade-through-black. A slide that does not set
+' its own transition inherits it, which dips build frames to black. None is not
+' optional: every built and expanded slide, and every design master, ends here.
+Private Sub ClearSlideTransition(ByVal sld As Slide)
+    sld.SlideShowTransition.EntryEffect = ppEffectNone
+End Sub
+
+Private Sub ClearMasterTransitions(ByVal pres As Presentation)
+    Dim d As Design
+    For Each d In pres.Designs
+        d.SlideMaster.SlideShowTransition.EntryEffect = ppEffectNone
+    Next d
+End Sub
+
+' Layout pictures (the halftone) and the layout slide number, footer and date
+' draw above a background fill. Hide them unless a later pass opts in.
+Private Sub SetLayoutGraphics(ByVal sld As Slide, ByVal showThem As Boolean)
+    If showThem Then
+        sld.DisplayMasterShapes = msoTrue
+        sld.HeadersFooters.SlideNumber.Visible = msoTrue
+        sld.HeadersFooters.Footer.Visible = msoTrue
+        sld.HeadersFooters.DateAndTime.Visible = msoTrue
+    Else
+        sld.DisplayMasterShapes = msoFalse
+        sld.HeadersFooters.SlideNumber.Visible = msoFalse
+        sld.HeadersFooters.Footer.Visible = msoFalse
+        sld.HeadersFooters.DateAndTime.Visible = msoFalse
+    End If
+End Sub
 
 ' Set a placeholder's text by type (ppPlaceholderTitle / Subtitle / Body). If the
 ' chosen layout lacks that placeholder, PRESERVE the content in a fallback text

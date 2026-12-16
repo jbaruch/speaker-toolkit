@@ -36,6 +36,32 @@ def test_reserved_delimiter_in_path_raises(backgrounds_manifest_to_spec):
         )
 
 
+def test_layout_graphics_is_a_leading_token(backgrounds_manifest_to_spec):
+    manifest = {
+        "layout_graphics": "show",
+        "backgrounds": {"2": "/a/slide-02.jpg"},
+    }
+    assert (
+        backgrounds_manifest_to_spec.manifest_to_spec(manifest)
+        == "layout_graphics=show;2=/a/slide-02.jpg"
+    )
+
+
+def test_layout_graphics_hide_is_carried(backgrounds_manifest_to_spec):
+    manifest = {"layout_graphics": "hide", "backgrounds": {"1": "/a/slide-01.jpg"}}
+    assert (
+        backgrounds_manifest_to_spec.manifest_to_spec(manifest)
+        == "layout_graphics=hide;1=/a/slide-01.jpg"
+    )
+
+
+def test_layout_graphics_rejects_anything_else(backgrounds_manifest_to_spec):
+    with pytest.raises(ValueError, match="layout_graphics"):
+        backgrounds_manifest_to_spec.manifest_to_spec(
+            {"layout_graphics": "texture", "backgrounds": {"1": "/a/slide-01.jpg"}}
+        )
+
+
 def test_malformed_input_raises_valueerror_not_traceback(backgrounds_manifest_to_spec):
     m2s = backgrounds_manifest_to_spec.manifest_to_spec
     # Non-object manifest, non-object backgrounds, non-int key, non-string path

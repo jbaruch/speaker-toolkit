@@ -288,8 +288,9 @@ The script:
    `builds:` block.
 
 Then set the FULL-slide backgrounds via the real PowerPoint app, so each
-illustration becomes the slide BACKGROUND FILL (covered by the layout's
-halftone-dot overlay) and survives — a python-pptx round-trip would drop it.
+illustration becomes the slide BACKGROUND FILL and survives — a python-pptx
+round-trip would drop it. The template halftone stays hidden unless you pass
+`--layout-graphics show` (refused for `poster-theatrical`).
 Run this as the FINAL write of the build, AFTER speaker notes are injected:
 
 ```bash
