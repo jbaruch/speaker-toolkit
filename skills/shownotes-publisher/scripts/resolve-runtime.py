@@ -3,6 +3,9 @@
 
 Composes two owner scripts and adds no parsing of its own beyond their JSON:
 
+The host interpreter must be Python 3.10 or later. Older hosts refuse as
+``host_interpreter_unsupported`` before loading the owner modules.
+
 1. ``read-tracking-database.py`` under the host interpreter running this script,
    on the given database path (default: the documented vault locator). The
    database must be owner-current by default. ``--read-only`` also accepts
@@ -74,18 +77,8 @@ TIMEOUT_SECONDS = 120
 # unresolved reason, a probe that could not start, is not fixed by warming.
 COLD_IMPORT_REASON = "timeout"
 
-# The owner's generation check is stdlib-only, so the host interpreter can run it.
+# Make the co-shipped owner modules available after the host version check.
 sys.path.insert(0, str(INGRESS_SCRIPTS))
-# E402: tracking_database resolves only after the insert above puts the
-# co-shipped vault-ingress scripts directory on sys.path.
-from tracking_database import (  # noqa: E402
-    TrackingDatabaseError,
-    assess_tracking_database,
-)
-from vault_root_authority import (  # noqa: E402
-    VaultRootAuthorityError,
-    resolve_vault_root_authority,
-)
 
 # The owner reader's code for a write installed mid-read; a rerun fixes it.
 OWNER_GENERATION_CONFLICT = "database_generation_conflict"
@@ -272,6 +265,8 @@ def _config_text(config: dict, field: str, database: Path) -> str:
 
 
 def _require_generation(database: object, locator: Path, read_only: bool) -> dict:
+    from tracking_database import TrackingDatabaseError, assess_tracking_database
+
     try:
         assessment = assess_tracking_database(database)
         accepted = assessment.usable and (read_only or assessment.state == "current")
@@ -289,6 +284,19 @@ def _require_generation(database: object, locator: Path, read_only: bool) -> dic
 def resolve(
     database: Path, *, read_only: bool = False, lane: str = REQUIRED_LANE
 ) -> dict:
+    if sys.version_info[:2] < (3, 10):
+        raise RuntimeResolutionError(
+            "host_interpreter_unsupported",
+            "set host_python to the absolute path of a Python 3.10+ interpreter "
+            "and rerun the resolver",
+        )
+
+    from tracking_database import assess_tracking_database
+    from vault_root_authority import (
+        VaultRootAuthorityError,
+        resolve_vault_root_authority,
+    )
+
     first = owner_read(sys.executable, database)
     loaded = _require_generation(first.get("database"), database, read_only)
     config = loaded.get("config")
