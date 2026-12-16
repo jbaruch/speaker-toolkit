@@ -235,8 +235,8 @@ and model are picked together.
    checked text from Step 5 as `footer` and each candidate's `footer_treatment` to suit its
    palette, such as deep navy ink on cream paper. The render prefers an existing
    `style_anchor.embedded_footer` in the outline over `footer`, so first set that
-   field to the checked text or remove it (an adapted or revised outline may carry
-   a stale one). See
+   field to the checked text (an adapted or revised outline may carry a stale
+   one; removing it instead breaks a stamped footer's `footer_style`). See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
    ```bash
