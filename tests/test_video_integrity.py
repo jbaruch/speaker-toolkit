@@ -92,6 +92,15 @@ def test_complete_recording_has_independent_decoded_stream_receipts(recording):
     assert recording.read_bytes() == before
 
 
+def test_recording_parent_can_contain_a_path_entry(recording, monkeypatch):
+    # Model a recording in the home directory with ~/bin on PATH.
+    bin_dir = recording.parent / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+
+    assert integrity.verify_video_integrity(recording)["ok"] is True
+
+
 def test_late_nal_damage_passes_metadata_but_fails_full_decode(recording):
     ffprobe = shutil.which("ffprobe")
     assert ffprobe, "install ffprobe; corruption regression must run"
