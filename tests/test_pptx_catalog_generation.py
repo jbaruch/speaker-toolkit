@@ -28,7 +28,7 @@ import pytest
 
 
 CURRENT_EXTRACTOR_SCHEMA = 4
-CURRENT_PIPELINE = "1.5.0"
+CURRENT_PIPELINE = "1.6.0"
 
 DECK_PATH = "Conference/2024/Talk.pptx"
 SOURCE_FINGERPRINT = {
@@ -284,7 +284,7 @@ def test_changed_source_bytes_make_the_receipt_stale(tracking_database) -> None:
     "overrides",
     [
         {"extractor_schema_version": 3},
-        {"pipeline_version": "1.4.0"},
+        {"pipeline_version": "1.5.0"},
     ],
 )
 def test_older_extractor_generations_are_stale(tracking_database, overrides) -> None:
