@@ -43,7 +43,8 @@ Usual + one Mode Match + one Wild Card).
 against one sensible shortlisted model immediately, writes `style-explore/` +
 `rendered.json` + `index.md`, and shows the result — deferring deeper refinement.
 It is the sanctioned way to go fast: it still renders and shows, never silently
-bakes. Mechanically it is a one-style, one-model `candidates.json` fed to the same
+bakes. A poster-theatrical quick default still runs the Step 5 footer
+check before it renders. Mechanically it is a one-style, one-model `candidates.json` fed to the same
 `--style-explore`, so it flows through the same Step 9 gate — no separate path.
 
 **No-profile / summary-only.** When `visual_style_history` is null or absent,
@@ -232,7 +233,10 @@ and model are picked together.
    slide, not an edge case; each slide must already have a complete `[STYLE
    ANCHOR]. <scene description>` Image prompt). For poster grids, set the
    checked text from Step 5 as `footer` and each candidate's `footer_treatment` to suit its
-   palette, such as deep navy ink on cream paper. See
+   palette, such as deep navy ink on cream paper. The render prefers an existing
+   `style_anchor.embedded_footer` in the outline over `footer`, so first set that
+   field to the checked text or remove it (an adapted or revised outline may carry
+   a stale one). See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
    ```bash
