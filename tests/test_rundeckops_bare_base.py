@@ -5,6 +5,8 @@ rendering are covered by the manual procedure in deck-editing-rules.md.
 import re
 from pathlib import Path
 
+import pytest
+
 BAS = (
     Path(__file__).parents[1]
     / "skills"
@@ -58,31 +60,69 @@ def test_created_slides_hide_layout_graphics():
         assert f"SetLayoutGraphics {created[1]}, False" in body[created.end() :], macro
 
 
-def test_apply_backgrounds_honours_layout_graphics_on_every_slide():
+def _manifest_token(body: str, variable: str, spec: str) -> str:
+    """Evaluate the two assignments that feed ApplyBackgrounds' visibility decision."""
+    parser = re.search(
+        rf'^{variable} = "(?P<default>[^"]*)"\n'
+        r'(?P<pairs>\w+) = Split\(Trim\(\w+\), "(?P<separator>[^"]+)"\)\n'
+        r".*?^For (?P<index>\w+) = LBound\((?P=pairs)\) To UBound\((?P=pairs)\)\n"
+        r'.*?^(?P<equals>\w+) = InStr\((?P=pairs)\((?P=index)\), "(?P<delimiter>[^"]+)"\)\n'
+        r".*?^(?P<key>\w+) = LCase\(Trim\(Left\((?P=pairs)\((?P=index)\), (?P=equals) - 1\)\)\)\n"
+        r'^If (?P=key) = "(?P<token_name>[^"]+)" Then\n'
+        rf"^{variable} = (?P<assignment>[^\n]+)$",
+        body,
+        re.M | re.S,
+    )
+    assert parser is not None, "Unsupported ApplyBackgrounds token parsing"
+    token = parser["default"]
+    for pair in spec.strip().split(parser["separator"]):
+        delimiter = pair.index(parser["delimiter"])
+        if pair[:delimiter].strip().lower() != parser["token_name"]:
+            continue
+        literal = re.fullmatch(r'"([^"]*)"', parser["assignment"])
+        if literal:
+            token = literal[1]
+        else:
+            offset = re.fullmatch(
+                rf"LCase\(Trim\(Mid\({parser['pairs']}\({parser['index']}\), "
+                rf"{parser['equals']} \+ (\d+)\)\)\)",
+                parser["assignment"],
+            )
+            assert offset is not None, (
+                f"Unsupported token expression: {parser['assignment']}"
+            )
+            token = pair[delimiter + int(offset[1]) :].strip().lower()
+    return token
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        pytest.param("2=/art.jpg", "msoFalse", id="omitted"),
+        pytest.param("layout_graphics=show;2=/art.jpg", "msoTrue", id="show"),
+        pytest.param("layout_graphics=hide;2=/art.jpg", "msoFalse", id="hide"),
+    ],
+)
+def test_apply_backgrounds_honours_layout_graphics_on_every_slide(spec, expected):
     body = _procedure("ApplyBackgrounds")
-    assert 'leftKey = "layout_graphics"' in body
-    # Follow the parsed token through the decision and the inclusive slide range.
     decision = re.search(
-        r'(\w+) = \(graphicsTok = "(\w+)"\)\n'
+        r'(\w+) = \((\w+) = "([^"]*)"\)\n'
         r"For (\w+) = (\d+) To base\.Slides\.Count\n"
-        r"SetLayoutGraphics base\.Slides\(\3\), \1\nNext \3",
+        r"SetLayoutGraphics base\.Slides\(\4\), \1\nNext \4",
         body,
     )
     assert decision is not None
-    assert int(decision[4]) == 1
+    assert int(decision[5]) == 1
+    token = _manifest_token(body, decision[2], spec)
+
     helper = _procedure("SetLayoutGraphics")
     show, hide = helper.split("If showThem Then\n")[1].split("\nElse\n")
-    for token, expected in [
-        ("", "msoFalse"),
-        ("hide", "msoFalse"),
-        ("show", "msoTrue"),
-    ]:
-        branch = show if token == decision[2] else hide
-        settings = dict(re.findall(r"^sld\.([\w.]+) = (\w+)$", branch, re.M))
-        for prop in (
-            "DisplayMasterShapes",
-            "HeadersFooters.SlideNumber.Visible",
-            "HeadersFooters.Footer.Visible",
-            "HeadersFooters.DateAndTime.Visible",
-        ):
-            assert settings[prop] == expected, (token, prop)
+    branch = show if token == decision[3] else hide
+    settings = dict(re.findall(r"^sld\.([\w.]+) = (\w+)$", branch, re.M))
+    for prop in (
+        "DisplayMasterShapes",
+        "HeadersFooters.SlideNumber.Visible",
+        "HeadersFooters.Footer.Visible",
+        "HeadersFooters.DateAndTime.Visible",
+    ):
+        assert settings[prop] == expected, prop
