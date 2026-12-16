@@ -50,6 +50,7 @@ from artifact_supervisor import (
     WorkerRequest,
     WorkerResult,
     _PipeDrainer,
+    _load_psutil,
     isolate_protocol_output,
     read_worker_request,
     run_authenticated_worker,
@@ -719,6 +720,11 @@ def _run_bounded_metadata_worker(
 
 def validate_video_locator_metadata(artifact: Path, *, trusted_root: Path) -> None:
     """Check descendant links without requiring the recording to be present."""
+    # Check before launch so cleanup cannot mask a missing monitor dependency.
+    try:
+        _load_psutil()
+    except SupervisorError as exc:
+        raise _failure("video_dependency_unavailable", details=exc.details) from exc
     try:
         _run_bounded_metadata_worker(
             artifact, trusted_root=trusted_root, deadline_monotonic=None

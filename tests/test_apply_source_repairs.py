@@ -1,6 +1,7 @@
 """Tests for guarded, auditable vault source repairs."""
 
 import hashlib
+import importlib
 import json
 import subprocess
 import sys
@@ -828,6 +829,41 @@ def test_repair_video_locator(tmp_path, field, kind, apply, monkeypatch):
     assert "vault-relative path" in report["error"]
     assert database_path.read_bytes() == before
     assert not (vault / ".backups").exists()
+
+
+@pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
+def test_first_video_registration_reports_missing_dependency(
+    tmp_path, apply_source_repairs, monkeypatch, capsys, apply
+):
+    artifact_supervisor = importlib.import_module("artifact_supervisor")
+    monkeypatch.setattr(artifact_supervisor, "psutil", None)
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    (recordings / "talk.mp4").write_bytes(b"recording")
+    database = tmp_path / "tracking-database.json"
+    plan_path = tmp_path / "plan.json"
+    write_json(database, base_database())
+    plan = preserved_media_repair()
+    plan["repairs"][0]["set"]["video_local_path"] = "recordings/talk.mp4"
+    write_json(plan_path, plan)
+    before = database.read_bytes()
+    args = [str(database), str(plan_path)]
+    if apply:
+        args.append("--apply")
+
+    assert apply_source_repairs.main(args) == 2
+
+    output = capsys.readouterr()
+    report = json.loads(output.out)
+    assert report["ok"] is False
+    assert "video_dependency_unavailable" in report["error"]
+    assert "recordings/" not in report["error"]
+    assert "psutil" in report["error"]
+    assert "--require-lanes core,source-video" in report["error"]
+    assert report["error"] in output.err
+    assert database.read_bytes() == before
+    assert not (tmp_path / ".backups").exists()
 
 
 def test_repair_registers_relative_video_from_parent(tmp_path):

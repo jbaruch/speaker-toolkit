@@ -516,7 +516,18 @@ If shownotes reported a source conflict for a selected talk, add
 `--candidates-from "{scan_report_path}"` to that same command.
 
 Only after that human review, write a source-repair plan containing supported
-facts and exact old-value preconditions, then dry-run it before applying:
+facts and exact old-value preconditions. If any repair in the plan sets
+`video_local_path` or `video_path`, require both runtime lanes before dry-run
+and apply, including when the current database has no local video locator:
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" \
+  --lanes core,source-video --require-lanes core,source-video
+```
+
+Repair any failed required lane before running the source repair. If the repair
+reports `video_dependency_unavailable`, use the runtime check to identify and
+restore the missing dependency. Then dry-run the plan before applying:
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" \

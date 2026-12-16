@@ -511,19 +511,36 @@ def validate_registered_video_locator(
     vault_root: str | Path, value: object, *, label: str
 ) -> None:
     """Validate an owner-declared locator without opening the recording."""
+    locator_remedy = (
+        "Place a copy of the recording (e.g. 720p) under the vault's "
+        "recordings/ directory and register the vault-relative path."
+    )
     try:
         candidate = _resolve_local_video_artifact(vault_root, value, label=label)
-        try:
-            validate_video_locator_metadata(
-                candidate, trusted_root=_canonical_video_root(vault_root)
-            )
-        except VideoEvidenceError as exc:
-            reason = exc.details.get("failure_kind", exc.reason_code)
-            raise PatternEvidenceError(f"{label}: {reason}") from exc
     except PatternEvidenceError as exc:
+        raise PatternEvidenceError(f"{exc}. {locator_remedy}") from exc
+    try:
+        validate_video_locator_metadata(
+            candidate, trusted_root=_canonical_video_root(vault_root)
+        )
+    except VideoEvidenceError as exc:
+        failure_kind = exc.details.get("failure_kind")
+        if exc.reason_code == "video_artifact_unavailable" and failure_kind in (
+            "root_escape",
+            "symlink_or_reparse",
+        ):
+            raise PatternEvidenceError(
+                f"{label}: {failure_kind}. {locator_remedy}"
+            ) from exc
+        if exc.reason_code == "video_dependency_unavailable":
+            dependency = exc.details.get("dependency")
+            raise PatternEvidenceError(
+                f"{label}: {_video_failure_reason(exc)} ({dependency}). "
+                "Run check-runtime.py --lanes core,source-video "
+                "--require-lanes core,source-video and repair the failed lane."
+            ) from exc
         raise PatternEvidenceError(
-            f"{exc}. Place a copy of the recording (e.g. 720p) under the vault's "
-            "recordings/ directory and register the vault-relative path."
+            f"{label}: {failure_kind or _video_failure_reason(exc)}"
         ) from exc
 
 
