@@ -4946,3 +4946,43 @@ def test_a_conflicting_record_binds_no_source_identity(preflight_vault, vault_fi
     # genuine YouTube talk that actually owns that ID.
     assert "duplicate_youtube_id" not in finding_codes(report)
     assert "youtube_id_provider_conflict" in finding_codes(report, "blocking")
+
+
+@pytest.mark.parametrize("field", ["video_local_path", "video_path"])
+def test_selected_preflight_blocks_out_of_vault_video(
+    preflight_vault, vault_fixture, field
+):
+    recording = vault_fixture["root"].parent / "talk.mp4"
+    recording.write_bytes(b"recording")
+    talk = base_talk(
+        status="needs-reprocessing",
+        transcript_source="none",
+        reprocess_reason="source_added",
+        **{field: str(recording)},
+    )
+    path = write_database(vault_fixture, [talk], current=True)
+    result = subprocess.run(
+        [
+            sys.executable,
+            preflight_vault.__file__,
+            str(path),
+            "--filename",
+            talk["filename"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["ok"] is False
+    (finding,) = [
+        item
+        for item in report["findings"]
+        if item["code"] == "local_video_locator_invalid"
+    ]
+    assert finding["severity"] == "blocking"
+    assert finding["filename"] == talk["filename"]
+    assert finding["field"] == field
+    assert "recordings/" in finding["message"]

@@ -525,6 +525,12 @@ facts and exact old-value preconditions, then dry-run it before applying:
   {vault_root}/tracking-database.json source-repair-plan.json --apply
 ```
 
+To register a local recording, place a copy (for example, at 720p with the
+original timeline) under the vault's `recordings/` directory. Set
+`video_local_path` to the vault-relative path in the source-repair plan. The
+repair command refuses invalid locators, and preflight reports existing invalid
+locators as blocking findings for the affected talks.
+
 The apply command validates the whole plan before mutation, refuses active queue
 claims, writes a byte-for-byte backup under `{vault_root}/.backups/`, and replaces
 the DB atomically. Rerun preflight for the same filenames after applying.

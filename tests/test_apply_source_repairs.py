@@ -2,12 +2,19 @@
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from conftest import CURRENT_ROOT_SCHEMA_VERSION as CURRENT_ROOT
 from conftest import current_tracking_config
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "skills/vault-ingress/scripts/apply-source-repairs.py"
+)
 
 
 def write_json(path, value):
@@ -733,3 +740,49 @@ def test_the_documented_speaker_correction_requeue_applies(
     assert repaired["talks"][0]["status"] == "needs-reprocessing"
     assert repaired["talks"][0]["reprocess_reason"] == "speaker_correction"
     assert changes
+
+
+@pytest.mark.parametrize("field", ["video_local_path", "video_path"])
+@pytest.mark.parametrize("kind", ["absolute", "parent-escape", "symlink-escape"])
+@pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
+def test_repair_refuses_out_of_vault_video(tmp_path, field, kind, apply):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    recording = tmp_path / "talk.mp4"
+    recording.write_bytes(b"recording")
+    database_path = vault / "tracking-database.json"
+    plan_path = vault / "plan.json"
+    write_json(database_path, base_database())
+    plan = preserved_media_repair()
+    repair = plan["repairs"][0]
+    repair["expect"][field] = repair["expect"].pop("video_local_path")
+    repair["set"].pop("video_local_path")
+    locators = {
+        "absolute": str(recording),
+        "parent-escape": "../talk.mp4",
+        "symlink-escape": "link.mp4",
+    }
+    if kind == "symlink-escape":
+        (vault / "link.mp4").symlink_to(recording)
+    repair["set"][field] = locators[kind]
+    write_json(plan_path, plan)
+    before = database_path.read_bytes()
+
+    command = [
+        sys.executable,
+        str(SCRIPT),
+        str(database_path),
+        str(plan_path),
+    ]
+    if apply:
+        command.append("--apply")
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 2
+    report = json.loads(result.stdout)
+    assert report["ok"] is False
+    assert f"talk.md.{field}" in report["error"]
+    assert "recordings/" in report["error"]
+    assert "vault-relative path" in report["error"]
+    assert database_path.read_bytes() == before
+    assert not (vault / ".backups").exists()
