@@ -1383,12 +1383,14 @@ def test_profile_cohort_uses_database_root_for_every_valid_authority_form(
             "source_roots": expected_roots,
             "catalog": None,
             "video_evidence_assessment": assessment,
+            "refuse_dataless": False,
         },
         {
             "vault_root": tmp_path,
             "source_roots": expected_roots,
             "catalog": None,
             "video_evidence_assessment": assessment,
+            "refuse_dataless": False,
         },
     ]
 

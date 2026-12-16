@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import importlib
 import json
 from typing import Any
@@ -891,6 +892,29 @@ def test_bounded_probe_resource_failure_is_structured(
     with pytest.raises(pptx_evidence.PptxEvidenceError) as caught:
         pptx_evidence.probe_pptx_artifact(deck)
     assert caught.value.reason_code == "pptx_probe_resource_unavailable"
+
+
+def test_probe_open_deadlock_reports_cloud_placeholder(
+    pptx_evidence, tmp_path, monkeypatch
+):
+    deck = tmp_path / "online.pptx"
+    _write_deck(deck, with_image=False)
+    path_open = Path.open
+
+    def blocked_open(self, *args, **kwargs):
+        if self == deck:
+            raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK))
+        return path_open(self, *args, **kwargs)
+
+    def run_probe(*_args, **_kwargs):
+        return _worker_result(pptx_evidence._pptx_probe_child(deck))
+
+    monkeypatch.setattr(Path, "open", blocked_open)
+    monkeypatch.setattr(pptx_evidence, "run_authenticated_worker", run_probe)
+    with pytest.raises(pptx_evidence.PptxEvidenceError) as caught:
+        pptx_evidence.probe_pptx_artifact(deck)
+
+    assert caught.value.reason_code == "pptx_cloud_placeholder_unavailable"
 
 
 def test_successful_probe_is_cached_by_exact_file_generation(

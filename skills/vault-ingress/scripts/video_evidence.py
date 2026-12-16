@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import math
@@ -140,6 +141,7 @@ _EXCEPTION_TYPE_RE: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _CHILD_FAILURE_REASONS: Final = frozenset(
     {
         "video_artifact_unavailable",
+        "video_cloud_placeholder_unavailable",
         "video_dependency_unavailable",
         "video_duration_unavailable",
         "video_invalid_container",
@@ -153,7 +155,6 @@ _CHILD_FAILURE_REASONS: Final = frozenset(
 _STABLE_GENERATION_FAILURES: Final = frozenset(
     {
         "video_artifact_too_large",
-        "video_cloud_placeholder_unavailable",
         "video_duration_unavailable",
         "video_invalid_container",
         "video_no_video_stream",
@@ -430,8 +431,12 @@ def _outcome_value(outcome: _Outcome) -> VideoArtifactProbe:
 def _globally_shareable_outcome(outcome: _Outcome | None) -> _Outcome | None:
     if isinstance(outcome, VideoArtifactProbe):
         return outcome
-    if isinstance(outcome, _CachedFailure) and outcome.reason_code in (
-        _STABLE_GENERATION_FAILURES
+    if isinstance(outcome, _CachedFailure) and (
+        outcome.reason_code in _STABLE_GENERATION_FAILURES
+        or (
+            outcome.reason_code == "video_cloud_placeholder_unavailable"
+            and "availability" in outcome.details
+        )
     ):
         return outcome
     return None
@@ -774,10 +779,7 @@ def _probe_generation_singleflight(
             outcome = _cached_failure(exc)
         else:
             outcome = probe
-        if isinstance(outcome, VideoArtifactProbe) or (
-            isinstance(outcome, _CachedFailure)
-            and outcome.reason_code in _STABLE_GENERATION_FAILURES
-        ):
+        if _globally_shareable_outcome(outcome) is not None:
             with _GLOBAL_CACHE_LOCK:
                 if epoch == _GLOBAL_CACHE_EPOCH:
                     stale_keys = [
@@ -1090,6 +1092,7 @@ def _validated_child_failure_details(
             raise _failure("video_probe_malformed_result")
         return {"max_streams": VIDEO_MAX_STREAMS}
     if reason_code in {
+        "video_cloud_placeholder_unavailable",
         "video_invalid_container",
         "video_no_video_stream",
         "video_duration_unavailable",
@@ -1474,6 +1477,8 @@ def _open_source_descriptor(
     try:
         descriptor = os.open(artifact, _source_open_flags())
     except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise _failure("video_cloud_placeholder_unavailable") from exc
         raise _failure(
             "video_artifact_unavailable",
             details={"exception_type": type(exc).__name__},
@@ -1531,6 +1536,8 @@ def _copy_source_snapshot(
         try:
             chunk = os.read(source_descriptor, VIDEO_DIGEST_CHUNK_BYTES)
         except OSError as exc:
+            if exc.errno == errno.EDEADLK:
+                raise _failure("video_cloud_placeholder_unavailable") from exc
             raise _failure(
                 "video_artifact_unavailable",
                 details={"exception_type": type(exc).__name__},
@@ -1631,6 +1638,8 @@ def _digest_open_descriptor(
         try:
             chunk = os.read(descriptor, VIDEO_DIGEST_CHUNK_BYTES)
         except OSError as exc:
+            if exc.errno == errno.EDEADLK:
+                raise _failure("video_cloud_placeholder_unavailable") from exc
             raise _failure(
                 "video_artifact_unavailable",
                 details={"exception_type": type(exc).__name__},

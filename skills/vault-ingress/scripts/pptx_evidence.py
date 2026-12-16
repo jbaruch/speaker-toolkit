@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import hashlib
 import importlib.util
 import io
@@ -537,6 +538,8 @@ def snapshot_regular_file(path: str | Path, *, label: str) -> bytes:
     except PptxEvidenceError:
         raise
     except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise _probe_failure("pptx_cloud_placeholder_unavailable") from exc
         raise PptxEvidenceError(
             f"cannot read {label} at {artifact}: {exc}",
             reason_code="pptx_artifact_unavailable",
@@ -970,6 +973,7 @@ _CHILD_PROBE_REASON_CODES = frozenset(
     {
         "pptx_artifact_changed",
         "pptx_artifact_unavailable",
+        "pptx_cloud_placeholder_unavailable",
         "pptx_archive_recovery_required",
         "pptx_dependency_unavailable",
         "pptx_evidence_invalid",

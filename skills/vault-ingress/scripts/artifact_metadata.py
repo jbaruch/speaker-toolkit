@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat as stat_module
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +18,7 @@ from artifact_locator import (
     materialize_native_root,
 )
 from artifact_supervisor import FileGeneration
+from cloud_artifacts import ArtifactDatalessError
 
 
 METADATA_SCHEMA_VERSION = 1
@@ -440,3 +444,26 @@ def cloud_placeholder_details(
     ):
         return {"file_attributes": normalized_attributes}
     return None
+
+
+@contextmanager
+def artifact_content_read(path: Path, *, refuse_dataless: bool) -> Iterator[None]:
+    """Keep an opt-in materialization refusal distinct from ordinary read errors."""
+    if not refuse_dataless:
+        yield
+        return
+    try:
+        metadata = path.stat()
+        if (
+            cloud_placeholder_details(
+                flags=getattr(metadata, "st_flags", None),
+                file_attributes=getattr(metadata, "st_file_attributes", None),
+            )
+            is not None
+        ):
+            raise ArtifactDatalessError(path)
+        yield
+    except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise ArtifactDatalessError(path) from exc
+        raise

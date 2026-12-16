@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib
 import json
@@ -474,6 +475,39 @@ def test_placeholder_short_circuits_before_probe_or_digest(
     assert caught.value.details["availability"]["state"] == "unavailable"
     assert caught.value.details["reparse_tag"] is None
     assert caught.value.details["size_bytes"] == generation.size
+
+
+def test_probe_open_deadlock_reports_cloud_placeholder(tmp_path, monkeypatch):
+    artifact = tmp_path / "online.mp4"
+    artifact.write_bytes(b"fixture")
+    file_open = os.open
+
+    def blocked_open(path, *args, **kwargs):
+        if path == artifact:
+            raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK))
+        return file_open(path, *args, **kwargs)
+
+    def run_probe(_command, generations, payload, _sensitive, limits):
+        request = video_evidence.WorkerRequest(
+            request_id="test",
+            operation=video_evidence.VIDEO_PROBE_OPERATION,
+            request_sha256="0" * 64,
+            limit_profile_id=limits.profile_id,
+            schema_generation=video_evidence.VIDEO_PROBE_SCHEMA_VERSION,
+            pipeline_generation=video_evidence.VIDEO_PROBE_PIPELINE_VERSION,
+            expected_generations=generations,
+            payload=payload,
+            key=b"",
+        )
+        result, observed = video_evidence._dispatch_supervised_worker(request)
+        return video_evidence.WorkerResult(result, observed)
+
+    monkeypatch.setattr(os, "open", blocked_open)
+    monkeypatch.setattr(video_evidence, "_invoke_probe_worker", run_probe)
+    with pytest.raises(video_evidence.VideoEvidenceError) as caught:
+        video_evidence.probe_video_artifact(artifact)
+
+    assert caught.value.reason_code == "video_cloud_placeholder_unavailable"
 
 
 def test_windows_cloud_reparse_placeholder_stops_before_probe_or_digest(
