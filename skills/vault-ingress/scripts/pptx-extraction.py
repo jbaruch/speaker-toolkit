@@ -1611,12 +1611,10 @@ def _extract_pptx_in_process(
         # A picture large enough to carry text, or an image *background* (which
         # covers the whole slide by definition), can both be hiding rendered
         # text the shape walk never sees.
-        if (
-            slide_data["image_area_ratio"] >= PPTX_TEXT_BEARING_IMAGE_AREA_RATIO
-            or bg_type == "image"
-        ):
-            reason = "background_image" if bg_type == "image" else "large_picture"
-            _mark_render_required(slide_data, reason)
+        if slide_data["image_area_ratio"] >= PPTX_TEXT_BEARING_IMAGE_AREA_RATIO:
+            _mark_render_required(slide_data, "large_picture")
+        if bg_type == "image":
+            _mark_render_required(slide_data, "background_image")
 
         picture_entries.sort(key=lambda item: item[0], reverse=True)
         picture_blobs = [entry[1] for entry in picture_entries]

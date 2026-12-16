@@ -2805,6 +2805,61 @@ def _set_background_image(slide, image_path):
     return r_id
 
 
+@pytest.fixture
+def picture_over_background_payload(pptx_extraction, pptx_evidence, tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    background = tmp_path / "background.png"
+    picture = tmp_path / "picture.png"
+    _png_with_text(background, text="BACKGROUND")
+    _png_with_text(picture, text="PICTURE")
+    _set_background_image(slide, background)
+    slide.shapes.add_picture(
+        str(picture), Inches(0), Inches(0), Inches(9), Inches(7.125)
+    )
+    path = tmp_path / "deck.pptx"
+    prs.save(str(path))
+    labels = {picture.read_bytes(): "PICTURE", background.read_bytes(): "BACKGROUND"}
+    extraction = pptx_extraction._extract_pptx_in_process(
+        str(path),
+        ocr_fn=lambda blobs: {
+            "engine": "tesseract",
+            "engine_version": "5.3.0",
+            "result_confidence": 95.0,
+            "recovered_text": labels[blobs[0]],
+        },
+    )
+    return {
+        "schema_version": pptx_evidence.PPTX_ARTIFACT_PROBE_SCHEMA_VERSION,
+        "status": "available",
+        "extraction": extraction,
+    }
+
+
+def test_picture_over_background_validates_both_ocr_channels(
+    pptx_evidence, picture_over_background_payload
+):
+    extraction = pptx_evidence._decode_extraction_worker_payload(
+        picture_over_background_payload, expected_ocr=True
+    )
+    slide = extraction["per_slide_visual"][0]
+    assert slide["ocr_text"] == "PICTURE | BACKGROUND"
+    assert slide["render_required_reasons"] == ["background_image", "large_picture"]
+
+
+def test_picture_over_background_rejects_missing_render_reason(
+    pptx_evidence, picture_over_background_payload, capsys
+):
+    slide = picture_over_background_payload["extraction"]["per_slide_visual"][0]
+    slide["render_required_reasons"] = ["background_image"]
+    with pytest.raises(pptx_evidence.PptxEvidenceError) as caught:
+        pptx_evidence._decode_extraction_worker_payload(
+            picture_over_background_payload, expected_ocr=True
+        )
+    assert caught.value.reason_code == "pptx_probe_malformed_result"
+    assert "slide 1 render_required_reasons mismatch" in capsys.readouterr().err
+
+
 def test_background_image_blob_is_ocrd_with_distinct_provenance(
     pptx_extraction,
     tmp_path,
