@@ -594,6 +594,29 @@ def suppressed_pattern_history_fields(
 # ── Main ─────────────────────────────────────────────────────────────
 
 
+def footer_profile_error(profile: dict[str, object]) -> str | None:
+    """Distinguish absent requirements from invalid strategy inputs."""
+    rules = profile.get("design_rules", {})
+    if not isinstance(rules, dict):
+        return "design_rules must be an object"
+    footer = rules.get("footer", {})
+    if not isinstance(footer, dict):
+        return "design_rules.footer must be an object"
+    elements = footer.get("elements", [])
+    if not isinstance(elements, list) or any(
+        not isinstance(item, str) or not item.strip() for item in elements
+    ):
+        return "design_rules.footer.elements must be an array of nonblank strings"
+
+    speaker = profile.get("speaker", {})
+    if not isinstance(speaker, dict):
+        return "speaker must be an object"
+    for field in ("handle", "website"):
+        if not isinstance(speaker.get(field, ""), str):
+            return f"speaker.{field} must be a string"
+    return None
+
+
 def main(argv: list[str]) -> int:
     if len(argv) not in {3, 4}:
         print(
@@ -620,7 +643,7 @@ def main(argv: list[str]) -> int:
         try:
             with open(profile_path) as f:
                 raw_profile = json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raw_profile = {}
             profile_load_error = f"failed to load {profile_path}: {exc}"
         if isinstance(raw_profile, dict):
@@ -633,7 +656,17 @@ def main(argv: list[str]) -> int:
 
     if footer_only:
         if profile_load_error is not None:
-            print(profile_load_error, file=sys.stderr)
+            print(
+                f"{profile_load_error}. Supply a readable JSON profile object "
+                "at the correct path and rerun the check.",
+                file=sys.stderr,
+            )
+            return 2
+        if error := footer_profile_error(profile):
+            print(
+                f"Invalid profile {profile_path}: {error}. Fix the field and rerun the check.",
+                file=sys.stderr,
+            )
             return 2
         status, detail = check_footer_elements(argv[2], profile, "embedded footer")
         if status == "FAIL":
