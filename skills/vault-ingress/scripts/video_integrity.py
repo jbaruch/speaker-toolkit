@@ -339,7 +339,10 @@ def verify_video_integrity(
     ):
         raise VideoIntegrityError("integrity_timeout_invalid")
     artifact = Path(os.path.abspath(path))
-    probe = video.probe_video_artifact(artifact)
+    # The supervisor redacts every payload path from the environment. Sending
+    # "/" would strip PATH. The decode worker derives the full walk locally.
+    root = artifact.parent if artifact.parent != Path(artifact.anchor) else None
+    probe = video.probe_video_artifact(artifact, trusted_root=root)
     command = [sys.executable, os.fspath(Path(__file__).resolve()), WORKER_FLAG]
     deadline = time.monotonic() + timeout_seconds
 
@@ -368,7 +371,9 @@ def verify_video_integrity(
             raise
         try:
             settled = video._run_bounded_metadata_worker(
-                artifact, trusted_root=None, deadline_monotonic=deadline
+                artifact,
+                trusted_root=root,
+                deadline_monotonic=deadline,
             )
         except video.VideoEvidenceError as recheck:
             if recheck.reason_code != "video_artifact_unavailable":
@@ -423,7 +428,7 @@ def _worker() -> int:
             artifact = Path(request.payload["path"])
             expected = request.expected_generations["video"]
             before = video._metadata_receipt_in_probe_worker(
-                artifact, None, phase="integrity_preflight"
+                artifact, Path(artifact.anchor), phase="integrity_preflight"
             )
             if before.generation != expected:
                 raise video._worker_generation_change(
@@ -459,7 +464,7 @@ def _worker() -> int:
                 if decode_failure is not None:
                     raise decode_failure
             after = video._metadata_receipt_in_probe_worker(
-                artifact, None, phase="integrity_complete"
+                artifact, Path(artifact.anchor), phase="integrity_complete"
             )
             video._require_same_receipt(before, after, phase="integrity_complete")
             write_worker_response(

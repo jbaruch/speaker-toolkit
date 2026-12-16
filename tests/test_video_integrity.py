@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -361,14 +362,19 @@ def test_ctime_only_metadata_drift_is_reverified(recording, monkeypatch):
         ("bytes", "sha256", "integrity_digest"),
         ("size", "size", "integrity_preflight"),
         ("inode", "inode", "integrity_preflight"),
+        ("ancestor", "path", "integrity_preflight"),
         ("redirect", "path", "integrity_preflight"),
     ],
 )
 def test_generation_change_between_probe_and_decode_is_rejected(
     recording, monkeypatch, change, field, phase
 ):
-    if os.name == "nt" and change in {"bytes", "redirect"}:
+    if os.name == "nt" and change in {"bytes", "redirect", "ancestor"}:
         pytest.skip("requires POSIX change-time or symlink semantics")
+    if change == "ancestor":
+        directory = recording.parent / "vault" / "video"
+        directory.mkdir(parents=True)
+        recording = recording.rename(directory / recording.name)
     # A free box makes the same-size edit independently decodable.
     with recording.open("ab") as stream:
         stream.write(b"\x00\x00\x00\x0cfreeold!")
@@ -391,6 +397,11 @@ def test_generation_change_between_probe_and_decode_is_rejected(
             ).differs_only_in_change_time(
                 integrity.video.FileGeneration.from_stat(before)
             )
+        elif change == "ancestor":
+            directory = recording.parent
+            outside = directory.rename(directory.parent.parent / "outside")
+            directory.symlink_to(outside, target_is_directory=True)
+            recording.chmod(before.st_mode)
         elif change == "size":
             with recording.open("ab") as stream:
                 stream.write(b"changed")
@@ -409,6 +420,25 @@ def test_generation_change_between_probe_and_decode_is_rejected(
     assert caught.value.details["phase"] == phase
     assert field in caught.value.details["changed_fields"]
     assert str(recording) not in repr(caught.value.details)
+
+
+def test_ctime_retry_uses_remaining_budget(recording, monkeypatch):
+    now = integrity.time.monotonic()
+    monkeypatch.setattr(integrity, "time", SimpleNamespace(monotonic=lambda: now))
+    run = integrity.run_authenticated_worker
+    budgets = []
+
+    def consume_budget(command, operation, generations, payload, limits, **kwargs):
+        nonlocal now
+        budgets.append(limits.wall_seconds)
+        if len(budgets) == 1:
+            now += 7
+            recording.chmod(recording.stat().st_mode)
+        return run(command, operation, generations, payload, limits, **kwargs)
+
+    monkeypatch.setattr(integrity, "run_authenticated_worker", consume_budget)
+    assert integrity.verify_video_integrity(recording, timeout_seconds=30)["ok"]
+    assert budgets == [30, 23]
 
 
 def test_decode_deadline_is_enforced(recording):
