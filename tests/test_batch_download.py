@@ -367,6 +367,20 @@ def test_decode_failure_cannot_promote_a_nonempty_download(tmp_path, monkeypatch
     assert not (tmp_path / "slides-rebuild" / OK_ID / f"{OK_ID}.mp4").exists()
 
 
+def test_vault_path_through_a_file_is_refused_before_cleanup(tmp_path):
+    # `file/..` resolves non-strictly to the parent; the downloader must refuse it
+    # instead of treating the parent as the vault and deleting its staging file.
+    (tmp_path / "README.md").write_text("not a vault")
+    staging = tmp_path / "slides-rebuild" / OK_ID / f"{OK_ID}.incomplete.mp4"
+    staging.parent.mkdir(parents=True)
+    staging.write_bytes(b"keep")
+    ytdlp = _fake_ytdlp(tmp_path, FAKE_OK)
+    result = downloader.download_one(ytdlp, tmp_path / "README.md" / "..", OK_ID)
+    assert result["outcome"] == "fail"
+    assert "check the vault path" in str(result["reason"])
+    assert staging.read_bytes() == b"keep"
+
+
 def test_replaced_download_cannot_bypass_acquisition(tmp_path, monkeypatch):
     source = tmp_path / "source.mp4"
     _video_fixture(source)

@@ -236,7 +236,10 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
     """Download one video, returning its outcome rather than raising."""
     # Accept a configured vault alias before integrity checks its descendants.
     try:
-        target_dir = vault_root.resolve() / "slides-rebuild" / youtube_id
+        resolved_vault = vault_root.resolve(strict=True)
+        if not resolved_vault.is_dir():
+            raise NotADirectoryError(f"not a directory: {vault_root}")
+        target_dir = resolved_vault / "slides-rebuild" / youtube_id
     except (OSError, RuntimeError) as exc:
         return {
             "youtube_id": youtube_id,
