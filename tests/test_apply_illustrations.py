@@ -818,8 +818,11 @@ def test_poster_refuses_to_show_layout_graphics(
     assert "always hide layout graphics" in str(exc.value)
 
 
-def test_show_is_the_explicit_opt_in_on_the_manifest(
-    apply_illustrations, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("options", "expected"), [([], "hide"), (["--layout-graphics", "show"], "show")]
+)
+def test_standard_manifest_layout_graphics(
+    apply_illustrations, tmp_path, monkeypatch, options, expected
 ):
     from PIL import Image
 
@@ -847,8 +850,7 @@ def test_show_is_the_explicit_opt_in_on_the_manifest(
             str(deck),
             str(illust_dir),
             str(outline),
-            "--layout-graphics",
-            "show",
+            *options,
             "--backgrounds-out",
             str(manifest_path),
         ],
@@ -857,7 +859,7 @@ def test_show_is_the_explicit_opt_in_on_the_manifest(
     apply_illustrations.main()
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["layout_graphics"] == "show"
+    assert manifest["layout_graphics"] == expected
 
 
 def test_an_unwritable_backgrounds_manifest_exits_with_its_fix(

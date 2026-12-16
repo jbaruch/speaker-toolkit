@@ -55,10 +55,11 @@ def test_layout_graphics_hide_is_carried(backgrounds_manifest_to_spec):
     )
 
 
-def test_layout_graphics_rejects_anything_else(backgrounds_manifest_to_spec):
+@pytest.mark.parametrize("invalid", ["texture", None])
+def test_layout_graphics_rejects_anything_else(backgrounds_manifest_to_spec, invalid):
     with pytest.raises(ValueError, match="layout_graphics"):
         backgrounds_manifest_to_spec.manifest_to_spec(
-            {"layout_graphics": "texture", "backgrounds": {"1": "/a/slide-01.jpg"}}
+            {"layout_graphics": invalid, "backgrounds": {"1": "/a/slide-01.jpg"}}
         )
 
 

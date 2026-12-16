@@ -59,8 +59,8 @@ def manifest_to_spec(manifest: object) -> str:
         raise ValueError(f"slide key {key!r} is not an integer")
 
     tokens = []
-    layout_graphics = manifest.get("layout_graphics")
-    if layout_graphics is not None:
+    if "layout_graphics" in manifest:
+        layout_graphics = manifest["layout_graphics"]
         if layout_graphics not in ("hide", "show"):
             raise ValueError(
                 "manifest 'layout_graphics' must be 'hide' or 'show', "
