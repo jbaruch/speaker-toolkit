@@ -108,3 +108,47 @@ def test_unverifiable_drive_metadata_returns_no_url(tmp_path, fields, diagnostic
     assert result.returncode == 1
     assert result.stdout == ""
     assert diagnostic in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("download", "diagnostic"),
+    [
+        (PDF_BYTES, None),
+        (b"%PDF-1.7\nslides Content\n", "differs from the export"),
+        (None, "Cannot read the downloaded PDF"),
+        (b"<html>Sign in to Google Drive</html>", "HTML interstitial or sign-in page"),
+    ],
+)
+def test_signed_out_download(tmp_path, download, diagnostic):
+    pdf = tmp_path / "export.pdf"
+    pdf.write_bytes(PDF_BYTES)
+    downloaded = tmp_path / "download.pdf"
+    if download is not None:
+        downloaded.write_bytes(download)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(VERIFY),
+            str(pdf),
+            FILE_ID,
+            "--downloaded",
+            str(downloaded),
+        ],
+        input="",
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    if diagnostic is None:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {
+            "file_id": FILE_ID,
+            "preview_url": "https://drive.google.com/file/d/slides_abc-123/preview",
+            "checksum_algorithm": "sha256",
+        }
+    else:
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert diagnostic in result.stderr
