@@ -122,7 +122,7 @@ QR_MARGIN_INCHES = 0.3
 # reconErr 0.0 / minority 0.34; a colored Venn 68 / 0.50; a martinfowler.com
 # screenshot 6.4 / 0.18. The VBA writer can't run PIL, so detection lives here and
 # the resulting geometry is handed to InsertQR.
-QR_DETECT_MIN_INCHES = 1.5  # side floor — excludes small 2-color icons
+QR_DETECT_MIN_INCHES = 1.5  # below this, require QR-specific evidence
 QR_SQUARE_TOL_INCHES = 0.1  # |width − height| tolerance
 QR_RECON_ERR_MAX = 5.0  # max mean 2-color reconstruction error
 QR_MIN_MINORITY = 0.25  # min minority-color fraction (QRs are balanced)
@@ -1122,9 +1122,12 @@ def _qr_pictures(slide, grids=()):
     for shape in slide.shapes:
         if not _picture_is_qr(shape) or shape.left is None or shape.top is None:
             continue
-        # An exact payload match distinguishes small reserved QRs from icons.
         tracked = bool(grids) and _picture_encodes_any(shape.image.blob, grids)
-        if tracked or min(shape.width, shape.height) >= Inches(QR_DETECT_MIN_INCHES):
+        if (
+            tracked
+            or min(shape.width, shape.height) >= Inches(QR_DETECT_MIN_INCHES)
+            or _has_qr_finders(shape.image.blob)
+        ):
             yield shape, tracked
 
 
@@ -1176,6 +1179,53 @@ def qr_module_grids(payloads):
     return grids
 
 
+def _picture_modules(blob):
+    """Separate foreground modules from the quiet zone and trim its border."""
+    try:
+        image = Image.open(io.BytesIO(blob)).convert("L")
+    # Same unreadable-picture classes as _two_color_metrics.
+    except (OSError, ValueError):
+        return None
+    background = image.getpixel((0, 0))
+    if not isinstance(background, int):  # pragma: no cover - mode "L" is one band
+        return None
+    modules = image.point(
+        [
+            255 if abs(value - background) > QR_MODULE_MIN_DELTA else 0
+            for value in range(256)
+        ]
+    )
+    box = modules.getbbox()
+    if box is None:
+        return None
+    return modules.crop(box)
+
+
+def _has_qr_finders(blob):
+    """Recognize small foreign QRs by their three 7x7 corner targets."""
+    modules = _picture_modules(blob)
+    if modules is None:
+        return False
+    # Standard QR versions 1 through 40 grow by four modules per side.
+    for size in range(21, min(177, *modules.size) + 1, 4):
+        grid = modules.resize((size, size), Image.Resampling.NEAREST)
+        corners = (0, size - 7)
+        matches = 0
+        for left in corners:
+            for top in corners:
+                # Dark outer ring and 3x3 center, separated by a light ring.
+                if all(
+                    bool(grid.getpixel((left + x, top + y)))
+                    == (max(abs(x - 3), abs(y - 3)) != 2)
+                    for x in range(7)
+                    for y in range(7)
+                ):
+                    matches += 1
+        if matches >= 3:
+            return True
+    return False
+
+
 def _picture_encodes_any(blob, grids):
     """True when a picture's modules exactly equal one of the grids.
 
@@ -1185,33 +1235,18 @@ def _picture_encodes_any(blob, grids):
     place with a warning. The quiet zone sets the background, and each module is
     sampled at its center, so a recolored or rescaled copy still compares.
     """
-    try:
-        image = Image.open(io.BytesIO(blob)).convert("L")
-    # Same unreadable-picture classes as _two_color_metrics.
-    except (OSError, ValueError):
+    modules = _picture_modules(blob)
+    if modules is None:
         return False
-    background = image.getpixel((0, 0))
-    if not isinstance(background, int):  # pragma: no cover - mode "L" is one band
-        return False
-    modules = image.point(
-        [
-            255 if abs(value - background) > QR_MODULE_MIN_DELTA else 0
-            for value in range(256)
-        ]
-    )
-    box = modules.getbbox()
-    if box is None:
-        return False
-    left, top, right, bottom = box
-    width, height = right - left, bottom - top
+    width, height = modules.size
     for grid in grids:
         size = len(grid)
         if all(
             bool(
                 modules.getpixel(
                     (
-                        left + int((column + 0.5) * width / size),
-                        top + int((row + 0.5) * height / size),
+                        int((column + 0.5) * width / size),
+                        int((row + 0.5) * height / size),
                     )
                 )
             )

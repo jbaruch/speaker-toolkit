@@ -407,7 +407,7 @@ def test_find_qr_rects_ignores_multicolor_square(generate_qr, tmp_path):
 
 
 def test_find_qr_rects_ignores_small_two_color_icon(generate_qr, tmp_path):
-    # Two-color but below the 1.5in floor → a small icon, not a QR.
+    # A balanced checkerboard has no QR finder patterns.
     prs = make_deck(1)
     prs.slides[0].shapes.add_picture(
         _square_png(tmp_path), Inches(1), Inches(1), Inches(1.0), Inches(1.0)
@@ -825,6 +825,19 @@ def test_move_small_tracked_qr_removes_old_picture(generate_qr, monkeypatch, tmp
     assert _qr_deck_run(
         generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:4,2,1.1", specs=True
     ) == ["1@288,144,79.2,0:72.00,360.00,79.20,79.20;2"]
+
+
+def test_rect_refuses_small_foreign_qr(generate_qr, monkeypatch, tmp_path, capsys):
+    prs = make_deck(1)
+    qr = _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=2)
+    qr.top = Inches(2)
+    qr.width = qr.height = Inches(1.1)
+    qr.rotation = 345
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:2,2,1.1,345")
+    assert exc.value.code == 1
+    assert "would cover a QR" in capsys.readouterr().err
 
 
 def test_rerun_inherits_tracked_rotation(generate_qr, monkeypatch, tmp_path):
