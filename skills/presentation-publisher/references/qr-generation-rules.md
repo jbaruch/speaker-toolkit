@@ -124,5 +124,5 @@ the agent makes the same check before resolving the link.
 - When detection picks the wrong slides, pass `--slides N[,N...]`: the listed 1-based slides replace detection.
 - `shownotes_slide` and `both` find the shownotes slide by the URL in slide text.
 - No slide-text match stops the run before any provider call.
-- Poster-theatrical deck: pass `--slides` with the shownotes plate and the closing slide from the outline.
+- For a poster-theatrical deck, pass `--slides` with the shownotes plate and closing slide from the outline. Measure each reserved QR square in the deck and supply one `--rect SLIDE:x,y,size[,rotation]` per box. See [QR generation](qr.md) for the command and measurement convention.
 - A tracked QR outside `--slides` stays in place, and the run names its slide.

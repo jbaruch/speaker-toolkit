@@ -717,7 +717,7 @@ def test_parse_slide_numbers_refuses_a_bad_value(generate_qr, raw, message):
         generate_qr.parse_slide_numbers(raw, 3)
 
 
-def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra):
+def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra, specs=False):
     """Run the deck flow against a saved deck and a tracked catalog, capturing the
     insertion jobs instead of driving PowerPoint."""
     vault = tmp_path / "vault"
@@ -782,9 +782,99 @@ def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra):
         ],
     )
     generate_qr.main()
+    if specs:
+        return [generate_qr._format_qr_spec(slides) for _path, slides in jobs]
     return {
-        slide_number: rects for _path, slides in jobs for slide_number, rects in slides
+        slide_number: rects
+        for _path, slides in jobs
+        for slide_number, rects, *_placement in slides
     }
+
+
+def test_parse_qr_rects_converts_inches_and_defaults_rotation(generate_qr):
+    assert generate_qr.parse_qr_rects(["2:1.25,2,1.5", "1:-1,0,2,345"], 2) == {
+        1: (90, 144, 108, 0),
+        0: (-72, 0, 144, 345),
+    }
+
+
+@pytest.mark.parametrize(
+    ("values", "error"),
+    [
+        (["1.5:0,0,1"], "slide number"),
+        (["0:0,0,1"], "slide range"),
+        (["3:0,0,1"], "slide range"),
+        (["1:0,0,1", "01:0,0,2"], "repeats slide 1"),
+        (["1:0,1"], "SLIDE:x,y,size"),
+        (["1:0,0,1,NaN"], "finite numbers"),
+        (["1:inf,0,1"], "finite numbers"),
+        (["1:0,0,0"], "positive size"),
+        (["1:0,0,1e308"], "numeric range"),
+    ],
+)
+def test_parse_qr_rects_refuses_invalid_input(generate_qr, values, error):
+    with pytest.raises(ValueError, match=error):
+        generate_qr.parse_qr_rects(values, 2)
+
+
+def test_rect_overrides_new_and_tracked_placement(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(2)
+    _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=8.0)
+    # The foreign QR would block default placement on slide 2.
+    _place_qr(generate_qr, prs, 1, tmp_path, FOREIGN_QR_URL, left=8.0)
+
+    assert _qr_deck_run(
+        generate_qr,
+        monkeypatch,
+        tmp_path,
+        prs,
+        "--rect",
+        "1:1,1,1.5,345",
+        "--rect",
+        "2:2,2,1",
+        specs=True,
+    ) == ["1@72,72,108,345:576.00,360.00,144.00,144.00;2@144,144,72,0"]
+
+
+@pytest.mark.parametrize(
+    ("rect", "message"),
+    [
+        ("1:1,5.5,1", "untargeted slides"),
+        ("2:1,5.5,1", "would cover a QR"),
+        ("3:1,5.5,1", "slide range"),
+    ],
+)
+def test_rect_refuses_unsafe_deck_run(
+    generate_qr, monkeypatch, tmp_path, capsys, rect, message
+):
+    prs = make_deck(2)
+    _place_qr(generate_qr, prs, 1, tmp_path, FOREIGN_QR_URL, left=1.0)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc_info:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", rect)
+    assert exc_info.value.code == 1
+    assert message in capsys.readouterr().err
+
+
+def test_rect_requires_a_deck(generate_qr, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate-qr.py",
+            "--png-only",
+            "--talk-slug",
+            "talk",
+            "--shownotes-url",
+            "https://site.test/talk",
+            "--rect",
+            "1:0,0,1",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        generate_qr.main()
+    assert exc_info.value.code == 2
+    assert "--rect needs a deck" in capsys.readouterr().err
 
 
 def test_deck_run_replaces_only_the_tracked_qr_and_warns_about_the_rest(

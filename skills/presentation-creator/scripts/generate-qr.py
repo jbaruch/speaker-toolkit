@@ -40,6 +40,7 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 import re
 from contextlib import contextmanager
@@ -1281,12 +1282,11 @@ def _rects_match(first, second):
     return all(abs(a - b) < QR_REMOVAL_TOL_POINTS for a, b in zip(first, second))
 
 
-def qr_insertion_collisions(prs, slide_indices, grids):
+def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
     """1-based target slides where InsertQR would hide or delete someone else's picture.
 
-    Replays the macro's geometry for each slide. It places the new QR at the first
-    tracked rect, or in the bottom-right corner when the slide has none, so a foreign
-    QR that overlaps that placement is covered. It deletes every picture within
+    Checks the insertion bounds for an override, first tracked rect, or default
+    corner. A foreign QR that overlaps those bounds may be covered. InsertQR deletes every picture within
     QR_REMOVAL_TOL_POINTS of any tracked rect, so a picture this vault didn't issue
     at a tracked QR's geometry is deleted. Returns (covered, deleted).
     """
@@ -1297,6 +1297,13 @@ def qr_insertion_collisions(prs, slide_indices, grids):
         tracked, foreign = _split_qr_shapes(slide, grids)
         removal = [_points_rect(shape) for shape in tracked]
         placement = removal[0] if removal else corner
+        override = (overrides or {}).get(idx)
+        if override is not None:
+            left, top, size, rotation = override
+            angle = math.radians(rotation)
+            extent = size * (abs(math.cos(angle)) + abs(math.sin(angle)))
+            offset = (extent - size) / 2
+            placement = (left - offset, top - offset, extent, extent)
         if any(_rects_overlap(placement, _points_rect(shape)) for shape in foreign):
             covered.append(idx + 1)
         tracked_elements = {id(shape._element) for shape in tracked}
@@ -1368,6 +1375,50 @@ def parse_slide_numbers(raw, slide_count):
     return sorted(number - 1 for number in numbers)
 
 
+def parse_qr_rects(values, slide_count):
+    """Map 0-based slide indices to (left, top, side in points, clockwise degrees)."""
+    overrides = {}
+    for raw in values:
+        slide, _, geometry = raw.partition(":")
+        if (
+            not slide.isascii()
+            or not slide.isdigit()
+            or len(slide.lstrip("0")) > len(str(slide_count))
+        ):
+            raise ValueError(
+                f"--rect {raw!r} must begin with a slide number in 1-{slide_count}"
+            )
+        number = int(slide.lstrip("0") or "0")
+        if not 1 <= number <= slide_count:
+            raise ValueError(
+                f"--rect slide {number} is outside the deck's slide range 1-{slide_count}"
+            )
+        if number - 1 in overrides:
+            raise ValueError(
+                f"--rect repeats slide {number}; give one rectangle per slide"
+            )
+        fields = geometry.split(",")
+        try:
+            if len(fields) not in (3, 4):
+                raise ValueError
+            coordinates = [float(field) for field in fields]
+            if not all(math.isfinite(value) for value in coordinates):
+                raise ValueError
+        except ValueError:
+            raise ValueError(
+                f"--rect {raw!r} needs SLIDE:x,y,size[,rotation] with finite numbers"
+            ) from None
+        left, top, size = (value * 72 for value in coordinates[:3])
+        # PowerPoint takes Single geometry, including a positive picture size.
+        if max(abs(left), abs(top), size) > 3.4e38 or size < 1.4e-45:
+            raise ValueError(
+                f"--rect {raw!r} needs a positive size and geometry within PowerPoint's numeric range"
+            )
+        rotation = coordinates[3] % 360 if len(coordinates) == 4 else 0
+        overrides[number - 1] = (left, top, size, rotation)
+    return overrides
+
+
 def resolve_target_slide_indices(prs, config, shownotes_url, grids):
     """Determine which slides should receive the QR code.
 
@@ -1427,16 +1478,20 @@ def _format_qr_spec(slide_specs):
     pictures to remove on that slide. The macro deletes those shapes and places
     the new QR at the FIRST rect (exact in-place replacement, preserving the
     inherited size); with no rects it places a new QR bottom-right. Entries are
-    joined by ";". Detection is content-based (see find_qr_rects) because the VBA
+    joined by ";". A placement override follows the slide number as
+    "@left,top,size,rotation" and takes precedence over both defaults. Detection is content-based (see find_qr_rects) because the VBA
     writer can't run PIL — so the chosen geometry travels in this spec.
     """
     parts = []
-    for num, rects in slide_specs:
+    for num, rects, *placement in slide_specs:
+        target = str(num)
+        if placement and placement[0] is not None:
+            target += "@" + ",".join(f"{value:.15G}" for value in placement[0])
         if rects:
             flat = ",".join(f"{v:.2f}" for rect in rects for v in rect)
-            parts.append(f"{num}:{flat}")
+            parts.append(f"{target}:{flat}")
         else:
-            parts.append(str(num))
+            parts.append(target)
     return ";".join(parts)
 
 
@@ -1450,7 +1505,7 @@ def insert_qr_via_powerpoint(deck_path, jobs, scripts_dir):
     slide has none). macOS + Microsoft PowerPoint only.
 
     jobs: list of (png_path, slide_specs) — one per QR color variant, where
-    slide_specs is a list of (1-based slide number, [removal rects in points]).
+    slide_specs contains (1-based slide number, removal rects, optional placement).
     Each variant is a separate InsertQR pass; the deck is threaded through
     uniquely-named intermediates (PowerPoint keys open decks by filename) and the
     final result is moved back to deck_path.
@@ -1632,6 +1687,14 @@ def main():
         "slide_position and tracked QRs. Not valid with --png-only",
     )
     parser.add_argument(
+        "--rect",
+        action="append",
+        default=[],
+        metavar="SLIDE:x,y,size[,rotation]",
+        help="Override QR placement on a target slide. Repeat per slide. "
+        "Use inches and clockwise degrees. Requires a deck.",
+    )
+    parser.add_argument(
         "--profile",
         help="Path to speaker-profile.json (default: {vault}/speaker-profile.json)",
     )
@@ -1646,6 +1709,9 @@ def main():
         parser.error("deck is required unless --png-only is specified")
     if args.png_only and args.slides is not None:
         parser.error("--slides needs a deck; --png-only opens none")
+
+    if args.png_only and args.rect:
+        parser.error("--rect needs a deck; --png-only opens none")
 
     # Provider identity describes an agent-preresolved link. Accepting it
     # without --short-url would silently drop it, and half of it would catalog
@@ -1684,11 +1750,13 @@ def main():
             sys.exit(1)
 
     explicit_slides = None
-    if args.slides is not None:
+    overrides = {}
+    if args.slides is not None or args.rect:
         try:
-            explicit_slides = parse_slide_numbers(
-                args.slides, len(open_deck(args.deck).slides)
-            )
+            slide_count = len(open_deck(args.deck).slides)
+            if args.slides is not None:
+                explicit_slides = parse_slide_numbers(args.slides, slide_count)
+            overrides = parse_qr_rects(args.rect, slide_count)
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -1771,6 +1839,7 @@ def main():
                 explicit_bg,
                 prior_record,
                 explicit_slides,
+                overrides,
             )
     except ValueError as exc:
         # Lock acquisition failures are a CLI error path, not a traceback.
@@ -1790,6 +1859,7 @@ def _publish(
     explicit_bg,
     prior_record,
     explicit_slides,
+    overrides,
 ):
     # Before any provider call, so refusing here leaves no short link behind.
     prs = None
@@ -1798,20 +1868,28 @@ def _publish(
         known_grids = qr_module_grids(
             tracked_qr_payloads(tracking_db, args.short_url, args.shownotes_url)
         )
-        covered, deleted = qr_insertion_collisions(
-            prs,
+        preflight_indices = (
             explicit_slides
             if explicit_slides is not None
             else resolve_target_slide_indices(
                 prs, qr_config, args.shownotes_url, known_grids
-            ),
-            known_grids,
+            )
+        )
+        untargeted = sorted(
+            idx + 1 for idx in overrides.keys() - set(preflight_indices)
+        )
+        if untargeted:
+            raise ValueError(
+                f"--rect names untargeted slides {untargeted}; include them in --slides or remove their overrides"
+            )
+        covered, deleted = qr_insertion_collisions(
+            prs, preflight_indices, known_grids, overrides
         )
         if covered:
             print(
                 f"ERROR: the new QR would cover a QR this vault didn't issue on slide(s) "
                 f"{covered}, such as an organizer's survey code. Pick other slides with "
-                "--slides, or move that QR, and re-run. No QR PNG, deck, or "
+                "--slides, adjust placement with --rect, or move that QR, and re-run. No QR PNG, deck, or "
                 "tracking-database change was made.",
                 file=sys.stderr,
             )
@@ -1968,6 +2046,8 @@ def _publish(
             placement = (
                 "replace in place" if qr_rects_by_idx[idx] else "new (bottom-right)"
             )
+            if idx in overrides:
+                placement = f"--rect {overrides[idx]} (points, degrees)"
             print(f"  Slide {idx + 1}: bg=RGB{qr_bg}, fg=RGB{qr_fg} — {placement}")
 
         # Group slides by color scheme to generate minimal QR PNGs
@@ -1977,7 +2057,7 @@ def _publish(
 
         if not args.dry_run:
             qr_paths_generated = []
-            insert_jobs = []  # (png_path, [(1-based num, [removal rects])]) per color variant
+            insert_jobs = []
             for (qr_bg, qr_fg), indices in color_groups.items():
                 if len(color_groups) == 1:
                     bg_hex = None
@@ -2003,7 +2083,13 @@ def _publish(
                 qr_paths_generated.append((qr_path, bg_hex))
                 # VBA is 1-based; pair each slide with its existing-QR rects
                 insert_jobs.append(
-                    (qr_path, [(i + 1, qr_rects_by_idx[i]) for i in indices])
+                    (
+                        qr_path,
+                        [
+                            (i + 1, qr_rects_by_idx[i], overrides.get(i))
+                            for i in indices
+                        ],
+                    )
                 )
 
             # Release the read-only deck handle, then write via the real
