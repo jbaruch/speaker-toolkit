@@ -111,12 +111,13 @@ recovery and pre-talk treatment. Do not reduce this source to a provenance note.
 - Publish only the Drive preview link in the configured Jekyll shownotes site.
 - Never copy or commit a slide PDF into the shownotes repository, including
   `assets/slides/`, or substitute a site-hosted PDF URL.
-Before adding or replacing the Slides field, read
+
+Before adding or replacing Slides, follow
 [slide PDF verification](references/slide-pdf-verification.md). Verify the
-approved export against fresh metadata for the existing Drive file ID. Check
-public reader access to the returned preview. Ask for a missing export or
-Drive file ID only when needed to complete that check. Skill-only and video-only
-updates preserve the existing Slides field.
+approved export against fresh metadata for the existing Drive file ID. If checksums
+are missing, use a fresh signed-out download of the same file instead. Check public
+preview access. Ask for the export or ID only if needed. Preserve Slides for
+skill-only and video-only updates.
 Don't ask about Video; URLs arrive post-recording, and
 omitting the line is what fires the "Video Coming Soon" badge
 (Step 5). If the user volunteers a video URL in the same turn,
