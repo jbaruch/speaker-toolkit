@@ -234,7 +234,7 @@ def _bind_promoted_integrity(path: Path, receipt: dict[str, object]) -> None:
 
 def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, object]:
     """Download one video, returning its outcome rather than raising."""
-    # Accept a configured vault alias before integrity checks its descendants.
+    # Validate the configured vault before inspecting or clearing staging files.
     try:
         resolved_vault = vault_root.resolve(strict=True)
         if not resolved_vault.is_dir():

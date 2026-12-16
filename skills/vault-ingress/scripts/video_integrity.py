@@ -371,9 +371,7 @@ def verify_video_integrity(
         try:
             settled = video._run_bounded_metadata_worker(
                 artifact,
-                trusted_root=artifact.parent
-                if artifact.parent != Path(artifact.anchor)
-                else None,
+                trusted_root=None,
                 deadline_monotonic=deadline,
             )
         except video.VideoEvidenceError as recheck:
@@ -429,7 +427,7 @@ def _worker() -> int:
             artifact = Path(request.payload["path"])
             expected = request.expected_generations["video"]
             before = video._metadata_receipt_in_probe_worker(
-                artifact, Path(artifact.anchor), phase="integrity_preflight"
+                artifact, None, phase="integrity_preflight"
             )
             if before.generation != expected:
                 raise video._worker_generation_change(
@@ -465,9 +463,14 @@ def _worker() -> int:
                 if decode_failure is not None:
                     raise decode_failure
             after = video._metadata_receipt_in_probe_worker(
-                artifact, Path(artifact.anchor), phase="integrity_complete"
+                artifact, None, phase="integrity_complete"
             )
-            video._require_same_receipt(before, after, phase="integrity_complete")
+            if after.generation != expected:
+                raise video._worker_generation_change(
+                    "video",
+                    phase="integrity_complete",
+                    fields=video._changed_generation_fields(expected, after.generation),
+                )
             write_worker_response(
                 request,
                 payload=cast(JsonValue, report),

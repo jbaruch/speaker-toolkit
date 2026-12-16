@@ -101,6 +101,28 @@ def test_recording_parent_can_contain_a_path_entry(recording, monkeypatch):
     assert integrity.verify_video_integrity(recording)["ok"] is True
 
 
+def test_cli_verifies_recording_through_symlinked_ancestor(recording, tmp_path):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    recording = recording.rename(media_dir / recording.name)
+    alias = tmp_path / "alias"
+    alias.symlink_to(media_dir, target_is_directory=True)
+    command = [sys.executable, str(SCRIPTS / "video_integrity.py")]
+
+    physical, symlinked = (
+        subprocess.run(
+            [*command, str(path)], capture_output=True, text=True, timeout=30
+        )
+        for path in (recording, alias / recording.name)
+    )
+
+    assert physical.returncode == 0, physical.stdout + physical.stderr
+    assert symlinked.returncode == 0, symlinked.stdout + symlinked.stderr
+    expected = json.loads(physical.stdout)
+    assert expected["ok"] is True
+    assert json.loads(symlinked.stdout) == expected
+
+
 def test_late_nal_damage_passes_metadata_but_fails_full_decode(recording):
     ffprobe = shutil.which("ffprobe")
     assert ffprobe, "install ffprobe; corruption regression must run"
@@ -313,12 +335,20 @@ def test_invalid_deadline_rejected_before_reading(timeout, monkeypatch):
     not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
     reason="requires ffmpeg and ffprobe",
 )
-def test_ctime_only_metadata_drift_is_reverified(recording, monkeypatch):
+@pytest.mark.parametrize("use_alias", [False, True], ids=["physical", "symlink"])
+def test_ctime_only_metadata_drift_is_reverified(recording, monkeypatch, use_alias):
     run = integrity.run_authenticated_worker
     setxattr = getattr(os, "setxattr", None)
     xattr = shutil.which("xattr") if sys.platform == "darwin" else None
     if setxattr is None and xattr is None:
         pytest.skip("requires extended attributes")
+    if use_alias:
+        media_dir = recording.parent / "media"
+        media_dir.mkdir()
+        recording.rename(media_dir / recording.name)
+        alias = recording.parent / "alias"
+        alias.symlink_to(media_dir, target_is_directory=True)
+        recording = alias / recording.name
 
     original = integrity.video.FileGeneration.from_stat(recording.stat())
     original_digest = hashlib.sha256(recording.read_bytes()).hexdigest()
@@ -371,7 +401,7 @@ def test_ctime_only_metadata_drift_is_reverified(recording, monkeypatch):
         ("bytes", "sha256", "integrity_digest"),
         ("size", "size", "integrity_preflight"),
         ("inode", "inode", "integrity_preflight"),
-        ("ancestor", "path", "integrity_preflight"),
+        ("ancestor", "inode", "integrity_preflight"),
         ("redirect", "path", "integrity_preflight"),
     ],
 )
@@ -381,9 +411,12 @@ def test_generation_change_between_probe_and_decode_is_rejected(
     if os.name == "nt" and change in {"bytes", "redirect", "ancestor"}:
         pytest.skip("requires POSIX change-time or symlink semantics")
     if change == "ancestor":
-        directory = recording.parent / "vault" / "video"
-        directory.mkdir(parents=True)
-        recording = recording.rename(directory / recording.name)
+        media_dir = recording.parent / "media"
+        media_dir.mkdir()
+        recording.rename(media_dir / recording.name)
+        alias = recording.parent / "alias"
+        alias.symlink_to(media_dir, target_is_directory=True)
+        recording = alias / recording.name
     # A free box makes the same-size edit independently decodable.
     with recording.open("ab") as stream:
         stream.write(b"\x00\x00\x00\x0cfreeold!")
@@ -407,10 +440,11 @@ def test_generation_change_between_probe_and_decode_is_rejected(
                 integrity.video.FileGeneration.from_stat(before)
             )
         elif change == "ancestor":
-            directory = recording.parent
-            outside = directory.rename(directory.parent.parent / "outside")
-            directory.symlink_to(outside, target_is_directory=True)
-            recording.chmod(before.st_mode)
+            replacement = recording.parent.parent / "replacement"
+            replacement.mkdir()
+            shutil.copy2(recording, replacement / recording.name)
+            recording.parent.unlink()
+            recording.parent.symlink_to(replacement, target_is_directory=True)
         elif change == "size":
             with recording.open("ab") as stream:
                 stream.write(b"changed")
