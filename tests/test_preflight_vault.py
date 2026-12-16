@@ -4950,7 +4950,14 @@ def test_a_conflicting_record_binds_no_source_identity(preflight_vault, vault_fi
 
 @pytest.mark.parametrize("field", ["video_local_path", "video_path"])
 @pytest.mark.parametrize(
-    "kind", ["outside", "absolute-inside", "internal-link", "relative"]
+    "kind",
+    [
+        "outside",
+        "absolute-inside",
+        "internal-link",
+        "absolute-internal-link",
+        "relative",
+    ],
 )
 def test_selected_preflight_video_locator(preflight_vault, vault_fixture, field, kind):
     root = vault_fixture["root"]
@@ -4958,9 +4965,11 @@ def test_selected_preflight_video_locator(preflight_vault, vault_fixture, field,
     directory.mkdir(exist_ok=True)
     recording = directory / "talk.mp4"
     locator = str(recording)
-    if kind == "internal-link":
+    if kind in {"internal-link", "absolute-internal-link"}:
         (root / "alias").symlink_to(directory, target_is_directory=True)
         locator = "alias/talk.mp4"
+        if kind == "absolute-internal-link":
+            locator = str(root / locator)
     elif kind == "relative":
         locator = "recordings/talk.mp4"
     recording.write_bytes(b"recording")
@@ -4984,7 +4993,7 @@ def test_selected_preflight_video_locator(preflight_vault, vault_fixture, field,
         timeout=30,
     )
 
-    if kind == "relative":
+    if kind in {"relative", "absolute-inside"}:
         assert result.returncode == 0, result.stdout
         assert json.loads(result.stdout)["ok"] is True
         return

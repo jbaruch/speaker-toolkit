@@ -513,8 +513,6 @@ def validate_registered_video_locator(
     """Validate an owner-declared locator without opening the recording."""
     try:
         candidate = _resolve_local_video_artifact(vault_root, value, label=label)
-        if classify_artifact_locator(value) != "relative":
-            raise PatternEvidenceError(f"{label} must be relative to the vault root")
         try:
             validate_video_locator_metadata(
                 candidate, trusted_root=_canonical_video_root(vault_root)

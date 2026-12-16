@@ -751,11 +751,12 @@ def test_the_documented_speaker_correction_requeue_applies(
         "symlink-escape",
         "absolute-inside",
         "internal-link",
+        "absolute-internal-link",
         "surrogate",
     ],
 )
 @pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
-def test_repair_refuses_invalid_video(tmp_path, field, kind, apply, monkeypatch):
+def test_repair_video_locator(tmp_path, field, kind, apply, monkeypatch):
     vault = tmp_path / "vault"
     vault.mkdir()
     recording = tmp_path / "talk.mp4"
@@ -772,13 +773,14 @@ def test_repair_refuses_invalid_video(tmp_path, field, kind, apply, monkeypatch)
     locators = {
         "absolute-inside": str(inside),
         "internal-link": "link.mp4",
+        "absolute-internal-link": str(vault / "link.mp4"),
         "surrogate": "\ud800.mp4",
         "absolute": str(recording),
         "parent-escape": "../talk.mp4",
         "symlink-escape": "link.mp4",
     }
     database_arg = str(database_path)
-    if kind == "internal-link":
+    if kind in {"internal-link", "absolute-internal-link"}:
         (vault / "link.mp4").symlink_to(inside)
     if kind == "symlink-escape":
         monkeypatch.setenv("HOME", str(tmp_path))
@@ -800,13 +802,27 @@ def test_repair_refuses_invalid_video(tmp_path, field, kind, apply, monkeypatch)
         command.append("--apply")
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)
 
+    if kind == "absolute-inside":
+        assert result.returncode == 0, result.stdout
+        report = json.loads(result.stdout)
+        assert report["ok"] is True
+        assert report["database_written"] is apply
+        if apply:
+            assert json.loads(database_path.read_text())["talks"][0][field] == str(
+                inside
+            )
+        else:
+            assert database_path.read_bytes() == before
+            assert not (vault / ".backups").exists()
+        return
+
     assert result.returncode == 2
     report = json.loads(result.stdout)
     assert report["ok"] is False
     assert f"talk.md.{field}" in report["error"]
     if kind == "surrogate":
         assert "UTF-8" in report["error"]
-    if kind in {"symlink-escape", "internal-link"}:
+    if kind in {"symlink-escape", "internal-link", "absolute-internal-link"}:
         assert "symlink_or_reparse" in report["error"]
     assert "recordings/" in report["error"]
     assert "vault-relative path" in report["error"]

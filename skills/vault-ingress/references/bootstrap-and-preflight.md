@@ -527,9 +527,11 @@ facts and exact old-value preconditions, then dry-run it before applying:
 
 To register a local recording, place a copy (for example, at 720p with the
 original timeline) under the vault's `recordings/` directory. Set
-`video_local_path` to the vault-relative path in the source-repair plan. The
-repair command refuses invalid locators, and preflight reports existing invalid
-locators as blocking findings for the affected talks.
+`video_local_path` to the vault-relative path in the source-repair plan. Repair
+and preflight also accept absolute `video_local_path` and `video_path` locators
+within the vault. Both forms must stay within the vault and avoid symlinks below
+its root. Repair refuses invalid locators, and preflight reports them as
+blocking findings for the affected talks.
 
 The apply command validates the whole plan before mutation, refuses active queue
 claims, writes a byte-for-byte backup under `{vault_root}/.backups/`, and replaces
