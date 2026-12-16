@@ -17,7 +17,7 @@ Usage:
       [--vault ~/.claude/rhetoric-knowledge-vault] \
       [--style slide_dominant|split_panel|overlay] \
       [--aesthetic photo|comic_book] \
-      [--portrait-style "<anchor>"] \
+      [--expression "<text>"] [--portrait-style "<anchor>"] \
       [--title-position top|bottom|overlay] \
       [--brand-colors "#5B2C6F,#C0392B"] \
       [--model gemini-3-pro-image]
@@ -299,7 +299,8 @@ def call_gemini(parts, model, api_key, *, aspect_ratio=None, image_size=None):
 # matches the anchor automatically.
 
 _PORTRAIT_STYLIZE_PROMPT_TEMPLATE = (
-    "Render this portrait in the following illustration style: {anchor}. "
+    "Render this portrait in the following illustration style: {anchor}.\n"
+    "Facial expression — {expression}\n"
     "Preserve identifying features (hair, beard, glasses, hat, accessories) "
     "so the person remains recognizable. Output only the stylized portrait, "
     "framed as a headshot from the shoulders up, on a neutral background "
@@ -308,7 +309,14 @@ _PORTRAIT_STYLIZE_PROMPT_TEMPLATE = (
 
 
 def stylize_portrait(
-    speaker_b64, speaker_mime, anchor, model, api_key, *, image_size=None
+    speaker_b64,
+    speaker_mime,
+    anchor,
+    model,
+    api_key,
+    *,
+    image_size=None,
+    expression=EXPRESSION_DEFAULT,
 ):
     """Pre-stylize the speaker photo to match a deck illustration style anchor.
 
@@ -316,7 +324,9 @@ def stylize_portrait(
     failure. The composition pipeline downstream treats the stylized portrait
     as if it were the original speaker photo.
     """
-    prompt = _PORTRAIT_STYLIZE_PROMPT_TEMPLATE.format(anchor=anchor)
+    prompt = _PORTRAIT_STYLIZE_PROMPT_TEMPLATE.format(
+        anchor=anchor, expression=expression
+    )
     parts = [
         {"inlineData": {"mimeType": speaker_mime, "data": speaker_b64}},
         {"text": prompt},
@@ -375,6 +385,8 @@ def build_thumbnail_prompt(
     brand_colors=None,
     softness="default",
     aesthetic=AESTHETIC_PHOTO,
+    *,
+    expression=EXPRESSION_DEFAULT,
 ):
     """Build the Gemini prompt for thumbnail generation.
 
@@ -418,7 +430,13 @@ def build_thumbnail_prompt(
 
     if aesthetic == AESTHETIC_COMIC_BOOK:
         return _build_comic_book_prompt(
-            title, style_desc, position_desc, subtitle_line, brand_guidance, softness
+            title,
+            style_desc,
+            position_desc,
+            subtitle_line,
+            brand_guidance,
+            softness,
+            expression,
         )
     return _build_photo_prompt(
         title, style_desc, position_desc, subtitle_line, brand_guidance, softness
@@ -465,7 +483,13 @@ the portrait adds human presence, the title carries the message."""
 
 
 def _build_comic_book_prompt(
-    title, style_desc, position_desc, subtitle_line, brand_guidance, softness
+    title,
+    style_desc,
+    position_desc,
+    subtitle_line,
+    brand_guidance,
+    softness,
+    expression,
 ):
     """Comic-book illustration: caricatured speaker, halftone-shaded scene."""
     base = f"""Render a single 16:9 comic-book illustration, 1280x720 pixels, \
@@ -479,7 +503,9 @@ imagery so the slide's idea still reads.
 
 IMAGE 2 is a portrait photo of the speaker. Render the speaker as a \
 comic-book caricature in matching style: thick ink outlines, halftone \
-shading, slight stylized exaggeration. Preserve identifying features — \
+shading, slight stylized exaggeration.
+Facial expression — {expression}
+Preserve identifying features — \
 hair, beard, glasses, hat, and any other distinguishing accessories visible \
 in the reference — so the speaker is immediately recognizable. Place the \
 caricature in the foreground following this layout: {style_desc}
@@ -625,6 +651,7 @@ def extract_slide_from_pptx(pptx_path, slide_num, output_path=None):
 def compose_thumbnail(args):
     """Generate a thumbnail by composing slide image + speaker photo via Gemini."""
     model = args.model or DEFAULT_MODEL
+    expression = getattr(args, "expression", EXPRESSION_DEFAULT)
     options = ImageProviderOptions(
         getattr(args, "image_lane", "auto"), getattr(args, "allow_cli_native", False)
     )
@@ -695,6 +722,7 @@ def compose_thumbnail(args):
                 model,
                 api_key,
                 image_size=image_size,
+                expression=expression,
             )
         except RuntimeError as e:
             print(f"ERROR: {e}", file=sys.stderr)
@@ -723,6 +751,7 @@ def compose_thumbnail(args):
             brand_colors=brand_colors,
             softness=softness,
             aesthetic=args.aesthetic,
+            expression=expression,
         )
         parts = image_parts + [{"text": prompt}]
         report_lane(lane)
@@ -829,6 +858,13 @@ def main():
         "Phase 2's style_anchor block when present.",
     )
     parser.add_argument(
+        "--expression",
+        metavar="TEXT",
+        help="Facial expression guidance (default: engaging and confident). "
+        "Requires --portrait-style or --aesthetic comic_book. "
+        "Plain photo thumbnails use the expression from the source photo.",
+    )
+    parser.add_argument(
         "--title-position",
         choices=["top", "bottom", "overlay"],
         default="top",
@@ -867,6 +903,14 @@ def main():
         parser.error("--speaker-photo is required for thumbnail generation")
     if not args.title:
         parser.error("--title is required for thumbnail generation")
+
+    if args.expression is None:
+        args.expression = EXPRESSION_DEFAULT
+    elif args.aesthetic == AESTHETIC_PHOTO and not args.portrait_style:
+        parser.error(
+            "--expression requires --portrait-style or --aesthetic comic_book. "
+            "Plain photo thumbnails use the expression from the source photo."
+        )
 
     compose_thumbnail(args)
 

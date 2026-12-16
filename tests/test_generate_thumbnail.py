@@ -411,7 +411,14 @@ def test_compose_thumbnail_two_pass_threads_stylized_portrait(
     # Patch stylize_portrait to return identifiable bytes so the composition
     # call's inlineData.data is verifiable.
     def fake_stylize(
-        speaker_b64, speaker_mime, anchor, model, api_key, *, image_size=None
+        speaker_b64,
+        speaker_mime,
+        anchor,
+        model,
+        api_key,
+        *,
+        image_size=None,
+        expression=None,
     ):
         # Confirm the original photo bytes reach the stylize step
         import base64
@@ -621,3 +628,81 @@ def _make_large_image_bytes():
     buf = BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+@pytest.mark.parametrize("mode", ["portrait", "comic_book", "both"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_thumbnail_cli_expression_reaches_prompts(
+    generate_thumbnail, monkeypatch, tmp_path, mode, explicit
+):
+    gt = generate_thumbnail
+    source = tmp_path / "source.png"
+    Image.new("RGB", (16, 9)).save(source)
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    prompts = []
+
+    def fake_call_gemini(parts, model, api_key, **kwargs):
+        prompts.append(parts[-1]["text"])
+        return source.read_bytes(), "image/png"
+
+    monkeypatch.setattr(gt, "call_gemini", fake_call_gemini)
+    argv = [
+        "generate-thumbnail.py",
+        "--slide-image",
+        str(source),
+        "--speaker-photo",
+        str(source),
+        "--title",
+        "I BUILT THIS",
+        "--output",
+        str(tmp_path / "thumbnail.png"),
+        "--vault",
+        str(tmp_path),
+    ]
+    if mode in ("portrait", "both"):
+        argv += ["--portrait-style", "Sepia pen-and-ink"]
+    if mode in ("comic_book", "both"):
+        argv += ["--aesthetic", "comic_book"]
+    expression = "Disappointment and exasperation"
+    if explicit:
+        argv += ["--expression", expression]
+    else:
+        expression = gt.EXPRESSION_DEFAULT
+    monkeypatch.setattr(gt.sys, "argv", argv)
+
+    gt.main()
+
+    assert [expression in prompt for prompt in prompts] == {
+        "portrait": [True, False],
+        "comic_book": [True],
+        "both": [True, True],
+    }[mode]
+
+
+def test_thumbnail_cli_rejects_expression_for_plain_photo(
+    generate_thumbnail, monkeypatch, capsys
+):
+    gt = generate_thumbnail
+    monkeypatch.setattr(
+        gt.sys,
+        "argv",
+        [
+            "generate-thumbnail.py",
+            "--slide-image",
+            "slide.png",
+            "--speaker-photo",
+            "speaker.png",
+            "--title",
+            "I BUILT THIS",
+            "--expression",
+            "Disappointment and exasperation",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        gt.main()
+
+    assert exc.value.code == 2
+    assert "--expression requires --portrait-style or --aesthetic comic_book" in (
+        capsys.readouterr().err
+    )

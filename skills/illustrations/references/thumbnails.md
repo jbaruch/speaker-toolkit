@@ -150,6 +150,11 @@ the aesthetic is otherwise correct.
 If Phase 2 didn't produce a style anchor (stock-image-only deck), omit
 `--portrait-style`.
 
+Use `--expression "<text>"` with `--portrait-style` or `--aesthetic comic_book`
+to guide the speaker’s expression. With the photo aesthetic and no
+stylization, the expression comes from the source photo. The CLI rejects
+an explicit `--expression` in that mode.
+
 ## Sub-step 7: Generate
 
 ```bash
@@ -206,7 +211,8 @@ from scratch:
   photo aesthetic).
 - "Text is unreadable" → increase contrast, change `--title-position`.
 - "Too busy" → switch to a simpler style variant.
-- "Wrong mood" → adjust expression guidance in the prompt.
+- "Wrong mood" → change `--expression` for a stylized portrait or comic-book
+  thumbnail, or choose a different source photo for a plain photo thumbnail.
 
 ## Sub-step 9: Place Thumbnail in Shownotes Site
 
