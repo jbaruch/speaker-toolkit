@@ -1,11 +1,13 @@
 """Stitch filename-ordered camera clips into a new MP4, WAV and optional vault proxy.
 
 On success print JSON paths and verified duration. Existing outputs are refused.
+Use --rename-proxy after private upload to name the existing proxy for its video ID.
 """
 
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -131,26 +133,63 @@ def stitch(clips, output, vault):
     }
 
 
+def rename_proxy(vault: Path, locator: Path, video_id: str) -> dict[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Supply the 11-character YouTube video ID")
+    if locator.parent != Path("recordings") or locator.suffix != ".mp4":
+        raise ValueError("Supply the vault-relative recordings/*.mp4 proxy path")
+    root = vault.resolve(strict=True)
+    source = root / locator
+    if source.parent.is_symlink() or source.is_symlink() or not source.is_file():
+        raise ValueError(
+            "Supply an existing regular proxy under the vault recordings directory"
+        )
+    target = source.with_name(f"{video_id}.mp4")
+    if target != source:
+        # A hard link preserves the proxy bytes and refuses an occupied name.
+        with ExitStack() as rollback:
+            target.hardlink_to(source)
+            rollback.callback(target.unlink)
+            source.unlink()
+            rollback.pop_all()
+    return {"video_local_path": target.relative_to(root).as_posix()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("clips", nargs="*", type=Path)
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--glob", default="*.MP4")
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--vault", type=Path)
+    parser.add_argument("--rename-proxy", type=Path, metavar="VAULT_RELATIVE_MP4")
+    parser.add_argument("--video-id", help="use --video-id=ID for rename mode")
     args = parser.parse_args()
-    if bool(args.directory) == bool(args.clips) or args.output.suffix.lower() != ".mp4":
-        parser.error("Supply clips or --directory, and an .mp4 output")
     try:
-        print(
-            json.dumps(
-                stitch(
-                    args.directory.glob(args.glob) if args.directory else args.clips,
-                    args.output.absolute(),
-                    args.vault,
-                )
+        if args.rename_proxy is not None:
+            if (
+                not args.vault
+                or not args.video_id
+                or args.output
+                or args.directory
+                or args.clips
+            ):
+                parser.error("Use --rename-proxy with --vault and --video-id only")
+            receipt = rename_proxy(args.vault, args.rename_proxy, args.video_id)
+        else:
+            if (
+                args.video_id is not None
+                or bool(args.directory) == bool(args.clips)
+                or args.output is None
+                or args.output.suffix.lower() != ".mp4"
+            ):
+                parser.error("Supply clips or --directory, and an .mp4 output")
+            receipt = stitch(
+                args.directory.glob(args.glob) if args.directory else args.clips,
+                args.output.absolute(),
+                args.vault,
             )
-        )
+        print(json.dumps(receipt))
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")
 
