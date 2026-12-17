@@ -79,7 +79,9 @@ that separate artifact.
    either publish the point as unresolved, saying what each source shows, or
    ask the speaker one question and use the answer. Never settle it by
    writing a qualification as if it were established fact.
-4. For a delivered talk whose lookup is not `bound`, first resolve
+4. For a [self-recorded upload awaiting publication](#self-recorded-uploads-awaiting-publication),
+   follow the staging instructions below. Otherwise, for a delivered talk
+   whose lookup is not `bound`, first resolve
    `ambiguous`: list the `candidates`, ask the speaker which delivery this brief
    is for, and look it up again by `--filename`; resume synthesis if that
    answers `bound`. Otherwise, when `handoff` is present, invoke
@@ -98,6 +100,16 @@ that separate artifact.
    `rhetorical-review.md` as planned analysis, clearly label that status, and
    refresh against delivered analysis after the event. If the user explicitly
    accepts a provisional brief without analysis, disclose that limitation.
+
+### Self-recorded uploads awaiting publication
+
+When presentation-publisher asks to stage a private self-recorded upload,
+defer any analysis handoff until the recording workflow publishes the video
+and merges shownotes. Preserve an existing skill on a video-only update.
+When creating or refreshing a brief, use already-bound analysis if available
+and otherwise use the prepared sources as in the pre-talk flow. Clearly
+attribute prepared material and describe delivery only where the available
+sources support it.
 
 ### Synthesis
 

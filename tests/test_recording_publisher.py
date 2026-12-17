@@ -50,6 +50,16 @@ def test_stitched_outputs(tmp_path, monkeypatch, codec, drift):
             "-c",
             "copy",
         ]
+        assert cmd[-9:-1] == [
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+        ]
         for arg in cmd:
             if arg.endswith((".mp4", ".wav")):
                 Path(arg).touch()
@@ -58,48 +68,20 @@ def test_stitched_outputs(tmp_path, monkeypatch, codec, drift):
     monkeypatch.setattr(st.subprocess, "run", run)
     if drift:
         with pytest.raises(ValueError, match="Duration mismatch"):
-            st.stitch(clips, output, tmp_path)
+            st.stitch(clips, output)
         assert not output.exists()
+        assert not output.with_suffix(".wav").exists()
     else:
-        receipt = st.stitch(clips, output, tmp_path)
-        assert receipt["video_local_path"] == "recordings/talk-720p.mp4"
-        assert (tmp_path / receipt["video_local_path"]).is_file()
-
-
-def test_proxy_rename_keeps_camera_bytes_and_refuses_overwrite(
-    tmp_path, monkeypatch, capsys
-):
-    recordings = tmp_path / "recordings"
-    recordings.mkdir()
-    proxy = recordings / "talk-720p.mp4"
-    proxy.write_bytes(b"camera proxy")
-    target = recordings / "-bcdefghij0.mp4"
-    target.write_bytes(b"other recording")
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "stitch-recording.py",
-            "--vault",
-            str(tmp_path),
-            "--rename-proxy",
-            "recordings/talk-720p.mp4",
-            "--video-id=-bcdefghij0",
-        ],
-    )
-    with pytest.raises(SystemExit) as result:
-        st.main()
-    assert result.value.code == 1
-    assert proxy.read_bytes() == b"camera proxy"
-    assert target.read_bytes() == b"other recording"
-
-    target.unlink()
-    monkeypatch.setattr(st.subprocess, "run", Mock(side_effect=AssertionError))
-    st.main()
-    assert json.loads(capsys.readouterr().out)["video_local_path"] == (
-        "recordings/-bcdefghij0.mp4"
-    )
-    assert not proxy.exists()
-    assert target.read_bytes() == b"camera proxy"
+        receipt = st.stitch(clips, output)
+        assert receipt == {
+            "video": str(output),
+            "audio": str(output.with_suffix(".wav")),
+            "duration_seconds": 6,
+        }
+        assert output.is_file()
+        assert output.with_suffix(".wav").is_file()
+        with pytest.raises(ValueError, match="Choose a fresh output path"):
+            st.stitch(clips, output)
 
 
 @pytest.mark.parametrize("starts", [[0, 10, 22], [0, 9, 22], [1, 11, 22], [0, 10]])
@@ -119,6 +101,49 @@ def test_chapters(starts):
     else:
         with pytest.raises(ValueError):
             yt.chapters(segments, markers)
+
+
+def test_chapters_switch_to_hour_format():
+    segments = [
+        {"start": 0, "text": "Opening"},
+        {"start": 3590, "text": "Before the hour"},
+        {"start": 3600, "text": "At the hour"},
+        {"start": 4530, "end": 4540, "text": "Wrap up"},
+    ]
+    markers = [{"title": s["text"], "phrase": s["text"]} for s in segments]
+
+    assert yt.chapters(segments, markers).splitlines() == [
+        "00:00 Opening",
+        "59:50 Before the hour",
+        "1:00:00 At the hour",
+        "1:15:30 Wrap up",
+    ]
+
+
+def test_chapters_cli_reports_missing_start(tmp_path, monkeypatch, capsys):
+    segments = tmp_path / "segments.json"
+    markers = tmp_path / "markers.json"
+    segments.write_text('[{"text": "Opening", "start": 0}, {"text": "Lesson"}]')
+    markers.write_text(
+        json.dumps(
+            [
+                {"title": phrase, "phrase": phrase}
+                for phrase in ("Opening", "Lesson", "Recap")
+            ]
+        )
+    )
+    monkeypatch.setattr(
+        "sys.argv", ["youtube-publish.py", "chapters", str(segments), str(markers)]
+    )
+
+    with pytest.raises(SystemExit) as result:
+        yt.main()
+
+    assert result.value.code == 1
+    assert (
+        "Segment matched for Lesson needs start_seconds or start"
+        in capsys.readouterr().err
+    )
 
 
 def test_upload_request_and_guard(tmp_path, monkeypatch):
@@ -443,41 +468,56 @@ SKILLS = SCRIPTS.parents[1]
 RECORDING = SKILLS / "presentation-publisher/references/recording.md"
 
 
-def test_recording_workflow_registers_audio_before_claim():
+def test_recording_workflow_hands_off_to_ingress_after_publication_and_merge():
     doc = RECORDING.read_text()
-    transcript = doc.index('fetch-transcript.py"')
-    preflight = doc.index('preflight-vault.py"')
-    assert (
-        doc.index("--require-lanes core,source-video,source-media,whisper") < transcript
-    )
-    assert transcript < doc.index('apply-source-repairs.py"') < preflight
-    assert doc.index("declare_local_audio") < preflight
-    assert doc.index('mutate-tracking-database.py"', transcript) < preflight
-    assert doc.index("transcript_path`, `transcripts/{id}.txt") < preflight
-
-
-def test_recording_workflow_registers_youtube_identity_before_analysis():
-    doc = RECORDING.read_text()
-    rename = doc.index("--rename-proxy")
-    register = doc.index('apply-source-repairs.py"')
-    assert doc.index("upload --profile") < rename < register
-    for field in ("`video_url`", "`youtube_id`", "`video_local_path`"):
-        assert field in doc[rename:register]
-    assert (
-        register < doc.index('preflight-vault.py"') < doc.index("set-thumb --profile")
-    )
-    public = doc.index("--privacy public")
-    assert (
-        doc.index("stage the Video line") < public < doc.index("release the merge gate")
-    )
-    assert 'batch-download-videos.py"' not in doc
-    assert 'apply-source-repairs.py"' not in doc[public:]
-    assert "assess_persisted_pattern_evidence_freshness" in doc[public:]
+    steps = [
+        'stitch-recording.py"',
+        "upload --profile",
+        'Skill(skill: "illustrations")',
+        "set-thumb --profile",
+        "--require-lanes core,source-media,whisper",
+        'fetch-transcript.py"',
+        'youtube-publish.py" chapters',
+        'Skill(skill: "shownotes-publisher")',
+        "stage the Video line",
+        "--privacy public",
+        "show --profile",
+        "After signed-out playback passes, release the merge gate",
+        "verify the merged page",
+        'Skill(skill: "vault-ingress")',
+        "import the Video line from published shownotes",
+        "live provider audit",
+        "genuine YouTube rendition",
+    ]
+    offsets = [doc.index(step) for step in steps]
+    assert offsets == sorted(offsets)
+    assert "public `video_url`" in doc[offsets[-4] :]
+    assert "outside the vault's `transcripts/` directory" in doc
+    for removed in (
+        "--rename-proxy",
+        "video_local_path",
+        "apply-source-repairs.py",
+        "declare_local_audio",
+        "assess_persisted_pattern_evidence_freshness",
+    ):
+        assert removed not in doc
     shownotes = (SKILLS / "shownotes-publisher/SKILL.md").read_text()
     gate = shownotes.split("For self-recorded uploads,", 1)[1].split("\n\n", 1)[0]
-    gate = " ".join(gate.split())
     assert (
-        "Hold merge and auto-merge for the playback and analysis freshness gate" in gate
+        "Hold merge and auto-merge until the video is public and signed-out embed playback passes"
+        in " ".join(gate.split())
+    )
+    assert "return the open PR URL" in shownotes
+    brief = (SKILLS / "shownotes-publisher/references/talk-skill.md").read_text()
+    staging = brief.split("### Self-recorded uploads awaiting publication", 1)[1]
+    staging = " ".join(staging.split("### Synthesis", 1)[0].split())
+    assert (
+        "defer any analysis handoff until the recording workflow publishes the video and merges shownotes"
+        in staging
+    )
+    assert (
+        "use already-bound analysis if available and otherwise use the prepared sources"
+        in staging
     )
 
 
@@ -496,7 +536,7 @@ def test_documented_youtube_commands_accept_leading_hyphen_ids(monkeypatch, comm
     assert run.call_args.args[0].id == video_id
 
 
-def test_documented_transcript_command_accepts_leading_hyphen_id(monkeypatch):
+def test_documented_chapter_transcription_uses_local_audio(monkeypatch):
     fetch = _import_script(
         str(SKILLS / "vault-ingress/scripts/fetch-transcript.py"), "fetch_transcript"
     )
@@ -505,13 +545,39 @@ def test_documented_transcript_command_accepts_leading_hyphen_id(monkeypatch):
         for line in RECORDING.read_text().splitlines()
         if 'fetch-transcript.py"' in line
     )
-    video_id = "-bcdefghij0"
     handle = Mock(side_effect=SystemExit(0))
     monkeypatch.setattr(fetch, "_handle_local_audio", handle)
     with pytest.raises(SystemExit) as result:
-        fetch.main(shlex.split(line.replace("{id}", video_id))[2:])
+        fetch.main(shlex.split(line)[2:])
     assert result.value.code == 0
-    assert handle.call_args.args[0].video == video_id
+    args = handle.call_args.args[0]
+    assert args.audio == "{stitched_wav}"
+    assert args.out == "{chapter_transcript}"
+    assert args.method == "whisper"
+
+
+def test_ingress_transcript_command_accepts_leading_hyphen_id(monkeypatch):
+    fetch = _import_script(
+        str(SKILLS / "vault-ingress/scripts/fetch-transcript.py"), "fetch_transcript"
+    )
+    worker = (SKILLS / "vault-ingress/references/subagent-instructions.md").read_text()
+    command = next(
+        block for block in worker.split("```") if 'fetch-transcript.py"' in block
+    )
+    video_id = "-bcdefghij0"
+    command = (
+        command.removeprefix("bash")
+        .replace("[--duration-seconds {seconds}]", "")
+        .replace("{talk.transcript_source|unknown}", "unknown")
+        .replace("{youtube_id}", video_id)
+    )
+    command = command.replace("\\" + "\n", "")
+    resolve_id = Mock(side_effect=SystemExit(0))
+    monkeypatch.setattr(fetch, "resolve_video_id", resolve_id)
+    with pytest.raises(SystemExit) as result:
+        fetch.main(shlex.split(command)[2:])
+    assert result.value.code == 0
+    resolve_id.assert_called_once_with(video_id)
 
 
 def test_recording_workflow_uses_one_approved_thumbnail():

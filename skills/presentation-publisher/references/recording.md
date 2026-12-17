@@ -5,14 +5,12 @@ For camera clips, run the following sequence with the validated speaker
 profile. If the versioned recording settings are missing, invoke
 `Skill(skill: "vault-profile")` to configure them. Stop if disabled.
 
-1. Stitch the selected camera files. Supply a new MP4 filename under an
-   existing directory inside `{vault_root}/recordings/`. The receipt names the
-   master, its adjacent mono WAV and the vault-relative video proxy on the
-   same timeline. Keep the WAV in place so its vault-relative locator can bind
-   the transcript.
+1. Stitch the selected camera files. Supply a new MP4 filename in an
+   existing directory. The receipt names the master, the adjacent mono WAV
+   on the same timeline and the verified duration.
 
    ```bash
-   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/stitch-recording.py" --directory "{camera_dir}" --glob "DJI_*_D.MP4" --output "{stitched_mp4}" --vault "{vault_root}"
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/stitch-recording.py" --directory "{camera_dir}" --glob "DJI_*_D.MP4" --output "{stitched_mp4}"
    ```
 
 2. Upload the master privately. Enable the YouTube Data API and complete
@@ -25,54 +23,30 @@ profile. If the versioned recording settings are missing, invoke
    ```
 
    Stop on nonzero exit. Retain the returned ID for retries of later steps
-   and form `https://www.youtube.com/watch?v={id}` for registration, the thumbnail
-   and shownotes. Use that same URL throughout.
+   and form `https://www.youtube.com/watch?v={id}` for the thumbnail and
+   shownotes. Use that same URL throughout.
 
-3. Rename the existing 720p proxy to `recordings/{id}.mp4`. Pass the
-   vault-relative proxy path from Step 1.
-
-   ```bash
-   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/stitch-recording.py" --vault "{vault_root}" --rename-proxy "{vault_proxy_path}" --video-id="{id}"
-   ```
-
-   Invoke `Skill(skill: "vault-ingress")`. In one source repair set `video_url`
-   to the private video's watch URL, `youtube_id` to the upload ID, and
-   `video_local_path` to the rename receipt's `recordings/{id}.mp4`. Ingress
-   binds the registered proxy by its filename stem. Use `recordings/…` for the
-   exact WAV locator in a `declare_local_audio` mutation, with the current
-   locator or missing marker in `expect`. Acquire the Whisper transcript from
-   that WAV, keeping its timing sidecar for chapters. Use its canonical vault-relative
-   `transcript_path`, `transcripts/{id}.txt`, and register
-   `transcript_source: whisper` after successful acquisition through source
-   repair. Review exact old values, include the deliberate source-added
-   requeue on an analyzed talk, and complete both owner writes before preflight.
-
-   ```bash
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" --lanes core,source-video,source-media,whisper --require-lanes core,source-video,source-media,whisper
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" --audio "{vault_root}/{audio_local_path}" --method whisper --out "{vault_root}/transcripts/{id}.txt" -- "{id}"
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" "{vault_root}/tracking-database.json" "{local_source_plan}"
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" "{vault_root}/tracking-database.json" "{local_source_plan}" --apply
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/mutate-tracking-database.py" "{vault_root}/tracking-database.json" "{audio_plan}"
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/mutate-tracking-database.py" "{vault_root}/tracking-database.json" "{audio_plan}" --apply --expected-sha256 "{input_sha256}"
-   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/preflight-vault.py" "{vault_root}" --filename "{talk_filename}"
-   ```
-
-   Use the [source repair](../../vault-ingress/references/bootstrap-and-preflight.md)
-   and [audio declaration](../../vault-ingress/references/local-media-acquisition.md#declaring-an-audio-recording)
-   contracts. Require verified transcript ownership and verified delivery
-   video before claiming. Complete analysis using the registered local inputs
-   before creating the thumbnail.
-
-4. With the private video's actual URL, invoke `Skill(skill: "illustrations")`
+3. With the private video's actual URL, invoke `Skill(skill: "illustrations")`
    with `thumbnail_scope: source_only` and obtain speaker approval. Use the
    returned absolute `thumbnail_source` for YouTube and pass that same
-   approved source to shownotes in Step 6.
+   approved source to shownotes in Step 5.
 
    ```bash
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" set-thumb --profile "{profile}" -- "{id}" "{thumbnail_source}"
    ```
 
-5. Supply ordered JSON markers with `title` and `phrase`. The opening phrase
+4. Transcribe the local WAV with Whisper for chapter timing. Use the WAV
+   path from Step 1 and a dedicated `{chapter_transcript}` path beside it,
+   outside the vault's `transcripts/` directory. On a nonzero exit or a missing
+   `timed_path` in the JSON result, stop and resolve the timing failure.
+   Use `timed_path` as `{segments_json}`.
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" --lanes core,source-media,whisper --require-lanes core,source-media,whisper
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" --audio "{stitched_wav}" --method whisper --existing-source whisper --out "{chapter_transcript}" -- recording-chapters
+   ```
+
+   Supply ordered JSON markers with `title` and `phrase`. The opening phrase
    still needs a match when the recording starts with silence. Its chapter
    begins at `00:00`. Listen at the timestamps, correct mismatches and append
    approved lines to the rendered video description. Save the complete
@@ -82,23 +56,37 @@ profile. If the versioned recording settings are missing, invoke
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" chapters "{segments_json}" "{markers_json}"
    ```
 
-6. Invoke `Skill(skill: "shownotes-publisher")` with the video URL and the
-   approved `thumbnail_source` to stage the Video line and refresh the talk
-   skill. Hold the PR open. When shownotes are ready, publish the video and
-   verify the ID, public status and signed-out embed playback.
+5. Invoke `Skill(skill: "shownotes-publisher")` with the video URL and the
+   approved `thumbnail_source` to stage the Video line for a self-recorded
+   upload in a PR. Include any talk skill changes. Obtain the open PR URL
+   and hold merge and auto-merge.
+
+6. At the go-public gate, confirm the staged Video line uses the uploaded
+   video's URL and shownotes are ready. Publish the video, confirm the
+   returned ID and public status, and test the actual embed while signed out.
+   Keep the PR open if any check fails.
 
    ```bash
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" publish --profile "{profile}" --description "{description_file}" --privacy public -- "{id}"
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" show --profile "{profile}" -- "{id}"
    ```
 
-7. Before releasing the merge gate, check that the staged Video line uses the
-   registered URL and verify the saved analysis with the ingress owner’s
-   `assess_persisted_pattern_evidence_freshness` reader using the current vault
-   and declared audio roots. Require an empty set of freshness reasons. Once
-   these checks and signed-out playback pass, release the merge gate, resume
-   shownotes publication and verify the page. The scanner should report
-   `unchanged` for the matching Video line.
+7. After signed-out playback passes, release the merge gate. Resume
+   shownotes publication and verify the merged page's Video line.
+
+8. Invoke `Skill(skill: "vault-ingress")` at Step 1 with the exact talk
+   filename, published shownotes location and public `video_url`. Use the
+   ordinary one-talk intake: import the Video line from published shownotes,
+   run selected-source preflight and the live provider audit, and acquire
+   the genuine YouTube rendition through the ingress downloader for video
+   analysis. If the talk was analyzed before the recording arrived, use
+   ingress's [source-added requeue](../../vault-ingress/references/bootstrap-and-preflight.md)
+   before claiming it. Return the ingress outcome with the publication result.
+
+   Vault analysis waits because normal intake cannot download a private
+   upload. The WAV and its transcript serve chapter timing only. Under
+   the [ingress media contract](../../vault-ingress/references/local-media-acquisition.md),
+   a local transcode cannot establish the published video's YouTube identity.
 
 Expect a few talks per month. Budget one `videos.insert` call against the
 default 100 uploads/day and about 105 units per talk against the default

@@ -20,12 +20,6 @@ from pypdf import PdfWriter
 from pptx import Presentation
 from pptx.util import Inches
 
-from conftest import (
-    CURRENT_ROOT_SCHEMA_VERSION,
-    _import_script,
-    current_tracking_config,
-)
-
 
 SCRIPTS = Path(__file__).parents[1] / "skills" / "vault-ingress" / "scripts"
 if str(SCRIPTS) not in sys.path:
@@ -4531,7 +4525,8 @@ def _declared_audio(vault: Path, name: str = "talk.mp3", frequency: int = 440) -
             "300",
             "-ac",
             "1",
-            *(["-b:a", "16k"] if audio.suffix == ".mp3" else []),
+            "-b:a",
+            "16k",
             "-y",
             str(audio),
         ],
@@ -4543,12 +4538,10 @@ def _declared_audio(vault: Path, name: str = "talk.mp3", frequency: int = 440) -
     return audio
 
 
-def _audio_bound_transcript(
-    vault: Path, audio: Path, *, name: str = "talk"
-) -> tuple[Path, Any]:
+def _audio_bound_transcript(vault: Path, audio: Path) -> tuple[Path, Any]:
     local_media_evidence = importlib.import_module("local_media_evidence")
     probe = local_media_evidence.probe_local_media(audio, trusted_root=vault)
-    transcript, _ = _write_transcript(vault, name=name)
+    transcript, _ = _write_transcript(vault, timed=False)
     text = transcript.read_text(encoding="utf-8")
     transcript_timing.write_quality_receipt(
         transcript,
@@ -4598,177 +4591,6 @@ def test_declared_local_audio_binds_its_local_media_quality_receipt(
     assert "transcript" not in undeclared["verified_evidence_sources"]
     # Audio binds transcript and timing receipts only.
     assert "delivery_video" not in declared["verified_evidence_sources"]
-
-
-def test_self_recorded_analysis_stays_fresh_when_scanning_public_video(
-    tmp_path: Path, apply_source_repairs, mutate_tracking_database, tracking_database
-) -> None:
-    stitch = _import_script(
-        str(SCRIPTS.parents[1] / "presentation-publisher/scripts/stitch-recording.py"),
-        "stitch_recording_for_ingress",
-    )
-    scan = _import_script(str(SCRIPTS / "scan-shownotes.py"), "scan_self_recorded")
-    vault = tmp_path / "vault"
-    audio = _declared_audio(vault, name="talk.wav")
-    transcript, _ = _audio_bound_transcript(vault, audio, name=SYNTHETIC_VIDEO_ID)
-    proxy_path = Path("recordings/talk-720p.mp4")
-    (vault / proxy_path).write_bytes(b"synthetic camera proxy")
-    proxy_receipt = stitch.rename_proxy(vault, proxy_path, SYNTHETIC_VIDEO_ID)
-    video_url = f"https://www.youtube.com/watch?v={SYNTHETIC_VIDEO_ID}"
-    site = tmp_path / "shownotes"
-    (site / "_talks").mkdir(parents=True)
-    talk = {
-        "schema_version": tracking_database.TALK_RECORD_SCHEMA_VERSION,
-        "filename": "synthetic-talk.md",
-        "title": "Synthetic Talk",
-        "conference": "TestConf",
-        "date": "2000-01-01",
-        "status": "pending",
-        "slide_source": "none",
-    }
-    database_path = vault / "tracking-database.json"
-    database_path.write_text(
-        json.dumps(
-            {
-                "schema_version": CURRENT_ROOT_SCHEMA_VERSION,
-                "config": current_tracking_config(
-                    shownotes={
-                        "enabled": True,
-                        "source": {
-                            "type": "local_jekyll",
-                            "path_or_url": str(site),
-                            "talks_subdir": "_talks",
-                        },
-                    }
-                ),
-                "talks": [talk],
-                "pptx_catalog": [],
-                "qr_codes": [],
-                "resources": [],
-                "thumbnails": [],
-                "confirmed_intents": [],
-                "improvement_goals": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    registered = {
-        **proxy_receipt,
-        "video_url": video_url,
-        "youtube_id": SYNTHETIC_VIDEO_ID,
-        "transcript_path": transcript.relative_to(vault).as_posix(),
-        "transcript_source": "whisper",
-    }
-    repair = vault / "source-plan.json"
-    repair.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "repairs": [
-                    {
-                        "filename": talk["filename"],
-                        "reason": "Register the private upload and timeline-matched local media",
-                        "expect": {field: {"$missing": True} for field in registered},
-                        "set": registered,
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    apply_source_repairs.execute(database_path, repair, apply=True)
-    database, _ = mutate_tracking_database.build_candidate(
-        json.loads(database_path.read_text(encoding="utf-8")),
-        [
-            {
-                "kind": "declare_local_audio",
-                "filename": talk["filename"],
-                "expect": {"audio_local_path": {"$missing": True}},
-                "audio_local_path": audio.relative_to(vault).as_posix(),
-                "declared_at": "2000-01-01T00:00:00Z",
-            }
-        ],
-    )
-    registered_talk = database["talks"][0]
-    roots = {
-        pattern_evidence.LOCAL_AUDIO_SOURCE_ROOTS_KEY: tracking_database.local_audio_declarations(
-            database
-        )
-    }
-
-    def evidence_context(record):
-        return pattern_evidence.build_evidence_context(
-            vault,
-            record,
-            source_roots=roots,
-            video_evidence_assessment=_TestVideoAssessment(),
-        )
-
-    def freshness(record):
-        return pattern_evidence.assess_persisted_pattern_evidence_freshness(
-            record,
-            vault_root=vault,
-            source_roots=roots,
-            video_evidence_assessment=_TestVideoAssessment(),
-        )
-
-    context = evidence_context(registered_talk)
-    assert context["verified_evidence_sources"] == {"delivery_video", "transcript"}
-    inspection, _, _ = pattern_evidence.canonicalize_source_inspection(
-        [
-            {"source": "delivery_video", "time_ranges": [[0.0, SYNTHETIC_DURATION]]},
-            {
-                "source": "transcript",
-                "line_ranges": [[1, context["transcript_line_count"]]],
-            },
-        ],
-        context,
-    )
-    registered_talk["status"] = "processed"
-    registered_talk["pattern_observations"] = {
-        "evidence_schema_version": 1,
-        "evidence_sources": ["delivery_video", "transcript"],
-        "source_inspection": inspection,
-        "patterns_detected": [],
-        "antipatterns_detected": [],
-    }
-    assert freshness(registered_talk) == ()
-    database_path.write_text(json.dumps(database), encoding="utf-8")
-    (site / "_talks" / str(talk["filename"])).write_text(
-        "---\nlayout: talk\n---\n# Synthetic Talk\n"
-        "**Conference:** TestConf\n**Date:** 2000-01-01\n"
-        f"**Video:** [Watch Video]({video_url})\n",
-        encoding="utf-8",
-    )
-
-    report = scan.execute(database_path, apply_requested=True)
-
-    assert report["entries"][0]["disposition"] == "unchanged"
-    assert report["database_written"] is False
-    after = json.loads(database_path.read_text(encoding="utf-8"))["talks"][0]
-    assert after["status"] == "processed"
-    assert evidence_context(after)["verified_evidence_sources"] == {
-        "delivery_video",
-        "transcript",
-    }
-    assert freshness(after) == ()
-
-    # The former post-publication repair left both inputs usable while
-    # invalidating the exact path and bytes cited in the saved inspection.
-    downloaded = (
-        vault / "slides-rebuild" / SYNTHETIC_VIDEO_ID / f"{SYNTHETIC_VIDEO_ID}.mp4"
-    )
-    downloaded.parent.mkdir(parents=True)
-    downloaded.write_bytes(b"synthetic YouTube rendition")
-    replaced = dict(after, video_local_path=downloaded.relative_to(vault).as_posix())
-    assert evidence_context(replaced)["verified_evidence_sources"] == {
-        "delivery_video",
-        "transcript",
-    }
-    assert {
-        "source_inspection[0]:artifact_owner_path_drift",
-        "source_inspection[0]:artifact_digest_mismatch",
-    } <= set(freshness(replaced))
 
 
 def test_declared_audio_whose_bytes_changed_no_longer_binds(tmp_path: Path) -> None:
