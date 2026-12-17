@@ -17,7 +17,6 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFont
 import pytest
-from yt_dlp import YoutubeDL
 
 from conftest import _import_script
 
@@ -30,44 +29,152 @@ prepare_mod = _import_script(str(SCRIPTS / "prepare-clip.py"), "prepare_clip")
 WORDS = "this is a short test of the caption highlight in the render".split()
 
 
-@pytest.mark.parametrize("step", [4, 6])
-def test_recording_download_selects_4k_and_best_audio(step):
+def _download_command(step, tmp_path, formats):
     skill = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
     instructions = skill.split(f"## Step {step} — ", 1)[1].split("## Step ", 1)[0]
     command = shlex.split(
         next(line for line in instructions.splitlines() if " -m yt_dlp " in line)
     )
-    formats = [
-        {"format_id": "aac", "ext": "m4a", "vcodec": "none", "acodec": "mp4a"},
-        {"format_id": "opus", "ext": "webm", "vcodec": "none", "acodec": "opus"},
-        {
-            "format_id": "avc",
-            "ext": "mp4",
-            "vcodec": "avc1",
-            "acodec": "none",
-            "height": 1080,
-        },
-        {
-            "format_id": "vp9",
-            "ext": "webm",
-            "vcodec": "vp9",
-            "acodec": "none",
-            "height": 2160,
-        },
-        {
-            "format_id": "8k",
-            "ext": "webm",
-            "vcodec": "vp9",
-            "acodec": "none",
-            "height": 4320,
-        },
+    info = tmp_path / "talk.json"
+    info.write_text(json.dumps({"id": "talk", "title": "Talk", "formats": formats}))
+    command[0] = sys.executable
+    command[command.index("-o") + 1] = str(tmp_path / "download.%(ext)s")
+    assert command.pop() == "<video_url>"
+    return [
+        *command,
+        "--ignore-config",
+        "--no-cache-dir",
+        "--load-info-json",
+        str(info),
     ]
-    with YoutubeDL({"merge_output_format": "mkv"}) as downloader:
-        select = downloader.build_format_selector(command[command.index("-f") + 1])
-        selected = list(
-            select({"formats": [dict(media, protocol="https") for media in formats]})
-        )
-    assert [media["format_id"] for media in selected] == ["vp9+opus"]
+
+
+def _format(name, video, audio, ext, **fields):
+    return dict(
+        format_id=name,
+        vcodec=video,
+        acodec=audio,
+        ext=ext,
+        url=f"https://example.invalid/{name}",
+        **fields,
+    )
+
+
+HD = _format("HD", "vp9", "none", "webm", height=1080, quality=8)
+UHD = _format("UHD", "vp9", "none", "webm", height=2160, quality=1)
+AV1 = _format("AV1", "av01", "none", "webm", height=2160)
+OVER_CAP = _format("8K", "vp9", "none", "webm", height=4320)
+COMBINED = _format("combined", "avc1", "mp4a", "mp4", height=2160, abr=64)
+OPUS = _format("audio-opus", "none", "opus", "webm", abr=200)
+AAC = _format("aac", "none", "mp4a", "m4a", abr=64)
+
+
+@pytest.mark.parametrize("step", [4, 6])
+@pytest.mark.parametrize(
+    ("formats", "expected"),
+    [
+        ([OVER_CAP, UHD, HD, OPUS, AAC], "UHD+audio-opus mkv"),
+        ([AV1, OPUS], "AV1+audio-opus mkv"),
+        ([COMBINED, OPUS, HD], "combined+audio-opus mkv"),
+        ([COMBINED], "combined mp4"),
+        ([UHD], "UHD webm"),
+    ],
+)
+def test_recording_download_formats(step, tmp_path, formats, expected):
+    result = subprocess.run(
+        [
+            *_download_command(step, tmp_path, formats),
+            "--simulate",
+            "--print",
+            "%(format_id)s %(ext)s",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert result.stdout.strip() == expected
+
+
+def _make_media(path, *options):
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", *options, "-t", "0.2", str(path)],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_merger_keeps_only_separate_audio(tmp_path):
+    combined = tmp_path / "combined.mp4"
+    audio = tmp_path / "audio.webm"
+    _make_media(
+        combined,
+        "-f",
+        "lavfi",
+        "-i",
+        "color=s=32x32",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+    )
+    _make_media(audio, "-f", "lavfi", "-i", "sine", "-c:a", "libopus")
+    formats = [dict(COMBINED, url=combined.as_uri()), dict(OPUS, url=audio.as_uri())]
+    subprocess.run(
+        [*_download_command(4, tmp_path, formats), "--enable-file-urls"],
+        check=True,
+        timeout=30,
+    )
+    result = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "json",
+            str(tmp_path / "download.mkv"),
+        ]
+    )
+    assert sorted(s["codec_name"] for s in json.loads(result)["streams"]) == [
+        "h264",
+        "opus",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("ext", "video", "audio", "expected"),
+    [
+        ("mp4", "libx264", "aac", True),
+        ("mov", "libx264", "aac", False),
+        ("mkv", "libx264", "aac", False),
+        ("mp4", "mpeg4", "aac", False),
+        ("mp4", "libx264", "mp3", False),
+        ("mp4", "libx264", None, None),
+    ],
+)
+def test_recording_probe(tmp_path, ext, video, audio, expected):
+    recording = tmp_path / f"source.{ext}"
+    sound = ["-f", "lavfi", "-i", "sine", "-c:a", audio] if audio else []
+    _make_media(recording, "-f", "lavfi", "-i", "color=s=32x32", *sound, "-c:v", video)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "probe-recording.py"), str(recording)],
+        capture_output=True,
+        timeout=30,
+    )
+    report = json.loads(result.stdout)
+    if expected is None:
+        assert result.returncode == 1
+        assert not report["ok"]
+        assert "Supply a recording with the talk audio" in report["error"]
+    else:
+        assert result.returncode == 0
+        assert report == {"ok": True, "passthrough": expected}
 
 
 @pytest.fixture(autouse=True)

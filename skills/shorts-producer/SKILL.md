@@ -39,23 +39,28 @@ diagnostics on stderr, exits 2 on a usage error, and on a refusal prints
 
 ## Step 1 — Resolve the interpreter
 
-Read `config.python_path` from `<vault_root>/tracking-database.json` and use
-that absolute path to validate the configuration. If the path is missing or
-unusable, repair it through `Skill(skill: "vault-ingress")`.
+Set `host_python` to the host's explicit absolute Python 3 interpreter path.
+Use it only to run the vault owner's bootstrap read.
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/screencast-recorder/scripts/resolve-interpreter.py" "<vault_root>"
+"{host_python}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" "<vault_root>/tracking-database.json"
 ```
 
-Stdout: `{"ok": true, "python_path", "vault_root", "database"}`. Use
-`python_path` for every command below. On exit 1, repair through
-`Skill(skill: "vault-ingress")`. Proceed immediately to Step 2.
+From the successful JSON report, take the absolute `database_path`, its
+parent as `vault_root`, the `sha256`, and `python_path` from the absolute path in
+`database.config.python_path`. Immediately repeat the read with that interpreter.
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" "<database_path>"
+```
+
+Require the same database path and SHA-256. If the generation changed,
+restart Step 1. If either read fails or the configured interpreter is missing,
+relative or unusable, report the error and direct the user to vault-ingress
+Step 1 for repair. Use the verified second report in Step 2 and `python_path`
+for every toolkit command below.
 
 ## Step 2 — Read the talk
-
-```bash
-"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" "<database>"
-```
 
 Find the talk the user named in `database.talks[]`. It must have `status`
 `processed`; otherwise finish here and tell the user to process it with
@@ -108,31 +113,33 @@ local recording, download `video_url` at the highest resolution offered up
 to 2160p, with any video codec and the best audio.
 
 ```bash
-"{python_path}" -m yt_dlp -f "bv*[height<=2160]+ba/b[height<=2160]" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
+"{python_path}" -m yt_dlp --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
 ```
 
 Use the final path printed by yt-dlp after it exits successfully. If the
-download stops with HTTP 403, tell the user to update yt-dlp in the vault
-runtime (`uv pip install --python "{python_path}" --upgrade yt-dlp`) and rerun
-the same download command with the same work folder so the partial file
-resumes. Finish here if the download fails.
+download stops with HTTP 403, invoke the vault-ingress
+[runtime repair](../vault-ingress/references/runtime-repair.md) with
+`reason_code=runtime_lane_unavailable`, lane `youtube-download`, and
+`database` set to the verified absolute database path. Install the toolkit
+requirements into the configured interpreter to restore the yt-dlp version
+pinned in the toolkit's `pyproject.toml`. After repair, retry once in the same
+work folder to resume the download. Report a remaining failure and finish here.
 
 Probe the local or downloaded recording.
 
 ```bash
-ffprobe -v error -show_entries format=format_name:stream=codec_type,codec_name -of json "<recording>"
+"{python_path}" "{speaker_toolkit_root}/skills/shorts-producer/scripts/probe-recording.py" "<recording>"
 ```
 
-Use an MP4 with H.264 video and AAC audio as is. Otherwise use the same
-conversion for either input and use `<work_dir>/talk-shorts.mp4` on success.
+On refusal, report the error and finish here. If the JSON report says
+`passthrough: true`, hand off the original H.264/AAC MP4. Otherwise convert
+the recording and use `<work_dir>/talk-shorts.mp4` on success.
 
 ```bash
-ffmpeg -y -i "<recording>" -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k "<work_dir>/talk-shorts.mp4"
+ffmpeg -y -i "<recording>" -map 0:V:0 -map 0:a:0 -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k "<work_dir>/talk-shorts.mp4"
 ```
 
-Allow time for a full 4K transcode. Issue #672 measured
-`h264_videotoolbox` at roughly 2× real-time speed at 4K and found
-`libx264 -crf 18` slower. If probing or conversion fails, report the error and
+Allow time for a full 4K transcode. If conversion fails, report the error and
 finish here.
 
 Invoke `Skill(skill: "talk-shorts")` with the recording, `conference` as the
@@ -151,17 +158,19 @@ ffmpeg; finish here and say so. Proceed immediately to Step 6.
 
 Set `<work_dir>` to the expanded absolute path of
 `~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/` and create it.
-When the user has a local recording of the talk, use it. Otherwise download
-the highest resolution offered up to 2160p, with any video codec and the best
-audio. The face crop is cut from this file.
+If neither a local recording nor `video_url` is available, ask the user for a
+local recording and finish here. Use the local recording if supplied. Otherwise
+download the highest resolution offered up to 2160p, with any video codec and
+the best audio. The face crop is cut from this file.
 
 ```bash
-"{python_path}" -m yt_dlp -f "bv*[height<=2160]+ba/b[height<=2160]" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
+"{python_path}" -m yt_dlp --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
 ```
 
 Use the final path printed by yt-dlp after it exits successfully. On failure,
-apply Step 4's download recovery guidance and finish here. Proceed immediately
-to Step 7 when the recording is available.
+follow Step 4’s download recovery guidance. Run Step 4’s recording probe on
+the local or downloaded file. On refusal, report the error and finish here.
+On success, use the recording directly and proceed to Step 7.
 
 ## Step 7 — Pick the takes
 
