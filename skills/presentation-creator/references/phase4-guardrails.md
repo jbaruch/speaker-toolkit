@@ -472,6 +472,17 @@ If there is no completed scoped review with counts, run the same script with
 
 Continue the toolkit editorial pass and report the reason for the skipped scan.
 
+## 15. Improvement Goal Coverage
+
+For an adaptation or revision, review the required items in the
+[improvement goal checklist](adapting.md#improvement-goal-checklist) against
+the current outline. Add an **Improvement goal coverage** section to the human
+guardrail summary before asking for outline approval and before any deck build.
+Report each applicable goal by ID as **addressed** with the chapter, slide,
+speaker note, or planned review step that addresses it, or **not addressed**
+with the specific gap. Surface gaps to the author for resolution and refresh
+the report after outline changes. If no goals apply, say so.
+
 ## Guardrail Summary Template
 
 Render this human summary from the JSON report after completing the agent-run checks.
@@ -499,6 +510,8 @@ GUARDRAIL CHECK — {talk title} — {date}
 [PASS/WARN] Emotion balance: {N}% analytical / {M}% emotional vs. {target}%
 [PASS/WARN/SKIP] Screening with critics: {scheduled / completed / not applicable}
 [PASS/WARN/FAIL/SKIP] AI writing patterns: {high} high, {medium} medium
+Improvement goal coverage (adaptations and revisions)
+- {goal_id} — {addressed | not addressed} — {outline evidence or gap}
 ================================================
 ```
 

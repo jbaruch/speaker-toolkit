@@ -588,3 +588,24 @@ def test_gate_runs_in_the_publish_composer() -> None:
     """The gate is worthless if nothing invokes it before a publish."""
     composer = (REPO_ROOT / "scripts" / "pre-publish-checks.sh").read_text()
     assert "check_skill_entrypoints.py" in composer
+
+
+def test_creator_routes_existing_talk_goals_from_intake_to_guardrails() -> None:
+    creator = REPO_ROOT / "skills" / "presentation-creator"
+    skill = (creator / "SKILL.md").read_text()
+    adapting = (creator / "references" / "adapting.md").read_text()
+    guardrails = (creator / "references" / "phase4-guardrails.md").read_text()
+    intake = skill.split("## Step 0", 1)[1].split("## Step 1", 1)[0]
+    revision = skill.split("## Step 4", 1)[1].split("## Step 5", 1)[0]
+
+    assert "adaptations and substantive revisions" in intake
+    assert "(references/adapting.md)" in intake
+    assert "Report improvement goal coverage" in revision
+    assert (
+        '"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/'
+        'read-tracking-database.py"' in adapting
+    )
+    assert "`database.improvement_goals`" in adapting
+    assert "`next-delivery.md`" in adapting
+    assert "**applies**" in adapting and "**does not apply**" in adapting
+    assert "{addressed | not addressed}" in guardrails
