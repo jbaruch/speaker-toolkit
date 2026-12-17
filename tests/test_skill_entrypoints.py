@@ -588,3 +588,78 @@ def test_gate_runs_in_the_publish_composer() -> None:
     """The gate is worthless if nothing invokes it before a publish."""
     composer = (REPO_ROOT / "scripts" / "pre-publish-checks.sh").read_text()
     assert "check_skill_entrypoints.py" in composer
+
+
+def test_creator_routes_existing_talk_goals_from_intake_to_guardrails() -> None:
+    creator = REPO_ROOT / "skills" / "presentation-creator"
+    skill = (creator / "SKILL.md").read_text()
+    adapting = (creator / "references" / "adapting.md").read_text()
+    guardrails = (creator / "references" / "phase4-guardrails.md").read_text()
+    intake = skill.split("## Step 0", 1)[1].split("## Step 1", 1)[0]
+    revision = skill.split("## Step 4", 1)[1].split("## Step 5", 1)[0]
+
+    assert "adaptations and substantive revisions" in intake
+    assert "(references/adapting.md)" in intake
+    assert "Report improvement goal coverage" in revision
+    assert (
+        '"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/'
+        'read-tracking-database.py"' in adapting
+    )
+    assert "`database.improvement_goals`" in adapting
+    assert "**applies**" in adapting and "**does not apply**" in adapting
+    assert "{addressed | not addressed}" in guardrails
+    assert '"{database}"' in adapting
+    assert "{vault_root}/tracking-database.json" not in adapting
+    for status in ("active", "improving", "stalled", "regressed"):
+        assert f"`{status}`" in adapting
+    assert "required" in adapting
+    coverage = guardrails.split("## 15. Improvement Goal Coverage", 1)[1].split(
+        "\n## ", 1
+    )[0]
+    assert "before any deck build" in coverage
+
+
+def _go_live_section() -> str:
+    delivery = (
+        REPO_ROOT / "skills" / "presentation-publisher" / "references" / "delivery.md"
+    ).read_text()
+    return delivery.split("## Go-Live Preparation Checklist", 1)[1]
+
+
+def _assert_go_live_goals(section: str) -> None:
+    assert "three strands" in section
+    assert "two strands" not in section
+    assert "**YOUR GOALS**" in section
+    assert "YOUR GOALS:" in section
+    assert (
+        '"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/'
+        'read-tracking-database.py"' in section
+    )
+    assert '"{database}"' in section
+    assert "{vault_root}/tracking-database.json" not in section
+    assert "PATH `python3`" in section
+    assert "`database.improvement_goals`" in section
+    assert "`target`" in section
+    assert "last measured value" in section
+    assert "`current_value`" in section
+    assert "not yet measured" in section
+    assert "**applies**" in section and "**does not apply**" in section
+    assert "next-delivery.md" not in section
+    for status in ("active", "improving", "stalled", "regressed"):
+        assert f"`{status}`" in section
+    for example in (
+        "target 1.7 per 10 minutes, last measured value 3.6",
+        "target one title treatment, 24 pt floor, standard footer, checked before export",
+        "target <sentence>",
+    ):
+        assert example in section
+
+
+def test_publisher_go_live_lists_applicable_goals() -> None:
+    _assert_go_live_goals(_go_live_section())
+
+
+def test_publisher_go_live_contract_fails_without_goals_strand() -> None:
+    stripped = _go_live_section().replace("YOUR GOALS", "DROPPED")
+    with pytest.raises(AssertionError):
+        _assert_go_live_goals(stripped)

@@ -24,9 +24,8 @@ another skill's `<name>/` as sibling `acr__jbaruch__speaker-toolkit__<name>/`.
 
 ## Step 0 — Select Entry
 
-A new talk starts here. For an adaptation, also read
-[adapting.md](references/adapting.md). Resume an existing outline at its first
-unfinished phase; preserve confirmed metadata and approvals.
+Start new talks here. Resume existing outlines at the first unfinished phase.
+Preserve confirmed metadata and approvals. Revisions run Step 4 before handoff.
 
 Forward independent requests with the talk directory and requested action:
 
@@ -47,7 +46,9 @@ Read [editorial-review.md](references/editorial-review.md) before drafting or
 revising text. Apply it in each authoring phase before presenting a draft.
 Read [phase0-intake.md](references/phase0-intake.md) to capture topic, audience,
 venue, and constraints. The vault's confirmed speaker intents govern style.
-Proceed immediately to Step 1.
+For adaptations and substantive revisions, read
+[adapting.md](references/adapting.md) and prepare its checklist before drafting.
+Proceed to Step 1 or the applicable resume phase.
 
 ## Step 1 — Distill Intent
 
@@ -97,7 +98,7 @@ Proceed immediately to Step 4.
 Read [phase4-guardrails.md](references/phase4-guardrails.md). Apply feedback,
 review changed prose, regenerate artifacts, and run both structural and
 speaker-aware checks. Preserve emitted recurrence records. Keep current-outline
-warnings contextual.
+warnings contextual. Report improvement goal coverage before approval.
 Flag intentional guardrail overrides without blocking them.
 
 After the author declares the outline done, invoke `Skill(skill: "cfp-writer")`

@@ -41,7 +41,7 @@ Read `publishing_process.additional_steps[]`. For each entry:
 
 ## Go-Live Preparation Checklist
 
-Before delivery, surface a delivery-readiness checklist composed of two strands:
+Before delivery, surface a delivery-readiness checklist composed of three strands:
 
 1. **Unobservable patterns** from [pattern-menu.md](../../presentation-creator/references/pattern-menu.md) (select phase `publishing`; open only relevant pattern files). These are patterns the vault
    **cannot score retroactively** because they involve pre-event logistics, hidden
@@ -52,8 +52,39 @@ Before delivery, surface a delivery-readiness checklist composed of two strands:
    and screen-blackout tactics. These *are* observable post-talk, but the speaker
    benefits from a pre-talk reminder regardless of the vault's ability to score them
    later.
+3. **YOUR GOALS** — every ongoing improvement goal that applies to this delivery.
+   Read them before building the checklist, through the same owner reader the
+   adaptation step uses. After the publishing runtime is resolved (see
+   [runtime-and-context.md](../../presentation-creator/references/runtime-and-context.md)),
+   run:
 
-Both strands matter for delivery quality and belong in the same checklist.
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" \
+     "{database}"
+   ```
+
+   `{python_path}` and `{database}` come from that runtime resolution. Do not
+   use a PATH `python3`, a path relative to the working directory, or a
+   vault-root tracking-database path in place of the emitted `{database}`.
+   On exit 0, read
+   `database.improvement_goals`. An absent array in a usable legacy snapshot
+   means there are no recorded goals. On exit 2, surface the reader's
+   diagnostic and resolve the read failure before presenting the checklist.
+
+   List every goal whose `status` is `active`, `improving`, `stalled`, or
+   `regressed`. Leave `achieved` and `retired` goals off the list. When this
+   workflow already adapted the talk, reuse the adaptation checklist's
+   **applies** and **does not apply** marks. Otherwise the speaker marks
+   applicability at go-live. Applicable goals are both this talk's own
+   next-delivery goals and general delivery goals.
+
+   Each line shows the goal's `target` and its last measured value. The last
+   measured value is the goal's `current_value`, written by vault-ingress
+   verification (`patch_improvement_goal_verification`) and not the fixed
+   `baseline_value`. When `current_value` is missing or empty, write
+   `not yet measured`.
+
+All three strands matter for delivery quality and belong in the same checklist.
 
 ```
 GO-LIVE CHECKLIST — {talk title}
@@ -108,6 +139,11 @@ AVOID:
 [ ] Laser Weapons — don't wave the pointer; use built-in highlights
 [ ] Bunker — step out from behind the podium
 [ ] Backchannel — don't monitor social media during the talk
+
+YOUR GOALS:
+[ ] 'right?' tag: target 1.7 per 10 minutes, last measured value 3.6
+[ ] slides: target one title treatment, 24 pt floor, standard footer, checked before export; last measured value not yet measured
+[ ] say the core idea out loud: target <sentence>; last measured value not yet measured
 
 POST-EVENT:
 [ ] Crucible — record feedback and the concrete revisions made before the next delivery
