@@ -91,7 +91,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from footer_stamp import FRAME_RE, FooterStampError, reserved_strip_pct
+from build_frames import EXT_MIME_MAP, MIME_EXTENSIONS, build_frames
+from footer_stamp import FooterStampError, reserved_strip_pct
 from image_lane_contract import ImageLaneError
 from image_provider import (
     ImageProviderOptions,
@@ -269,15 +270,6 @@ POSTER_NO_INVENTED_TEXT = (
     SCENE_TEXT_LIMIT
     + " Leave writing surfaces blank or use only these declared strings."
 )
-
-# The first extension is the output spelling; discovery accepts every alias.
-_MIME_EXTENSIONS = {
-    "image/jpeg": (".jpg", ".jpeg"),
-    "image/png": (".png",),
-    "image/webp": (".webp",),
-    "image/gif": (".gif",),
-}
-_EXT_MIME_MAP = {ext: mime for mime, exts in _MIME_EXTENSIONS.items() for ext in exts}
 
 _VERSION_RE = re.compile(r"-v(\d+)\.\w+$")  # match file basenames only
 
@@ -887,7 +879,7 @@ def _read_base_geometry(image_path, image_bytes=None):
 
 def find_base_image(output_dir, slide_num):
     """Find the unversioned base image for a slide, or None."""
-    for ext in _EXT_MIME_MAP:
+    for ext in EXT_MIME_MAP:
         candidate = os.path.join(output_dir, f"slide-{slide_num:02d}{ext}")
         if os.path.isfile(candidate):
             return candidate
@@ -919,7 +911,7 @@ def select_edit_input(output_dir, slide_num, source=None):
         os.path.basename(f)
         for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
         if _VERSION_RE.search(os.path.basename(f))
-        and os.path.splitext(f)[1].lower() in _EXT_MIME_MAP
+        and os.path.splitext(f)[1].lower() in EXT_MIME_MAP
         and os.path.isfile(f)
         and os.path.getmtime(f) > base_mtime
     )
@@ -985,12 +977,12 @@ def next_version(output_dir, slide_num):
 
 def mime_to_ext(mime_type):
     """Convert MIME type to file extension."""
-    return _MIME_EXTENSIONS.get(mime_type, (".png",))[0]
+    return MIME_EXTENSIONS.get(mime_type, (".png",))[0]
 
 
 def ext_to_mime(ext):
     """Convert file extension to MIME type."""
-    return _EXT_MIME_MAP.get(ext.lower(), "image/jpeg")
+    return EXT_MIME_MAP.get(ext.lower(), "image/jpeg")
 
 
 # --- Shared Setup ---
@@ -2613,20 +2605,6 @@ def run_edit(outline_path, slide_num, edit_prompt, *, source=None, lane_options=
     )
 
 
-def build_frames(directory, slide):
-    frames = {}
-    for path in Path(directory).glob(f"slide-{slide:02d}-build-*"):
-        match = FRAME_RE.fullmatch(path.name)
-        if match and path.suffix.lower() in _EXT_MIME_MAP and path.is_file():
-            index = int(match[1])
-            if index in frames:
-                sys.exit(
-                    f"Move duplicate frames {frames[index]} or {path} aside first."
-                )
-            frames[index] = path
-    return frames
-
-
 @contextmanager
 def _slide_build_lock(directory, slide):
     lock = Path(directory) / f".slide-{slide:02d}-shift.lock"
@@ -2693,14 +2671,16 @@ def _shift_locked_frames(directory, slide, first, direction):
 def _check_frame_destination(frames, step, destination):
     existing = frames.get(step)
     if existing and existing.name != Path(destination).name:
-        sys.exit(f"Move {existing} aside before rendering {destination}.")
+        sys.exit(
+            f"Move {existing} aside (e.g. to {existing}.bak) before rendering {destination}."
+        )
 
 
 _PLATE_SCHEMA_VERSION = 1
 
 
 def _master_plate(master_path, master, variants, directory, num, render, edit):
-    """Read or replace the slide's single empty plate under the build lock."""
+    """Prepare a staged plate on full builds or read the published cache on repairs."""
     plate = Path(directory) / f".slide-{num:02d}-empty.png"
     sidecar = plate.with_suffix(".json")
     metadata = {
@@ -2749,23 +2729,43 @@ def _master_plate(master_path, master, variants, directory, num, render, edit):
             prior = Path(scratch) / f"{i}.png"
             prior.write_bytes(data)
             time.sleep(RATE_LIMIT_DELAY)
-        # Stage beside the destinations so replacements stay atomic across volumes.
-        staged_plate = plate.with_suffix(".png.tmp")
-        staged_sidecar = sidecar.with_suffix(".json.tmp")
-        try:
-            shutil.copyfile(prior, staged_plate)
-            staged_sidecar.write_text(json.dumps(metadata), encoding="utf-8")
-            # An interrupted publication must leave a cache miss.
-            sidecar.unlink(missing_ok=True)
-            staged_plate.replace(plate)
-            staged_sidecar.replace(sidecar)
-        finally:
-            staged_plate.unlink(missing_ok=True)
-            staged_sidecar.unlink(missing_ok=True)
-    for old_plate in plate.parent.glob(f"{plate.stem}-*.png"):
+        shutil.copyfile(prior, plate)
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+    return plate
+
+
+def _publish_build(staging, directory, num, selected_steps, plate):
+    """Validate the complete slide, including provider-chosen frame extensions."""
+    existing = build_frames(directory, num)
+    staged = build_frames(staging, num)
+    for step, source in staged.items():
+        destination = directory / source.name
+        _check_frame_destination(existing, step, destination)
+        if selected_steps is not None and step in existing:
+            sys.exit(f"Move {destination} to {destination}.bak before rendering.")
+
+    for source in staging.iterdir():
+        destination = directory / source.name
+        if os.path.lexists(destination) and not destination.is_file():
+            sys.exit(f"Move {destination} to {destination}.bak before rendering.")
+
+    for source in staged.values():
+        dest = directory / source.name
+        if selected_steps is None:
+            source.replace(dest)
+        else:
+            os.link(source, dest)  # Preserve exclusive creation for selected frames.
+
+    if plate is None or selected_steps is not None:
+        return
+    sidecar = plate.with_suffix(".json")
+    # An interruption between plate and metadata must leave a cache miss.
+    (directory / sidecar.name).unlink(missing_ok=True)
+    plate.replace(directory / plate.name)
+    sidecar.replace(directory / sidecar.name)
+    for old_plate in directory.glob(f"{plate.stem}-*.png"):
         if re.fullmatch(r"[0-9a-f]{64}", old_plate.stem.removeprefix(f"{plate.stem}-")):
             old_plate.unlink()
-    return plate
 
 
 def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
@@ -2813,7 +2813,13 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
 
     for slide in to_build:
         num = slide["slide_num"]
-        with _slide_build_lock(builds_dir, num):
+        with (
+            _slide_build_lock(builds_dir, num),
+            tempfile.TemporaryDirectory(
+                dir=builds_dir, prefix=f".slide-{num:02d}-"
+            ) as scratch,
+        ):
+            staging = Path(scratch)
             builds = slide["builds"]
             steps = builds["steps"]
 
@@ -2854,7 +2860,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 if occupied:
                     sys.exit(
                         f"Slide {num}: selected frames already exist: {', '.join(occupied)}. "
-                        "Move the frames aside or use --shift-frames before rendering."
+                        "Move the frames aside or use --shift-frames before rendering. To keep a backup, append .bak to its name."
                     )
                 edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
                 for step in edit_steps:
@@ -2967,7 +2973,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             # the source extension — base images may be .jpg / .png / .webp
             # depending on the generating vendor.
             if final_dest and full_image:
-                shutil.copy2(full_image, final_dest)
+                shutil.copy2(full_image, staging / Path(final_dest).name)
                 print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
 
             plate = None
@@ -2977,7 +2983,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                     full_image,
                     master_bytes,
                     variants,
-                    builds_dir,
+                    staging if selected_steps is None else builds_dir,
                     num,
                     selected_steps is None,
                     lambda path, desc, region: edit_image(
@@ -3047,19 +3053,18 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
 
                 ext = mime_to_ext(result)
                 filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
-                filepath = os.path.join(builds_dir, filename)
-                # Unmasked edits can report their extension only after rendering.
-                _check_frame_destination(frames, step_num, filepath)
-                with open(filepath, "xb" if selected_steps is not None else "wb") as f:
-                    f.write(image_bytes)
+                filepath = staging / filename
+                filepath.write_bytes(image_bytes)
                 size_kb = len(image_bytes) / 1024
                 print(f"OK ({size_kb:.0f} KB)")
 
                 # Use this step's output as input for the next (earlier) step
-                prev_image = filepath
+                prev_image = str(filepath)
 
                 if "frame" not in step:
                     time.sleep(RATE_LIMIT_DELAY)
+            else:
+                _publish_build(staging, Path(builds_dir), num, selected_steps, plate)
 
         print()
 

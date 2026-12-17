@@ -23,18 +23,12 @@ Every image edit prompt MUST include:
 The `--edit` and `--fix` commands auto-append #1 and #2, but #3 must always
 be added manually.
 
-`--build` reads #3 from each build step's description (the erase instruction
-carries its own `Keep ...` list — see the Edit-Prompt Authoring section of
-[builds.md](builds.md) for the authoring format). It
-validates that every erase step contains a `Keep` clause and skips the slide
-with an error if any step is missing one — component #3 is never silently
-dropped.
-
-Each build step's description is passed verbatim to the image editor as the
-edit prompt — phrase it as a removal, never as the resulting state. An additive
-or end-state description ("the CI server appears") contradicts component #1
-(`DO NOT add any new elements`, auto-appended); the editor obeys the suffix and
-the element survives instead of being erased.
+`--build` sends the `erase` field to the image editor. Use `desc` to describe
+the visible frame. In `erase`, name the element to remove and include a
+`Keep ...` clause for the elements to preserve. The generator checks this
+clause for each erase step and each station used to prepare the empty plate.
+Named `frame` steps bypass the editor. They use the empty plate directly or
+restore the named station from the master. See [build authoring](builds.md).
 
 ## Style-Anchor Discipline
 
@@ -107,8 +101,11 @@ Don't:
   shortlisted. Tiers and the build-editability ranking:
   [model_registry.py](../scripts/model_registry.py) (`edit` attribute comment).
 
-Naming convention: `builds/slide-NN-build-MM.jpg` where `MM` is the stage
-index (`00` is empty, `01` adds the first element, etc.).
+Frames use `builds/slide-NN-build-MM.<ext>`, where `MM` is the stage index.
+Provider edits take their extension from the output MIME type, composited
+frames use PNG, and the full-image copy keeps its source extension. Frame 00
+is empty in an ordinary chain. A walk-around starts with its declared frame,
+which can show a station.
 
 For checklists or progressive-state slides (e.g., a form filling in across
 multiple slides), use the same approach: take the most-complete version as

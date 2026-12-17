@@ -3244,10 +3244,13 @@ def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, sel
         assert set(builds.iterdir()) == {full, middle}
     else:
         gi.main()
+        staged_middle = Path(calls[2][0])
+        assert staged_middle.name == "slide-60-build-01.png"
+        assert not staged_middle.exists()
         assert [(Path(call[0]), call[1]) for call in calls] == [
             (full, "Erase 3. Keep title."),
             (middle, "Erase 1. Keep title."),
-            (builds / "slide-60-build-01.png", "Erase 0. Keep title."),
+            (staged_middle, "Erase 0. Keep title."),
         ]
         assert (builds / "slide-60-build-00.png").read_bytes() == b"x"
     assert full.read_bytes() == b"approved full"
@@ -3712,3 +3715,68 @@ def test_legacy_build_bytes_survive_restamp(
     assert len(before) == 4
     assert gi.outline_schema.migrate_outline(path)["to"] == 7
     assert render() == before
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["ordinary", "walk-around"])
+def test_late_extension_conflict_preserves_whole_slide(
+    generate_illustrations, monkeypatch, tmp_path, walk
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide["builds"] = [
+        {"step": 0, "desc": "Start", "erase": "Erase console. Keep walls."},
+        {"step": 1, "desc": "Middle", "erase": "Erase sign. Keep walls."},
+        {"step": 2, "desc": "End"},
+    ]
+    if walk:
+        slide["master"] = {
+            "variants": [
+                {
+                    "id": "left",
+                    "erase_region": [0, 0, 0.5, 1],
+                    "erase": "Erase left. Keep walls.",
+                }
+            ]
+        }
+        slide["builds"][2]["frame"] = "left"
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    builds = tmp_path / "illustrations" / "builds"
+    builds.mkdir(parents=True)
+    base = builds.parent / "slide-02.png"
+    Image.new("RGB", (8, 6), "red").save(base)
+    originals = {f"slide-02-build-{i:02d}.png": bytes([i]) for i in range(3)}
+    if walk:
+        originals.update(
+            {
+                ".slide-02-empty.png": b"old plate",
+                ".slide-02-empty.json": b"old metadata",
+            }
+        )
+    for name, content in originals.items():
+        (builds / name).write_bytes(content)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda prior, desc, *args, **kw: (
+            base.read_bytes(),
+            "image/jpeg" if desc.startswith("Erase console") else "image/png",
+        ),
+    )
+    with pytest.raises(SystemExit, match="slide-02-build-00.jpg"):
+        gi.run_build(path, "2")
+    assert {p.name: p.read_bytes() for p in builds.iterdir()} == originals
+
+
+def test_illustration_rules_describe_build_authoring_contract():
+    rules = (
+        Path(__file__).resolve().parents[1]
+        / "skills/illustrations/references/illustration-rules.md"
+    ).read_text()
+    assert "each build step's description" not in rules.lower()
+    assert "slide-NN-build-MM.<ext>" in rules
+    assert "walk-around" in rules.lower()
+    assert "named" in rules.lower() and "`frame`" in rules

@@ -600,3 +600,23 @@ def test_the_split_manifest_still_packs_for_expand_builds(
     parent, note, _frames = packed.split(chr(31))
     assert parent == "6"
     assert note == MONKEY_SCRIPT[-1]["line"]
+
+
+def test_manifest_ignores_backup_and_refuses_duplicate_frame(
+    build_expansion_manifest, tmp_path
+):
+    slides = [s for s in DEFAULT_SLIDES if s["n"] == 7]
+    outline = _make_outline(tmp_path, slides)
+    builds = tmp_path / "builds"
+    _make_frames(builds, 7, 4)
+    frame = builds / "slide-07-build-01.jpg"
+    backup = frame.with_suffix(".bak")
+    frame.rename(backup)
+    with pytest.raises(SystemExit, match="missing build frame"):
+        build_expansion_manifest.build_manifest(outline, builds)
+    frame.write_bytes(backup.read_bytes())
+    manifest = build_expansion_manifest.build_manifest(outline, builds)
+    assert manifest["builds"][0]["frames"][1] == str(frame)
+    frame.with_suffix(".png").write_bytes(frame.read_bytes())
+    with pytest.raises(SystemExit, match="duplicate frames"):
+        build_expansion_manifest.build_manifest(outline, builds)
