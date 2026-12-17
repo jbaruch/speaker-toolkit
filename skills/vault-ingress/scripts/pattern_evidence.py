@@ -547,7 +547,7 @@ def validate_registered_video_locator(
             "io": "Check that the file is readable by this user (permissions, "
             "hydrated if cloud-backed) and retry.",
         }.get(
-            failure_kind or "",
+            failure_kind if isinstance(failure_kind, str) else "",
             "Retry; if it fails again, run check-runtime.py --lanes "
             "core,source-video --require-lanes core,source-video and repair the "
             "failed lane.",
