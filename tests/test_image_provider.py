@@ -658,7 +658,10 @@ def test_build_uses_previous_native_edit_or_refuses_masked_cli(
         assert not (tmp_path / "builds" / "slide-60-build-00.png").exists()
     else:
         gi.run_build("ignored.yaml", "60", lane_options=options)
-        assert seen == [str(source), str(tmp_path / "builds" / "slide-60-build-01.png")]
+        first_input, second_input = map(Path, seen)
+        assert first_input == source
+        assert second_input.name == "slide-60-build-01.png"
+        assert not second_input.exists()  # Staged input was consumed and cleaned up.
         assert (tmp_path / "builds" / "slide-60-build-00.png").read_bytes() == png
     assert source.read_bytes() == png
 

@@ -3244,10 +3244,13 @@ def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, sel
         assert set(builds.iterdir()) == {full, middle}
     else:
         gi.main()
+        staged_middle = Path(calls[2][0])
+        assert staged_middle.name == "slide-60-build-01.png"
+        assert not staged_middle.exists()
         assert [(Path(call[0]), call[1]) for call in calls] == [
             (full, "Erase 3. Keep title."),
             (middle, "Erase 1. Keep title."),
-            (builds / "slide-60-build-01.png", "Erase 0. Keep title."),
+            (staged_middle, "Erase 0. Keep title."),
         ]
         assert (builds / "slide-60-build-00.png").read_bytes() == b"x"
     assert full.read_bytes() == b"approved full"
@@ -3489,3 +3492,291 @@ def test_shift_approved_frames(
     shift(1, "down")
     assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
     assert set(builds.iterdir()) == {a, second}
+
+
+def test_walk_frames_and_selective_repair(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    variants = [
+        {
+            "id": "left",
+            "erase_region": [0.03, 0.1, 0.29, 0.9],
+            "erase": "Erase left. Keep room.",
+        },
+        {
+            "id": "right",
+            "erase_region": [0.64, 0.1, 0.96, 0.9],
+            "erase": "Erase right. Keep room.",
+        },
+    ]
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide.update(
+        master={"variants": variants},
+        builds=[
+            {"step": 0, "desc": "Start", "erase": "Erase console. Keep room."},
+            {"step": 1, "desc": "Room", "frame": "empty"},
+            {"step": 2, "desc": "Before walk", "erase": "Erase console. Keep left."},
+            {"step": 3, "desc": "Walk", "frame": "left"},
+            {"step": 4, "desc": "Finish", "frame": "right"},
+        ],
+    )
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    num = slide["n"]
+    out = tmp_path / "illustrations"
+    out.mkdir()
+    base = out / f"slide-{num:02d}.png"
+    Image.new("RGB", (19, 13), "red").save(base)
+    blank = io.BytesIO()
+    Image.new("RGB", (19, 13), "blue").save(blank, format="PNG")
+    calls = []
+
+    def edit(prior, desc, *args, erase_region, **kwargs):
+        calls.append((Path(prior).read_bytes(), desc))
+        if erase_region:
+            return gi.composite_region(prior, blank.getvalue(), erase_region)
+        return Path(prior).read_bytes(), "image/png"
+
+    monkeypatch.setattr(gi, "edit_image", edit)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    gi.run_build(path, str(num))
+    frames = gi.build_frames(out / "builds", num)
+    assert set(frames) == set(range(5))
+    assert [desc for _, desc in calls] == [v["erase"] for v in variants] + [
+        "Erase console. Keep left.",
+        "Erase console. Keep room.",
+    ]
+    assert calls[0][0] == base.read_bytes()
+    left_erased, _ = gi.composite_region(
+        base, blank.getvalue(), variants[0]["erase_region"]
+    )
+    right_erased, _ = gi.composite_region(
+        base, blank.getvalue(), variants[1]["erase_region"]
+    )
+    assert calls[1][0] == left_erased
+    assert frames[4].read_bytes() == left_erased
+    assert calls[2][0] == frames[3].read_bytes() == right_erased
+    assert calls[3][0] == frames[1].read_bytes()
+    assert (
+        frames[1].read_bytes()
+        == gi.composite_region(
+            frames[4], blank.getvalue(), variants[1]["erase_region"]
+        )[0]
+    )
+
+    frames[4].unlink()
+    gi.run_build(path, str(num), selected_steps={4})
+    assert frames[4].read_bytes() == left_erased
+    with pytest.raises(SystemExit, match="already exist"):
+        gi.run_build(path, str(num), selected_steps={4})
+    assert len(calls) == 4
+
+    old_final = frames[4].with_suffix(".jpg")
+    frames[4].rename(old_final)
+    with pytest.raises(SystemExit, match=f"Move .*{old_final.name} aside"):
+        gi.run_build(path, str(num))
+    assert old_final.read_bytes() == left_erased
+    assert not frames[4].exists()
+    assert len(calls) == 4
+
+
+def test_walk_build_uses_one_master_snapshot_and_replaces_cache(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    variant = {
+        "id": "left",
+        "erase_region": [0, 0, 0.5, 1],
+        "erase": "Erase left. Keep room.",
+    }
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide.update(
+        master={"variants": [variant]},
+        builds=[{"step": 0, "desc": "Visit left", "frame": "left"}],
+    )
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    num = slide["n"]
+    out = tmp_path / "illustrations"
+    builds = out / "builds"
+    builds.mkdir(parents=True)
+    base = out / f"slide-{num:02d}.png"
+    Image.new("RGB", (8, 6), "red").save(base)
+    blank = io.BytesIO()
+    Image.new("RGB", (8, 6), "white").save(blank, format="PNG")
+    old_plate = builds / f".slide-{num:02d}-empty-{'a' * 64}.png"
+    old_plate.write_bytes(b"legacy plate")
+    plate = builds / f".slide-{num:02d}-empty.png"
+    sidecar = plate.with_suffix(".json")
+    frame = builds / f"slide-{num:02d}-build-00.png"
+    calls = []
+
+    def edit(prior, desc, *args, erase_region, **kwargs):
+        if not calls:
+            Image.new("RGB", (8, 6), "blue").save(base)
+        calls.append(desc)
+        return gi.composite_region(prior, blank.getvalue(), erase_region)
+
+    monkeypatch.setattr(gi, "edit_image", edit)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    gi.run_build(path, str(num))
+    with Image.open(frame) as image:
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+        assert image.getpixel((7, 0)) == (255, 0, 0)
+    assert set(builds.iterdir()) == {plate, sidecar, frame}
+
+    frame.unlink()
+    with pytest.raises(SystemExit, match="render the full build"):
+        gi.run_build(path, str(num), selected_steps={0})
+    gi.run_build(path, str(num))
+    with Image.open(frame) as image:
+        assert image.getpixel((7, 0)) == (0, 0, 255)
+    assert set(builds.iterdir()) == {plate, sidecar, frame}
+    metadata = json.loads(sidecar.read_text())
+    assert metadata["schema_version"] == 1
+    assert metadata["plate"] == plate.name
+    metadata["schema_version"] = 2
+    sidecar.write_text(json.dumps(metadata))
+    frame.unlink()
+    with pytest.raises(SystemExit, match="render the full build"):
+        gi.run_build(path, str(num), selected_steps={0})
+    assert len(calls) == 2
+
+    variant["erase"] = "Erase the left station."
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    with pytest.raises(SystemExit, match="1"):
+        gi.run_build(path, str(num))
+    assert "station left: Erase the left station." in capsys.readouterr().err
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "change,match",
+    [
+        ({"id": "left"}, "unique"),
+        ({"id": "empty"}, "reserved"),
+        ({"erase_region": [0.1, 0, 0.8, 1]}, "overlap"),
+        ({"erase_region": [0.5, 0, 1.1, 1]}, "normalized"),
+    ],
+)
+def test_master_rejects_invalid_stations(generate_illustrations, change, match):
+    station = {
+        "id": "left",
+        "erase": "Erase left. Keep room.",
+        "erase_region": [0, 0, 0.3, 1],
+    }
+    other = {**station, "id": "right", "erase_region": [0.6, 0, 1, 1], **change}
+    with pytest.raises(ValueError, match=match):
+        generate_illustrations.outline_schema.BuildMaster.model_validate(
+            {"variants": [station, other]}
+        )
+
+
+def test_legacy_build_bytes_survive_restamp(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    data = copy.deepcopy(_FIXTURE_DATA)
+    path = tmp_path / "outline.yaml"
+    data["schema_version"] = 6
+    for step in data["slides"][1]["builds"][:-1]:
+        step["erase"] = f"Erase terminal {step['step']}. Keep the room."
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    output = tmp_path / "illustrations"
+    output.mkdir()
+    (output / "slide-02.jpg").write_bytes(b"legacy base")
+
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda path, desc, *args, **kwargs: (
+            Path(path).read_bytes() + desc.encode(),
+            "image/png",
+        ),
+    )
+
+    def render():
+        gi.run_build(path, "2")
+        frames = gi.build_frames(output / "builds", 2)
+        result = {frame.name: frame.read_bytes() for frame in frames.values()}
+        for frame in frames.values():
+            frame.unlink()
+        return result
+
+    before = render()
+    assert before["slide-02-build-03.jpg"] == b"legacy base"
+    assert len(before) == 4
+    assert gi.outline_schema.migrate_outline(path)["to"] == 7
+    assert render() == before
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["ordinary", "walk-around"])
+def test_late_extension_conflict_preserves_whole_slide(
+    generate_illustrations, monkeypatch, tmp_path, walk
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide["builds"] = [
+        {"step": 0, "desc": "Start", "erase": "Erase console. Keep walls."},
+        {"step": 1, "desc": "Middle", "erase": "Erase sign. Keep walls."},
+        {"step": 2, "desc": "End"},
+    ]
+    if walk:
+        slide["master"] = {
+            "variants": [
+                {
+                    "id": "left",
+                    "erase_region": [0, 0, 0.5, 1],
+                    "erase": "Erase left. Keep walls.",
+                }
+            ]
+        }
+        slide["builds"][2]["frame"] = "left"
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    builds = tmp_path / "illustrations" / "builds"
+    builds.mkdir(parents=True)
+    base = builds.parent / "slide-02.png"
+    Image.new("RGB", (8, 6), "red").save(base)
+    originals = {f"slide-02-build-{i:02d}.png": bytes([i]) for i in range(3)}
+    if walk:
+        originals.update(
+            {
+                ".slide-02-empty.png": b"old plate",
+                ".slide-02-empty.json": b"old metadata",
+            }
+        )
+    for name, content in originals.items():
+        (builds / name).write_bytes(content)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda prior, desc, *args, **kw: (
+            base.read_bytes(),
+            "image/jpeg" if desc.startswith("Erase console") else "image/png",
+        ),
+    )
+    with pytest.raises(SystemExit, match="slide-02-build-00.jpg"):
+        gi.run_build(path, "2")
+    assert {p.name: p.read_bytes() for p in builds.iterdir()} == originals
+
+
+def test_illustration_rules_describe_build_authoring_contract():
+    rules = (
+        Path(__file__).resolve().parents[1]
+        / "skills/illustrations/references/illustration-rules.md"
+    ).read_text()
+    assert "each build step's description" not in rules.lower()
+    assert "slide-NN-build-MM.<ext>" in rules
+    assert "walk-around" in rules.lower()
+    assert "named" in rules.lower() and "`frame`" in rules
