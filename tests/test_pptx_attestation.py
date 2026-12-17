@@ -176,7 +176,9 @@ def test_swapped_bytes_block_even_an_automatic_match(vault, preflight_vault, tal
     assert sweep.execute(vault)["rows"][0]["verdict"] == "review_required"
 
 
-@pytest.mark.parametrize("case", ["uncataloged", "scoped-out", "cataloged", "edeadlk"])
+@pytest.mark.parametrize(
+    "case", ["uncataloged", "scoped-out", "cataloged", "unbound", "edeadlk"]
+)
 def test_online_only_attestation_source_blocks_preflight(
     vault, preflight_vault, monkeypatch, capsys, case
 ):
@@ -187,6 +189,9 @@ def test_online_only_attestation_source_blocks_preflight(
 
     from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
 
+    if case == "unbound":
+        apply(vault, decision(vault, None))
+        apply(vault, catalog(vault)["mutation_plan"])
     db = apply(vault, decision(vault))
     scope = []
     if case in {"scoped-out", "cataloged"}:
@@ -194,6 +199,8 @@ def test_online_only_attestation_source_blocks_preflight(
         assert db["pptx_catalog"][0]["talk_filename"] == OTHER_TALK["filename"]
         if case == "scoped-out":
             scope = ["--filename", TALK["filename"]]
+    elif case == "unbound":
+        assert db["pptx_catalog"][0]["talk_filename"] is None
     else:
         assert db["pptx_catalog"] == []
     original_stat, original_open = os.stat, os.open
@@ -221,10 +228,11 @@ def test_online_only_attestation_source_blocks_preflight(
 
     assert preflight_vault.main([str(vault), *scope]) == 1
     report = json.loads(capsys.readouterr().out)
+    active_index = len(db["pptx_attestations"]) - 1
     [finding] = [
         item
         for item in report["findings"]
-        if item["field"] == "pptx_attestations[0].source_identity"
+        if item["field"] == f"pptx_attestations[{active_index}].source_identity"
     ]
     assert finding["severity"] == "blocking"
     assert finding["code"] == "artifact_dataless"
@@ -235,6 +243,15 @@ def test_online_only_attestation_source_blocks_preflight(
     assert inventory["total_bytes"] == (
         0 if case == "edeadlk" else (vault / DECK).stat().st_size
     )
+    assert inventory["talk_count"] == 1
+    assert inventory["artifacts"][0]["filenames"] == [OTHER_TALK["filename"]]
+    assert inventory["artifacts"][0]["sources"] == ["pptx"]
+    if case == "unbound":
+        assert any(
+            item["code"] == "artifact_dataless"
+            and item["field"].startswith("pptx_catalog[")
+            for item in report["findings"]
+        )
     assert inventory["artifacts"][0]["artifact_path"] == str(vault / DECK)
     assert all(item["code"] != "pptx_attestation_lapsed" for item in report["findings"])
 

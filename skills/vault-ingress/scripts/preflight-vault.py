@@ -537,15 +537,26 @@ class VaultPreflight:
             if id(decision) not in active_decision_ids:
                 continue
             key = deck_locator_key(path, source)
-            if key not in unavailable_decks:
+            talk_filename = decision.get("talk_filename")
+            if key in unavailable_decks and talk_filename is not None:
+                cached = unavailable_decks[key]
+                attested_artifacts = [
+                    {**artifact, "filenames": [talk_filename], "sources": ["pptx"]}
+                    for artifact in cached["artifacts"]
+                    if "pptx" in artifact["sources"]
+                ]
+                inventory = summarize_cloud_artifacts(
+                    (), inventories=(cached, {"artifacts": attested_artifacts})
+                )
+                self.pptx_inventories.append(inventory)
+                unavailable_decks[key] = inventory
+            elif key not in unavailable_decks:
                 try:
                     observations[path] = observed_source_fingerprint(
                         path, source, refuse_dataless=True
                     )
                 except ArtifactDatalessError as exc:
-                    inventory = summarize_dataless_pptx(
-                        exc, filename=decision.get("talk_filename")
-                    )
+                    inventory = summarize_dataless_pptx(exc, filename=talk_filename)
                     self.pptx_inventories.append(inventory)
                     unavailable_decks[key] = inventory
             if key in unavailable_decks:
