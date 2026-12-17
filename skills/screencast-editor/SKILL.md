@@ -214,16 +214,18 @@ ask the user to confirm it. Finish here; resume at Step 16 when confirmed.
 ## Step 16 — Compose the thumbnail
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/screencast-editor/scripts/compose-thumbnail.py" --slide-image thumb/<screen-frame>.png --speaker-photo <photo> --title "<TITLE>" --aesthetic <photo|comic_book> --vault <vault_root> --output thumbnail.png
+"{python_path}" "{speaker_toolkit_root}/skills/screencast-editor/scripts/compose-thumbnail.py" --slide-image thumb/<screen-frame>.png --speaker-photo <photo> --title "<TITLE>" --aesthetic <photo|comic_book> [--expression "<text>"] --vault <vault_root> --output thumbnail.png
 ```
 
 It runs the illustrations thumbnail generator. Stdout: `{"thumbnail",
 "format", "width", "height", "bytes"}`; a JPEG fallback is renamed to `.jpg`,
 and the generator's progress goes to stderr. Exit 1 means the generator failed
 or wrote no image; exit 2 includes a title over the word limit. Choose the
-aesthetic by the rule's precedence and read the result. Ask the user to approve
-it. Finish here; resume at Step 16 with one change at a time, or at Step 17
-when they approve.
+aesthetic by the rule's precedence and read the result. Pass `--expression`
+when the speaker asks to change the mood of a comic-book thumbnail; the
+wrapper forwards that flag only when it is present. Omit it for a plain photo
+thumbnail. Ask the user to approve it. Finish here; resume at Step 16 with
+one change at a time, or at Step 17 when they approve.
 
 ## Step 17 — Hand off the release
 

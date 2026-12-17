@@ -59,9 +59,11 @@ aesthetic transforms it into illustration, but the source must be a
 photograph. Real-photo inputs produce thumbnails with faces, and faces
 boost CTR 35-50% regardless of which aesthetic the output uses.
 
-Expression: convey engagement, not a neutral corporate headshot. The
-expression carries through whether the output is photographic or
-caricatured.
+For the photo aesthetic without portrait stylization, the expression comes
+from the source photo. Use `--expression "<text>"` with `--portrait-style` or
+`--aesthetic comic_book` to guide the illustrated expression. Describe the
+desired expression directly, such as "disappointment and exasperation".
+The CLI rejects an explicit `--expression` for a plain photo thumbnail.
 
 Resolution order:
 1. `publishing_process.thumbnail.speaker_photo_path` from profile
@@ -215,7 +217,9 @@ than cold restarts.
 
 Adjustment targets:
 - **Face position** — change the style variant (slide_dominant, split_panel, overlay)
-- **Expression** — adjust the expression guidance in the prompt
+- **Expression** — change `--expression` for stylized portraits or comic-book
+  thumbnails. For a plain photo thumbnail, choose a source photo with the
+  desired expression.
 - **Colors** — add or change `--brand-colors`
 - **Text** — update `--title` or `--title-position`
 - **Background** — try a different slide image
