@@ -718,7 +718,14 @@ def test_parse_slide_numbers_refuses_a_bad_value(generate_qr, raw, message):
 
 
 def _qr_deck_run(
-    generate_qr, monkeypatch, tmp_path, prs, *extra, specs=False, direct=False
+    generate_qr,
+    monkeypatch,
+    tmp_path,
+    prs,
+    *extra,
+    specs=False,
+    direct=False,
+    qr_config=None,
 ):
     """Run the deck flow against a saved deck and a tracked catalog, capturing the
     insertion jobs instead of driving PowerPoint."""
@@ -744,7 +751,17 @@ def _qr_deck_run(
         json.dumps(database), encoding="utf-8"
     )
     (vault / "speaker-profile.json").write_text(
-        json.dumps({"publishing_process": {"qr_code": {"slide_position": "closing"}}}),
+        json.dumps(
+            {
+                "publishing_process": {
+                    "qr_code": {"slide_position": "closing", **(qr_config or {})}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (vault / "secrets.json").write_text(
+        json.dumps({"bitly": {"api_token": "test"}, "rebrandly": {"api_key": "test"}}),
         encoding="utf-8",
     )
     deck = tmp_path / "deck.pptx"
@@ -843,6 +860,80 @@ def test_rect_refuses_small_foreign_qr(generate_qr, monkeypatch, tmp_path, capsy
         _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:2,2,1.1,345")
     assert exc.value.code == 1
     assert "would cover a QR" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("provider", "domain", "host"),
+    [
+        ("bitly", "jbaru.ch", "jbaru.ch"),
+        ("bitly", None, "bit.ly"),
+        ("rebrandly", "jbaru.ch", "jbaru.ch"),
+    ],
+)
+def test_direct_rect_refuses_uncatalogued_prospective_short_url(
+    generate_qr, monkeypatch, tmp_path, capsys, provider, domain, host
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, f"https://{host}/this-talk", left=1)
+
+    def unexpected_request(*_args, **_kwargs):
+        pytest.fail("provider was called before rejecting --rect")
+
+    monkeypatch.setattr(generate_qr, "_http_request", unexpected_request)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config={"shortener": provider, f"{provider}_domain": domain},
+        )
+    assert exc.value.code == 1
+    assert "slide 1 already has a tracked QR" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("domain", [None, "configured.test"])
+def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
+    generate_qr, monkeypatch, tmp_path, capsys, domain
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, "https://actual.test/this-talk", left=1)
+    requests = []
+
+    def create_link(*args, **kwargs):
+        requests.append((args, kwargs))
+        return {
+            "shortUrl": "actual.test/this-talk",
+            "id": "link-id",
+            "slashtag": "this-talk",
+        }
+
+    monkeypatch.setattr(generate_qr, "_http_request", create_link)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config={"shortener": "rebrandly", "rebrandly_domain": domain},
+        )
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    if domain is None:
+        assert requests == []
+        assert "--rect requires a predictable short URL" in err
+    else:
+        assert len(requests) == 1
+        failure = json.loads(err)
+        assert "slide 1 already has a tracked QR" in failure["message"]
+        assert failure["error"] == "qr_publication_unfinalized"
+    assert not (tmp_path / "this-talk-qr.png").exists()
 
 
 def test_mcp_dry_run_refuses_rect_for_uncatalogued_short_url(

@@ -479,6 +479,10 @@ def _http_request(url, data=None, headers=None, method="GET"):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _bitly_effective_domain(domain):
+    return domain or "bit.ly"
+
+
 def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
     """Create a new bit.ly short link.
 
@@ -492,7 +496,7 @@ def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
     Returns:
         dict with keys: short_url, link_id, short_path
     """
-    bitly_domain = domain or "bit.ly"
+    bitly_domain = _bitly_effective_domain(domain)
     payload = {"long_url": long_url, "domain": bitly_domain}
     if custom_back_half:
         payload["title"] = custom_back_half  # for tracking
@@ -524,7 +528,7 @@ def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
                 headers=headers,
                 method="POST",
             )
-            short_url = f"https://{bitly_domain}/{custom_back_half}"
+            short_url = _slug_short_url(bitly_domain, custom_back_half)
             short_path = custom_back_half
             print(f"  Custom back-half set: {bitly_domain}/{custom_back_half}")
         except (
@@ -700,6 +704,64 @@ def _require_domain_decision(config, shortener, vault_path):
     sys.exit(1)
 
 
+def _reusable_short_link(tracking_db, talk_slug, shortener, *, verbose=False):
+    existing = _qr_record_for(tracking_db, talk_slug)
+
+    # Enforce slug-only back-half on EXISTING links too: a tracked shortened link
+    # whose back-half isn't the slug is legacy — don't reuse it from cache or
+    # retarget it in place; drop it so a slug-based link is recreated below.
+    if (
+        existing
+        and existing.get("shortener_link_id")
+        and existing.get("short_path") != talk_slug
+    ):
+        if verbose:
+            print(
+                f"  Legacy non-slug back-half '{existing.get('short_path')}' for '{talk_slug}' — recreating with the slug"
+            )
+        existing = None
+
+    # A cached record is reusable only when it was produced by the shortener now
+    # configured. A mismatch means the configuration changed since it was
+    # written, so it must be re-resolved rather than replayed.
+    if existing and existing.get("shortener") != shortener:
+        if verbose:
+            print(
+                f"  Cached record for '{talk_slug}' was produced by "
+                f"'{existing.get('shortener')}' but '{shortener}' is configured now "
+                "— re-resolving"
+            )
+        existing = None
+
+    return existing
+
+
+def _slug_short_url(domain, slug):
+    return f"https://{domain}/{slug}"
+
+
+def _prospective_short_url(args, config, tracking_db):
+    shortener = config.get("shortener")
+    if shortener not in _SUPPORTED_SHORTENERS:
+        return None
+    existing = _reusable_short_link(tracking_db, args.talk_slug, shortener)
+    if existing and existing.get("target_url") == args.shownotes_url:
+        return existing["short_url"]
+    if shortener == "none":
+        return args.shownotes_url
+    if existing and existing.get("shortener_link_id"):
+        return existing["short_url"]
+    domain_key = f"{shortener}_domain"
+    if domain_key not in config:
+        return None
+    domain = config[domain_key]
+    if shortener == "bitly":
+        domain = _bitly_effective_domain(domain)
+    if domain:
+        return _slug_short_url(domain, args.talk_slug)
+    return None
+
+
 def resolve_short_url(
     shownotes_url,
     talk_slug,
@@ -743,28 +805,6 @@ def resolve_short_url(
         metadata_dict has keys: shortener, short_path, link_id, short_url, target_url
     """
     shortener = config.get("shortener")
-    qr_codes = tracking_db.get("qr_codes", [])
-
-    # Look up existing entry
-    existing = None
-    for entry in qr_codes:
-        if entry.get("talk_slug") == talk_slug:
-            existing = entry
-            break
-
-    # Enforce slug-only back-half on EXISTING links too: a tracked shortened link
-    # whose back-half isn't the slug is legacy — don't reuse it from cache or
-    # retarget it in place; drop it so a slug-based link is recreated below.
-    if (
-        existing
-        and existing.get("shortener_link_id")
-        and existing.get("short_path") != talk_slug
-    ):
-        print(
-            f"  Legacy non-slug back-half '{existing.get('short_path')}' for '{talk_slug}' — recreating with the slug"
-        )
-        existing = None
-
     # Configuration is validated BEFORE any cache reuse. A cached record proves
     # what was authorized on some earlier run, never what is authorized now, so
     # reusing one ahead of this check would let a stale `shortener: none` entry
@@ -783,16 +823,7 @@ def resolve_short_url(
             f"{', '.join(repr(s) for s in sorted(_SUPPORTED_SHORTENERS))}"
         )
 
-    # A cached record is reusable only when it was produced by the shortener now
-    # configured. A mismatch means the configuration changed since it was
-    # written, so it must be re-resolved rather than replayed.
-    if existing and existing.get("shortener") != shortener:
-        print(
-            f"  Cached record for '{talk_slug}' was produced by "
-            f"'{existing.get('shortener')}' but '{shortener}' is configured now "
-            "— re-resolving"
-        )
-        existing = None
+    existing = _reusable_short_link(tracking_db, talk_slug, shortener, verbose=True)
 
     # If cached under the current shortener and the target matches, reuse
     if existing and existing.get("target_url") == shownotes_url:
@@ -836,7 +867,7 @@ def resolve_short_url(
                     "secrets.json; see the guidance above"
                 )
 
-            bitly_domain = config.get("bitly_domain")  # e.g., "jbaru.ch"
+            bitly_domain = config.get("bitly_domain")
 
             if existing and existing.get("shortener_link_id"):
                 # Update existing link target
@@ -862,7 +893,7 @@ def resolve_short_url(
             else:
                 _require_domain_decision(config, "bitly", vault_path)
                 # Create new link with talk slug as custom back-half
-                domain_label = bitly_domain or "bit.ly"
+                domain_label = _bitly_effective_domain(bitly_domain)
                 print(
                     f"  Creating {domain_label} link for {shownotes_url} (back-half: {custom_back_half})"
                 )
@@ -1316,6 +1347,13 @@ def _rects_match(first, second):
     return all(abs(a - b) < QR_REMOVAL_TOL_POINTS for a, b in zip(first, second))
 
 
+def _tracked_rect_error(idx):
+    return (
+        f"slide {idx + 1} already has a tracked QR. Remove --rect for "
+        "that slide to preserve its position, size and rotation."
+    )
+
+
 def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
     """1-based target slides where InsertQR would hide or delete someone else's picture.
 
@@ -1334,10 +1372,7 @@ def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
         override = (overrides or {}).get(idx)
         if override is not None:
             if tracked:
-                raise ValueError(
-                    f"slide {idx + 1} already has a tracked QR. Remove --rect for "
-                    "that slide to preserve its position, size and rotation."
-                )
+                raise ValueError(_tracked_rect_error(idx))
             left, top, size, rotation = override
             placement = _rotated_bounds((left, top, size, size), rotation)
             x, y, width, height = placement
@@ -1925,8 +1960,11 @@ def _publish(
     prs = None
     if not args.png_only:
         prs = open_deck(args.deck)
+        prospective_url = args.short_url
+        if overrides and not prospective_url:
+            prospective_url = _prospective_short_url(args, qr_config, tracking_db)
         known_grids = qr_module_grids(
-            tracked_qr_payloads(tracking_db, args.short_url, args.shownotes_url)
+            tracked_qr_payloads(tracking_db, prospective_url, args.shownotes_url)
         )
         preflight_indices = (
             explicit_slides
@@ -1964,6 +2002,12 @@ def _publish(
             )
         if covered or deleted:
             sys.exit(1)
+
+        if overrides and not prospective_url:
+            raise ValueError(
+                "--rect requires a predictable short URL. Configure the shortener "
+                "and its domain, supply the exact URL with --short-url, or remove --rect."
+            )
 
     # Determine the URL to encode in the QR
     if args.short_url:
@@ -2060,6 +2104,24 @@ def _publish(
                 prs, qr_config, target_url_for_detection, grids
             )
         )
+        if overrides:
+            try:
+                untargeted = sorted(
+                    idx + 1 for idx in overrides.keys() - set(slide_indices)
+                )
+                if untargeted:
+                    raise ValueError(
+                        f"--rect names untargeted slides {untargeted} after URL resolution"
+                    )
+                for idx in overrides:
+                    tracked, _ = _split_qr_shapes(prs.slides[idx], grids)
+                    if tracked:
+                        raise ValueError(_tracked_rect_error(idx))
+            except ValueError as exc:
+                if effects_receipt.any_effects():
+                    _emit_unfinalized_effects(effects_receipt, str(exc))
+                    sys.exit(1)
+                raise
         print(f"Target slides: {[i + 1 for i in slide_indices]}")
         replacements_by_idx = {}
         for idx, slide in enumerate(prs.slides):
