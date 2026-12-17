@@ -8,12 +8,13 @@ regenerate deterministically — never hand-edit them.
 
 A complete worked example lives at `tests/fixtures/outline-example.yaml`.
 
-New outlines declare root `schema_version: 6`. Each optional field requires its
+New outlines declare root `schema_version: 7`. Each optional field requires its
 introducing version or later. V2 adds `style_anchor.footer_style`, v3 adds
 `slides[].reference_images`, v4 adds four optional `style_anchor` fields,
 v5 adds `slides[].labels` and `slides[].label_licence`, and v6 adds
 `footer_style.color: auto` with optional `light_color` and `dark_color` hex
-inks. Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
+inks. V7 adds slide-level `master.variants` and `builds[].frame` for
+[walk-around builds](../../illustrations/references/builds.md#walk-around-builds). Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
 [stamped footer settings](../../illustrations/references/title-overlay-rules.md#0-poster-theatrical-composition-opts-out-entirely).
 
 - `footer_treatment` is non-blank free text that replaces the default
@@ -29,7 +30,7 @@ inks. Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
 Every outline carries the root stamp: no reader defaults a missing one.
 presentation-creator owns the file and migrates an older one before consuming
 it: the validation command above, its first read of any outline, restamps an
-integer schema version 1 through 5 to 6 in place and reports the migration on
+integer schema version 1 through 6 to 7 in place and reports the migration on
 stderr before validation. `--migrate outline.yaml` runs that restamp
 alone. An outline written before versioning has the schema 1 shape: add
 `schema_version: 1` as its first root key, then validate. Other skills' readers

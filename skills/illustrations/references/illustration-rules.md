@@ -131,3 +131,9 @@ on a near-good output to try one more variation loses information that may
 have been worth keeping. The disk cost of saving all attempts is trivial
 compared to the cost of regenerating a known-good output you accidentally
 clobbered.
+
+For a walk-around reveal, regenerate one master with the character at every
+station, leaving clear floor between copies. Masked edits only erase copies.
+Restoring one original station onto the empty plate preserves the character's
+style and the room outside that box pixel for pixel. See
+[walk-around builds](builds.md#walk-around-builds).

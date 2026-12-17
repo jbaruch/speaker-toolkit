@@ -25,10 +25,11 @@ import sys
 import tempfile
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -316,6 +317,57 @@ class SafeZone(_StrictModel):
     surface: str | None = None
 
 
+def _check_erase_region(box: tuple[float, float, float, float]):
+    x0, y0, x1, y1 = box
+    if not all(0.0 <= v <= 1.0 for v in box):
+        raise ValueError(f"erase_region values must be in 0..1 (normalized), got {box}")
+    if x0 >= x1 or y0 >= y1:
+        raise ValueError(
+            f"erase_region must be [x0, y0, x1, y1] with x0 < x1 and y0 < y1, got {box}"
+        )
+    return box
+
+
+EraseRegion = Annotated[
+    tuple[float, float, float, float], AfterValidator(_check_erase_region)
+]
+
+
+def regions_overlap(first, second) -> bool:
+    """True when two half-open boxes share positive area, in any coordinate units."""
+    left, top, right, bottom = first
+    other_left, other_top, other_right, other_bottom = second
+    return (
+        left < other_right
+        and other_left < right
+        and top < other_bottom
+        and other_top < bottom
+    )
+
+
+class Station(_StrictModel):
+    id: str = Field(min_length=1)
+    erase: str
+    erase_region: EraseRegion
+
+
+class BuildMaster(_StrictModel):
+    variants: list[Station] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _distinct_stations(self) -> "BuildMaster":
+        ids = [v.id for v in self.variants]
+        if "empty" in ids or len(set(ids)) != len(ids):
+            raise ValueError("variant ids must be unique; empty is reserved")
+        for i, variant in enumerate(self.variants):
+            for other in self.variants[:i]:
+                if regions_overlap(variant.erase_region, other.erase_region):
+                    raise ValueError(
+                        f"station regions overlap: {variant.id}, {other.id}"
+                    )
+        return self
+
+
 class Build(_StrictModel):
     step: int = Field(ge=0)
     desc: str
@@ -327,30 +379,8 @@ class Build(_StrictModel):
     # slide image. Optional so slides whose builds are only deck-budget
     # placeholders validate; --build refuses any non-final step missing it.
     erase: str | None = None
-    # Optional erase region as a normalized bounding box [x0, y0, x1, y1] in
-    # 0..1 image coords (origin top-left). When set, --build confines the edit to
-    # this box: the static background outside it is preserved pixel-for-pixel
-    # (OpenAI gets a real edit mask; Gemini's full regeneration is composited back
-    # over the prior frame outside the box). Without it, the whole frame is
-    # regenerated and a static background can drift (#90). Belongs only on
-    # non-final steps — the final step is a verbatim copy, never edited.
-    erase_region: tuple[float, float, float, float] | None = None
-
-    @model_validator(mode="after")
-    def _check_erase_region(self) -> "Build":
-        if self.erase_region is None:
-            return self
-        x0, y0, x1, y1 = self.erase_region
-        if not all(0.0 <= v <= 1.0 for v in self.erase_region):
-            raise ValueError(
-                f"erase_region values must be in 0..1 (normalized), got {self.erase_region}"
-            )
-        if x0 >= x1 or y0 >= y1:
-            raise ValueError(
-                "erase_region must be [x0, y0, x1, y1] with x0 < x1 and y0 < y1, "
-                f"got {self.erase_region}"
-            )
-        return self
+    erase_region: EraseRegion | None = None
+    frame: str | None = None
 
 
 # ── Screenplay-form script ───────────────────────────────────────────
@@ -866,6 +896,7 @@ class Slide(_StrictModel):
     reference_images: list[str] = Field(
         default_factory=list, max_length=MAX_REFERENCE_IMAGES
     )
+    master: BuildMaster | None = None
     builds: list[Build] = Field(default_factory=list)
     script: list[ScriptItem] = Field(default_factory=list)
     applied_patterns: list[AppliedPattern] = Field(default_factory=list)
@@ -928,6 +959,23 @@ class Slide(_StrictModel):
         produce mislabeled build-NN images and break slide-budget
         arithmetic.
         """
+        if self.master:
+            roots = {"empty", *(v.id for v in self.master.variants)}
+            if not self.image_prompt or not self.builds or not self.builds[-1].frame:
+                raise ValueError(
+                    "a master requires image_prompt and a final frame root"
+                )
+            for build in self.builds:
+                if build.frame is not None and (
+                    build.frame not in roots
+                    or build.erase is not None
+                    or build.erase_region is not None
+                ):
+                    raise ValueError(
+                        "frame must name empty or a variant and cannot specify an erase"
+                    )
+        elif any(b.frame is not None for b in self.builds):
+            raise ValueError("build frame requires a master")
         if not self.builds:
             return self
         steps = [b.step for b in self.builds]
@@ -996,12 +1044,13 @@ def deck_positions(slides: list["Slide"]) -> dict[int, int]:
 # auto ink for stamped footers. Every outline carries its root stamp. Older
 # outlines load read-only and only the owner's
 # migration (`migrate_outline`) rewrites them.
-OUTLINE_SCHEMA_VERSION = 6
+OUTLINE_SCHEMA_VERSION = 7
 FOOTER_STYLE_OUTLINE_SCHEMA_VERSION = 2
 REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION = 3
 STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION = 4
 SLIDE_TEXT_OUTLINE_SCHEMA_VERSION = 5
 AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION = 6
+MASTER_OUTLINE_SCHEMA_VERSION = 7
 
 _MISSING_STAMP_FIX = (
     f"a new outline starts with `schema_version: {OUTLINE_SCHEMA_VERSION}`, and "
@@ -1024,6 +1073,10 @@ def _check_outline_version_and_poster(
     schema_version: int, style_anchor: "StyleAnchor | None", slides: list["Slide"]
 ) -> None:
     """Root checks shared by the full and partial views."""
+    if schema_version < MASTER_OUTLINE_SCHEMA_VERSION and any(s.master for s in slides):
+        raise ValueError(
+            "master belongs to outline schema 7; set the root schema_version: 7"
+        )
     if (
         style_anchor is not None
         and style_anchor.footer_style is not None
@@ -1473,7 +1526,7 @@ def require_current_outline(path: Path | str) -> None:
 def migrate_outline(path: Path | str) -> dict[str, object]:
     """Restamp an older outline at the current schema, as its owner, in place.
 
-    v2 through v6 add optional fields, so the migration rewrites only
+    v2 through v7 add optional fields, so the migration rewrites only
     the root stamp. Comments, quoting and line endings are preserved. The
     result must load at the current version before it replaces the file
     atomically; a missing stamp or a layout this cannot restamp is refused.

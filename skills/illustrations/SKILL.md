@@ -59,7 +59,7 @@ Before each affected step, read the applicable contracts in full.
 ## Step 1 — Route by Mode
 
 Determine which of three modes applies and execute only the matching steps.
-The illustration scripts read outline schema 6 only and never migrate or edit
+The illustration scripts read outline schema 7 only and never migrate or edit
 `outline.yaml`. When a refusal says to hand off, stop: invoke
 `Skill(skill: "presentation-creator")` for its outline handoff, then re-run the
 refused script. For any other refusal, apply the fix it names.
@@ -304,12 +304,11 @@ Proceed immediately to Step 11.
 
 ## Step 11 — Generate Builds
 
-If any slides in the outline have a `builds:` block, generate the
-backwards-chained build images. Each step's input is the previous step's
-output — never regenerate independently from prompts. The edit prompt for each
-step comes from `builds[].erase` (the additive `builds[].desc` is the
-human-facing reveal); `--build` skips any non-final step whose `erase` prompt
-lacks a "Keep ..." clause.
+For slides with a `builds:` list, generate the numbered frames in deck order.
+Write each backwards erase in `builds[].erase` with a "Keep ..." clause.
+For a character visiting multiple stations, follow the
+[walk-around build instructions](references/builds.md#walk-around-builds)
+to declare the master image and name each frame.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \

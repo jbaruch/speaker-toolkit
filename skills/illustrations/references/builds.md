@@ -23,6 +23,42 @@ This file covers the script contract and deck insertion.
 This backwards approach produces better results than building up from empty,
 because the model preserves the existing composition and style at each step.
 
+## Walk-around builds
+
+In schema 7, generate the slide's image from its full `image_prompt` with the
+character at **every station at once**. Leave clear floor between copies and
+include each flashlight and its beam inside its station box. The slide image
+is the master. Deck order still comes from the numbered `builds` list.
+
+```yaml
+master:
+  variants:
+    - id: projector
+      erase_region: [0.05, 0.3, 0.34, 0.9]
+      erase: Erase the left character and beam. Keep the projector and room.
+    - id: console
+      erase_region: [0.65, 0.3, 0.95, 0.9]
+      erase: Erase the right character and beam. Keep the console and room.
+builds:
+  - {step: 0, desc: Projector alone, erase: Erase the console. Keep the projector.}
+  - {step: 1, desc: Both installations, frame: empty}
+  - {step: 2, desc: Visit the projector, frame: projector}
+  - {step: 3, desc: Visit the console, frame: console}
+```
+
+For the five-installation walk, steps 0–5 reveal the installations in the
+dark room, ending on `frame: empty`. Steps 6–10 each name one station.
+A step with an erase instruction works backward from the next deck frame,
+so an ordinary chain can end on any variant. End the sequence on a named frame.
+
+A full build erases each copy once from the preceding result. For each walk
+frame it restores one station from the master onto that empty plate with the
+same floor/ceil pixel box as the masked erase. No crop margin is needed.
+Keep the hidden empty-plate PNG in the builds directory for selective
+renders. After moving an occupied index aside, `--steps` can reconstruct
+a variant locally, including the final one. Changes to the master image or
+station definitions require a full build to prepare the corresponding plate.
+
 ## Model
 
 Run the chain on an edit-stable model from the Step 6 shortlist. The edit
@@ -81,7 +117,7 @@ and decrement their outline steps and script cues. Remove the obsolete step,
 its cue, and its narration, or move the narration to the frame it now describes.
 When a frame becomes the opening frame, place its narration before the first
 build cue. A comma-separated selection such as
-`--steps 0,2,3` edits only those steps, highest first. Each uses the next
+`--steps 0,2,3` edits only those steps, highest first. Each erase uses the next
 numbered frame, which must exist or be selected too. Omit the final full step.
 If any selected frame already exists in any supported image extension, the
 command exits nonzero before rendering. Move the frame aside or use
@@ -238,7 +274,7 @@ Insertion rules:
   frame below). A step with no segment is a silent advance.
 - Build slides count toward the slide budget — factor them in during
   presentation-creator's Phase 4 guardrails.
-- The final build step (`build-N`) is visually identical to the parent
+- In an ordinary erase chain, the final build step (`build-N`) is visually identical to the parent
   slide. In the deck, the parent slide is **replaced** by its build sequence
   — not duplicated after it.
 
