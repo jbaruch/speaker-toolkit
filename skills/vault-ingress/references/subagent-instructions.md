@@ -24,10 +24,10 @@ what wrote four Python tracebacks into `transcripts/` when the upstream library
 renamed a method, and nothing noticed because nothing validated the output.
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" {youtube_id} \
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" \
   --out "{vault_root}/transcripts/{youtube_id}.txt" \
   --existing-source "{talk.transcript_source|unknown}" \
-  [--duration-seconds {seconds}]
+  [--duration-seconds {seconds}] -- "{youtube_id}"
 ```
 
 The script owns the whole chain — caption track first, local Whisper fallback,
