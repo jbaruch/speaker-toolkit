@@ -8,6 +8,7 @@ not allocated disk blocks. Repeated references to one path count once.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from itertools import chain
 from typing import Any
 
 
@@ -86,28 +87,42 @@ def cloud_artifact_blocking_reason(assessment: Mapping[str, object]) -> str | No
 
 def summarize_cloud_artifacts(
     records: Iterable[tuple[str | None, Mapping[str, object]]],
+    *,
+    inventories: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Report distinct paths, affected talks, and explicitly incomplete costs."""
+    assessments = (
+        {
+            "artifact_path": item["artifact_path"],
+            "size_bytes": item["size_bytes"],
+            "sources": [item["source"]],
+            "filenames": [] if filename is None else [filename],
+        }
+        for filename, assessment in records
+        for item in cloud_artifacts(assessment)
+    )
+    retained = (item for inventory in inventories for item in inventory["artifacts"])
     artifacts: dict[object, dict[str, Any]] = {}
-    for filename, assessment in records:
-        for item in cloud_artifacts(assessment):
-            path = item["artifact_path"]
-            key = path if path is not None else (filename, item["source"])
-            if key not in artifacts:
-                artifacts[key] = {
-                    "artifact_path": path,
-                    "size_bytes": item["size_bytes"],
-                    "filenames": set(),
-                    "sources": set(),
-                }
-            entry = artifacts[key]
-            # A path observed with different sizes changed during this report;
-            # do not turn either generation into a confident cost estimate.
-            if entry["size_bytes"] != item["size_bytes"]:
-                entry["size_bytes"] = None
-            if filename is not None:
-                entry["filenames"].add(filename)
-            entry["sources"].add(item["source"])
+    for item in chain(assessments, retained):
+        path = item["artifact_path"]
+        key = (
+            path
+            if path is not None
+            else (tuple(item["filenames"]), tuple(item["sources"]))
+        )
+        if key not in artifacts:
+            artifacts[key] = {
+                "artifact_path": path,
+                "size_bytes": item["size_bytes"],
+                "filenames": set(),
+                "sources": set(),
+            }
+        entry = artifacts[key]
+        # Conflicting observations cannot establish a reliable download cost.
+        if entry["size_bytes"] != item["size_bytes"]:
+            entry["size_bytes"] = None
+        entry["filenames"].update(item["filenames"])
+        entry["sources"].update(item["sources"])
     rows = [
         {
             **entry,

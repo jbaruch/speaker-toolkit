@@ -658,6 +658,51 @@ def test_the_cli_reports_an_edited_deck_as_stale(
     assert report["records"][0]["classification"] == "stale"
 
 
+def test_without_dir_fd_reports_onedrive_but_never_reads_content(
+    pptx_catalog_selection, tmp_path, monkeypatch
+):
+    import os
+    from pathlib import Path
+
+    from artifact_metadata import (
+        WINDOWS_OFFLINE_ATTRIBUTE,
+        WINDOWS_REPARSE_POINT_ATTRIBUTE,
+    )
+    from cloud_artifacts import ArtifactDatalessError
+
+    deck = tmp_path / "Talk.pptx"
+    deck.write_bytes(b"deck")
+    (tmp_path / "Local.pptx").write_bytes(b"local")
+    original_lstat = Path.lstat
+
+    def lstat(path):
+        metadata = original_lstat(path)
+        if path == deck:
+
+            class CloudStat:
+                st_file_attributes = (
+                    WINDOWS_OFFLINE_ATTRIBUTE | WINDOWS_REPARSE_POINT_ATTRIBUTE
+                )
+                st_reparse_tag = 0x9000001A
+
+                def __getattr__(self, name):
+                    return getattr(metadata, name)
+
+            return CloudStat()
+        return metadata
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("content open"))
+    observe = pptx_catalog_selection.observed_source_fingerprint
+    with pytest.raises(ArtifactDatalessError) as caught:
+        observe(deck.name, tmp_path, refuse_dataless=True)
+    assert caught.value.path == deck
+    assert caught.value.size_bytes == 4
+    assert observe("Local.pptx", tmp_path, refuse_dataless=True) is None
+    assert observe("Missing.pptx", tmp_path, refuse_dataless=True) is None
+
+
 def test_the_cli_inventories_a_placeholder_without_opening_it(
     classify_pptx_evidence, preflight_vault, tmp_path, monkeypatch, capsys
 ) -> None:
@@ -665,7 +710,7 @@ def test_the_cli_inventories_a_placeholder_without_opening_it(
     from pathlib import Path
     from types import SimpleNamespace
 
-    from artifact_metadata import MACOS_DATALESS_FLAG
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
 
     record = _live_record(b"deck", b"artifact")
     root, source = _vault(tmp_path, [record], deck=b"deck")
@@ -675,7 +720,7 @@ def test_the_cli_inventories_a_placeholder_without_opening_it(
         result = original_stat(path, *args, **kwargs)
         if kwargs.get("dir_fd") is not None and path == "Talk.pptx":
             return SimpleNamespace(
-                st_flags=MACOS_DATALESS_FLAG,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
                 st_mode=result.st_mode,
                 st_size=result.st_size,
             )
@@ -706,6 +751,7 @@ def test_the_cli_inventories_a_placeholder_without_opening_it(
 
     assert preflight_vault.main([str(root)]) == 1
     preflight = json.loads(capsys.readouterr().out)
+    assert preflight["cloud_artifacts"] == row["cloud_artifacts"]
     codes = {finding["code"] for finding in preflight["findings"]}
     assert any(
         finding["code"] == "artifact_dataless" and finding["severity"] == "blocking"
@@ -723,7 +769,7 @@ def test_the_cli_defers_an_online_only_extraction_artifact(
     import os
     from types import SimpleNamespace
 
-    from artifact_metadata import MACOS_DATALESS_FLAG
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
 
     root, _source = _vault(tmp_path, [_live_record(b"deck", b"artifact")], deck=b"deck")
     artifact = root / "evidence" / "talk.json"
@@ -740,7 +786,7 @@ def test_the_cli_defers_an_online_only_extraction_artifact(
             return SimpleNamespace(
                 st_mode=metadata.st_mode,
                 st_size=metadata.st_size,
-                st_flags=MACOS_DATALESS_FLAG,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
             )
         return metadata
 
@@ -773,6 +819,7 @@ def test_the_cli_defers_an_online_only_extraction_artifact(
         for item in preflight["findings"]
         if item["field"] == "pptx_catalog[0].visual_evidence"
     ]
+    assert preflight["cloud_artifacts"] == finding["actual"] == row["cloud_artifacts"]
     assert finding["code"] == "artifact_dataless"
     assert finding["severity"] == "warning"
 

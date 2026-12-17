@@ -625,7 +625,7 @@ def test_planner_defers_a_selected_placeholder_without_mutating(
 ) -> None:
     from types import SimpleNamespace
 
-    from artifact_metadata import MACOS_DATALESS_FLAG
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
 
     if case == "cataloged":
         _database, result = _needs_extraction_fixture(
@@ -652,7 +652,7 @@ def test_planner_defers_a_selected_placeholder_without_mutating(
             return SimpleNamespace(
                 st_mode=metadata.st_mode,
                 st_size=metadata.st_size,
-                st_flags=MACOS_DATALESS_FLAG,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
             )
         return metadata
 

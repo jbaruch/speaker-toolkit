@@ -29,7 +29,7 @@ from pathlib import Path
 import re
 from shlex import quote
 import sys
-from typing import Any, Collection, Mapping
+from typing import Any, Mapping
 
 from failure_diagnostics import sanitized_frames
 from artifact_locator import (
@@ -114,7 +114,11 @@ from pptx_catalog_assessment import (
     resolve_talk_filename,
     talks_by_filename,
 )
-from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
+from pptx_catalog_selection import (
+    classify_catalog,
+    observed_source_fingerprint,
+    summarize_dataless_pptx,
+)
 from pptx_talk_identity import (
     REASON_INVALIDATED_BY_VOCABULARY_CHANGE,
     VERDICT_MATCHED,
@@ -350,6 +354,7 @@ class VaultPreflight:
         self.database_path = Path(database_path)
         self.evidence_filenames = evidence_filenames
         self.findings: list[dict[str, Any]] = []
+        self.pptx_inventories: list[dict[str, Any]] = []
         self.talks: list[dict[str, Any]] = []
         self.source_indexes: list[int] = []
         self.config: dict[str, Any] = {}
@@ -379,7 +384,7 @@ class VaultPreflight:
             self._artifact_root = admitted_root or self.vault_root
         return self._artifact_root
 
-    def _check_pptx_visual_evidence(self) -> set[DeckKey]:
+    def _check_pptx_visual_evidence(self) -> dict[DeckKey, dict[str, Any]]:
         """Report catalog decks whose visual evidence is not current (#229).
 
         The observation and classification live in
@@ -390,7 +395,7 @@ class VaultPreflight:
         bound catalog row.
         """
         source = resolve_pptx_source_dir(self.database, vault_root=self.vault_root)
-        dataless_decks: set[DeckKey] = set()
+        dataless_decks: dict[DeckKey, dict[str, Any]] = {}
         for row in classify_catalog(
             self.database,
             vault_root=self.vault_root,
@@ -400,9 +405,12 @@ class VaultPreflight:
             index = row["index"]
             if row.get("reason_code") == ARTIFACT_DATALESS:
                 inventory = row["cloud_artifacts"]
+                self.pptx_inventories.append(inventory)
                 deck_unavailable = "pptx" in inventory["artifacts"][0]["sources"]
                 if deck_unavailable:
-                    dataless_decks.add(deck_locator_key(row["pptx_path"], source))
+                    dataless_decks[deck_locator_key(row["pptx_path"], source)] = (
+                        inventory
+                    )
                 field = "pptx_path" if deck_unavailable else "visual_evidence"
                 bound = self.database["pptx_catalog"][index].get("talk_filename")
                 self.add(
@@ -445,7 +453,10 @@ class VaultPreflight:
         return dataless_decks
 
     def _check_pptx_talk_identity(
-        self, *, ledger_validated: bool = True, dataless_decks: Collection[DeckKey] = ()
+        self,
+        *,
+        ledger_validated: bool = True,
+        dataless_decks: Mapping[DeckKey, dict[str, Any]] | None = None,
     ) -> None:
         """Report catalog rows whose talk binding is not proven (#176).
 
@@ -474,7 +485,7 @@ class VaultPreflight:
             latest_attestations(self.database, source) if ledger_validated else {}
         )
         observations: dict[str, dict[str, object] | None] = {}
-        unavailable_decks = set(dataless_decks)
+        unavailable_decks = dict(dataless_decks or {})
         ledger = self.database.get("pptx_attestations", []) if ledger_validated else []
         active_decision_ids = (
             {id(decision) for decision in active_attestations(self.database)}
@@ -531,8 +542,12 @@ class VaultPreflight:
                     observations[path] = observed_source_fingerprint(
                         path, source, refuse_dataless=True
                     )
-                except ArtifactDatalessError:
-                    unavailable_decks.add(key)
+                except ArtifactDatalessError as exc:
+                    inventory = summarize_dataless_pptx(
+                        exc, filename=decision.get("talk_filename")
+                    )
+                    self.pptx_inventories.append(inventory)
+                    unavailable_decks[key] = inventory
             if key in unavailable_decks:
                 self.add(
                     "blocking",
@@ -540,7 +555,7 @@ class VaultPreflight:
                     "Download the online-only deck with your cloud provider, "
                     "then rerun preflight to verify the owner decision.",
                     field=f"pptx_attestations[{index}].source_identity",
-                    actual=path,
+                    actual=unavailable_decks[key],
                 )
                 continue
             if observations[path] != decision["source_identity"]:
@@ -627,12 +642,14 @@ class VaultPreflight:
                         )
                     )
                 except ArtifactDatalessError as exc:
+                    inventory = summarize_dataless_pptx(exc, filename=talk_filename)
+                    self.pptx_inventories.append(inventory)
                     self.add(
                         "blocking",
                         ARTIFACT_DATALESS,
                         str(exc),
                         field=f"pptx_catalog[{index}].pptx_path",
-                        actual=pptx_path,
+                        actual=inventory,
                     )
                     continue
                 if observed is None:
@@ -2870,11 +2887,14 @@ class VaultPreflight:
             "warning_count": warnings,
             "cloud_artifacts": summarize_cloud_artifacts(
                 (
-                    _nonempty_string(self.talks[index].get("filename"))
-                    or f"talk[{index}]",
-                    assessment,
-                )
-                for index, assessment in self.artifact_capabilities.items()
+                    (
+                        _nonempty_string(self.talks[index].get("filename"))
+                        or f"talk[{index}]",
+                        assessment,
+                    )
+                    for index, assessment in self.artifact_capabilities.items()
+                ),
+                inventories=self.pptx_inventories,
             ),
             "summary": {
                 "by_severity": {

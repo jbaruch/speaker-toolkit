@@ -25,7 +25,12 @@ from artifact_locator import (
     classify_artifact_locator,
     materialize_artifact_locator,
 )
-from artifact_metadata import cloud_placeholder_details
+from artifact_metadata import (
+    canonicalize_trusted_artifact_locator,
+    cloud_placeholder_details,
+    generation_cloud_placeholder_details,
+    inspect_metadata_generation,
+)
 from cloud_artifacts import (
     ARTIFACT_DATALESS,
     ArtifactDatalessError,
@@ -72,9 +77,21 @@ def open_contained_descriptor(
     With `refuse_dataless`, inspect leaf metadata before opening it and
     distinguish unavailable cloud content from ordinary I/O errors.
     """
-    if not parts or os.open not in os.supports_dir_fd:
+    if not parts:
         return None
-    if any(not hasattr(os, name) for name in _REQUIRED_OPEN_FLAGS):
+    if os.open not in os.supports_dir_fd or any(
+        not hasattr(os, name) for name in _REQUIRED_OPEN_FLAGS
+    ):
+        # Windows can identify an online-only file without authorizing a read.
+        if refuse_dataless:
+            path = Path(str(root)).joinpath(*parts)
+            try:
+                target, trusted_root = canonicalize_trusted_artifact_locator(path, root)
+                receipt = inspect_metadata_generation(target, trusted_root=trusted_root)
+            except (OSError, ValueError):
+                return None
+            if generation_cloud_placeholder_details(receipt.generation) is not None:
+                raise ArtifactDatalessError(path, size_bytes=receipt.generation.size)
         return None
     directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | os.O_DIRECTORY
     no_follow = os.O_NOFOLLOW

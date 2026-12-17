@@ -107,3 +107,20 @@ def test_available_fallback_does_not_erase_declared_cloud_artifact():
     report = {"cloud_artifacts": retained, "unavailable_evidence_sources": {}}
     assert cloud_artifact_blocking_reason(report) is not None
     assert summarize_cloud_artifacts([("talk.md", report)])["total_bytes"] == 1200
+
+
+def test_catalog_and_talk_inventories_share_one_download():
+    def deck(source):
+        return assessment(
+            source, path="/vault/deck.pptx", reason="pptx_cloud_placeholder_unavailable"
+        )
+
+    catalog = summarize_cloud_artifacts([("first.md", deck("pptx"))])
+    report = summarize_cloud_artifacts(
+        [("second.md", deck("native_deck"))],
+        inventories=[catalog, catalog],
+    )
+    assert report["artifact_count"] == 1
+    assert report["total_bytes"] == 1200
+    assert report["artifacts"][0]["filenames"] == ["first.md", "second.md"]
+    assert report["artifacts"][0]["sources"] == ["native_deck", "pptx"]

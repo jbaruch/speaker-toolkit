@@ -176,7 +176,7 @@ def test_swapped_bytes_block_even_an_automatic_match(vault, preflight_vault, tal
     assert sweep.execute(vault)["rows"][0]["verdict"] == "review_required"
 
 
-@pytest.mark.parametrize("case", ["uncataloged", "scoped-out", "edeadlk"])
+@pytest.mark.parametrize("case", ["uncataloged", "scoped-out", "cataloged", "edeadlk"])
 def test_online_only_attestation_source_blocks_preflight(
     vault, preflight_vault, monkeypatch, capsys, case
 ):
@@ -185,14 +185,15 @@ def test_online_only_attestation_source_blocks_preflight(
     from pathlib import Path
     from types import SimpleNamespace
 
-    from artifact_metadata import MACOS_DATALESS_FLAG
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
 
     db = apply(vault, decision(vault))
     scope = []
-    if case == "scoped-out":
+    if case in {"scoped-out", "cataloged"}:
         db = apply(vault, catalog(vault)["mutation_plan"])
         assert db["pptx_catalog"][0]["talk_filename"] == OTHER_TALK["filename"]
-        scope = ["--filename", TALK["filename"]]
+        if case == "scoped-out":
+            scope = ["--filename", TALK["filename"]]
     else:
         assert db["pptx_catalog"] == []
     original_stat, original_open = os.stat, os.open
@@ -204,7 +205,7 @@ def test_online_only_attestation_source_blocks_preflight(
             return SimpleNamespace(
                 st_mode=metadata.st_mode,
                 st_size=metadata.st_size,
-                st_flags=MACOS_DATALESS_FLAG,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
             )
         return metadata
 
@@ -227,7 +228,14 @@ def test_online_only_attestation_source_blocks_preflight(
     ]
     assert finding["severity"] == "blocking"
     assert finding["code"] == "artifact_dataless"
-    assert finding["actual"] == DECK
+    inventory = report["cloud_artifacts"]
+    assert finding["actual"] == inventory
+    assert inventory["artifact_count"] == 1
+    assert inventory["unknown_size_count"] == int(case == "edeadlk")
+    assert inventory["total_bytes"] == (
+        0 if case == "edeadlk" else (vault / DECK).stat().st_size
+    )
+    assert inventory["artifacts"][0]["artifact_path"] == str(vault / DECK)
     assert all(item["code"] != "pptx_attestation_lapsed" for item in report["findings"])
 
 
