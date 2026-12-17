@@ -2,7 +2,7 @@
 """Check imports and commands in the configured vault-ingress runtime.
 
 The installed plugin does not ship ``pyproject.toml``. This stdlib-only probe
-reports whether the interpreter recorded in ``config.python_path`` can import
+reports whether the interpreter recorded in ``config.python_path`` can load
 each lane's modules and find its commands. Versions are pinned in
 ``pyproject.toml`` and nowhere else. Core failures block ingress. Missing
 optional dependencies are reported as degradation unless the caller explicitly
@@ -61,6 +61,10 @@ LANE_REQUIREMENTS: dict[str, dict[str, dict[str, str]]] = {
         "commands": {},
     },
     "youtube-download": {
+        "modules": {"yt-dlp": "yt_dlp", "psutil": "psutil"},
+        "commands": {},
+    },
+    "youtube-download-console": {
         "modules": {"psutil": "psutil"},
         "commands": {"yt-dlp": "yt-dlp"},
     },
@@ -171,17 +175,20 @@ def _probe_module(
     *,
     runner: Callable[..., subprocess.CompletedProcess[object]] | None = None,
 ) -> ModuleProbeResult:
-    """Import one module in a bounded child of this exact interpreter.
+    """Check one module in a bounded child of this exact interpreter.
 
     A child rather than an in-process import, because a native extension can
     crash the interpreter and a cold network filesystem can stall an import for
     minutes; either must stay local to its lane.
     """
     run = subprocess.run if runner is None else runner
+    probe_args = ["-c", _IMPORT_PROBE_SOURCE, import_name]
+    if import_name == "yt_dlp":
+        probe_args = ["-m", import_name, "--version"]
     try:
         completed = run(
-            [sys.executable, "-c", _IMPORT_PROBE_SOURCE, import_name],
-            # `-c` puts the working directory on sys.path; pin it so a stray
+            [sys.executable, *probe_args],
+            # Pin the working directory so a stray
             # module in the caller's directory cannot shadow the dependency.
             cwd=str(Path(__file__).resolve().parent),
             stdout=subprocess.DEVNULL,
@@ -202,6 +209,8 @@ def _probe_module(
     code = completed.returncode
     if code == 0:
         return {"available": True, "failure": None}
+    if import_name == "yt_dlp" and code > 0:
+        return _failed_module_probe("module_cli_failed", exit_code=code)
     if code == _UNAVAILABLE_IMPORT_EXIT:
         return _failed_module_probe("unavailable_import")
     if code == _INITIALIZER_EXCEPTION_EXIT:

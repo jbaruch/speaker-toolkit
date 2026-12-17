@@ -56,7 +56,9 @@ def main() -> int:
         )
         allowed = passthrough(json.loads(result.stdout))
     except FileNotFoundError:
-        error = "ffprobe is missing. Install ffmpeg (ffprobe) and rerun."
+        error = (
+            "ffprobe is missing. Install ffmpeg or restore ffprobe to PATH and rerun."
+        )
     except subprocess.TimeoutExpired:
         error = (
             f"ffprobe timed out reading {args.recording}. Check that the file is "

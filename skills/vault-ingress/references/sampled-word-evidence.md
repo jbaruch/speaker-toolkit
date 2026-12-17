@@ -134,7 +134,7 @@ the [transcript-fetch-authority](transcript-fetch-authority.md); it does not exe
      --lanes core,source-media,speech-calibration --require-lanes core,source-media,speech-calibration
    ```
 
-   Include `youtube-download` in both lists if downloads are authorized.
+   Include `youtube-download-console` in both lists if downloads are authorized.
 3. Run a metadata plan through `calibrate-speech.py` with the explicit speaker,
    language and `--maximum-recordings 1`. Inspect the selected source identity;
    no recording is opened by the plan. Use `--allow-download` only for authorized

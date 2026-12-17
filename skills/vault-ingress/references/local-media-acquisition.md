@@ -13,7 +13,7 @@ Require the database-configured interpreter's lanes before using them:
   --lanes core,source-media,whisper --require-lanes core,source-media,whisper
 ```
 
-For the YouTube download fallback, include `youtube-download` in both lists.
+For the YouTube download fallback, include `youtube-download-console` in both lists.
 For probe-only library work, require `core,source-media` without Whisper.
 `check-runtime.py`'s `LANE_REQUIREMENTS` owns the lane dependencies;
 `pyproject.toml` owns their versions. A failed optional lane does not invalidate independent captions or slides.

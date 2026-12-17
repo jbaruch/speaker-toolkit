@@ -245,7 +245,7 @@ def test_recording_probe(tmp_path, ext, video, audio, expected):
 @pytest.mark.parametrize(
     ("failure", "remedy"),
     [
-        (FileNotFoundError(), "Install ffmpeg (ffprobe) and rerun."),
+        (FileNotFoundError(), "Install ffmpeg or restore ffprobe to PATH and rerun."),
         (PermissionError(), "Check that ffprobe is executable."),
         (
             subprocess.TimeoutExpired("ffprobe", 60),

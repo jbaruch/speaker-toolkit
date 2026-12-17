@@ -160,7 +160,7 @@ def execute(args: argparse.Namespace) -> dict:
     if args.run:
         required += ["source-media", "speech-calibration"]
         if args.allow_download:
-            required.append("youtube-download")
+            required.append("youtube-download-console")
     check_runtime = _owner_script("check-runtime.py")
     runtime = check_runtime.build_report(tuple(required), tuple(required))
     if runtime["ok"] is not True:

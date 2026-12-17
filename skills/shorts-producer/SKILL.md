@@ -43,7 +43,7 @@ Set `host_python` to the absolute path of a Python 3.10+ interpreter and
 run the shared runtime resolver.
 
 ```bash
-"{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --database "<vault_root>/tracking-database.json" --read-only --lane source-video --include-database
+"{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --database "<vault_root>/tracking-database.json" --read-only --lane core --include-database
 ```
 
 On success, take `database` as `database_path`, along with `vault_root` and
