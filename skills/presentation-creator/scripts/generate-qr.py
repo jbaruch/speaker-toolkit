@@ -1977,7 +1977,7 @@ def _publish(
     prospective_url = args.short_url
     if not args.png_only:
         prs = open_deck(args.deck)
-        if overrides and not prospective_url:
+        if not prospective_url:
             prospective_url = _prospective_short_url(args, qr_config, tracking_db)
         known_grids = qr_module_grids(
             tracked_qr_payloads(tracking_db, prospective_url, args.shownotes_url)
@@ -2007,10 +2007,10 @@ def _publish(
                 )
             sys.exit(1)
 
-        if overrides and not prospective_url:
+        if not prospective_url:
             raise ValueError(
-                "--rect requires a predictable short URL. Configure the shortener "
-                "and its domain, supply the exact URL with --short-url, or remove --rect."
+                "Deck preflight requires a predictable short URL. Configure the shortener "
+                "and its domain, or supply the exact URL with --short-url."
             )
 
     # Determine the URL to encode in the QR
@@ -2108,7 +2108,7 @@ def _publish(
                 prs, qr_config, target_url_for_detection, grids
             )
         )
-        if prospective_url is not None and qr_url != prospective_url:
+        if qr_url != prospective_url:
             try:
                 untargeted = sorted(
                     idx + 1 for idx in overrides.keys() - set(slide_indices)

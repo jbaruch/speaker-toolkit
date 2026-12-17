@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -770,17 +771,23 @@ def _qr_deck_run(
     monkeypatch.setattr(
         generate_qr,
         "insert_qr_via_powerpoint",
-        lambda _deck, insert_jobs, _scripts_dir: jobs.extend(insert_jobs),
+        Mock(
+            side_effect=lambda _deck, insert_jobs, _scripts_dir: jobs.extend(
+                insert_jobs
+            )
+        ),
     )
     monkeypatch.setattr(
         generate_qr,
         "commit_qr_record",
-        lambda *_args: SimpleNamespace(
-            installed=False,
-            input_sha256="a" * 64,
-            output_sha256="a" * 64,
-            durability_state="durable",
-            warnings=(),
+        Mock(
+            return_value=SimpleNamespace(
+                installed=False,
+                input_sha256="a" * 64,
+                output_sha256="a" * 64,
+                durability_state="durable",
+                warnings=(),
+            )
         ),
     )
     monkeypatch.setattr(
@@ -927,7 +934,7 @@ def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
     err = capsys.readouterr().err
     if domain is None:
         assert requests == []
-        assert "--rect requires a predictable short URL" in err
+        assert "Deck preflight requires a predictable short URL" in err
     else:
         assert len(requests) == 1
         failure = json.loads(err)
@@ -975,6 +982,8 @@ def test_changed_provider_url_rechecks_collision_on_slide_without_override(
     assert failure["error"] == "qr_publication_unfinalized"
     assert "would cover a QR" in failure["message"]
     assert "slide(s) [2]" in failure["message"]
+    generate_qr.insert_qr_via_powerpoint.assert_not_called()
+    generate_qr.commit_qr_record.assert_not_called()
     assert failure["tracking_database_updated"] is False
     assert [
         (
@@ -1241,6 +1250,35 @@ def test_a_foreign_qr_overlapping_a_tracked_one_stops_before_any_provider_call(
     err = capsys.readouterr().err
     assert "would cover a QR this vault didn't issue on slide(s) [1]" in err
     assert "would delete a picture" not in err
+
+
+def test_direct_no_override_refuses_overlap_with_uncatalogued_short_url(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, "https://bit.ly/this-talk", left=1)
+    _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=2.5)
+    provider = Mock(
+        side_effect=AssertionError("provider called before collision check")
+    )
+    monkeypatch.setattr(generate_qr, "_http_request", provider)
+
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            direct=True,
+            qr_config={"shortener": "bitly", "bitly_domain": None},
+        )
+
+    assert exc.value.code == 1
+    assert (
+        "would cover a QR this vault didn't issue on slide(s) [1]"
+        in capsys.readouterr().err
+    )
+    provider.assert_not_called()
 
 
 def test_foreign_qr_overlapping_only_second_tracked_qr_stops_before_provider_call(
