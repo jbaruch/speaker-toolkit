@@ -250,18 +250,23 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
             "reason": f"cannot resolve the vault ({redact(str(exc))}) — check the vault path",
             "log": None,
         }
-    # Refuse a redirected download directory: a symlinked `slides-rebuild` or
-    # per-video directory would send cleanup, yt-dlp output and promotion
-    # outside the vault.
+    # Refuse a redirected download directory: a symlinked or junctioned
+    # `slides-rebuild` or per-video directory would send cleanup, yt-dlp output
+    # and promotion outside the vault. The resolve check catches Windows
+    # junctions and mount points, which is_symlink() does not report.
     for directory in (target_dir.parent, target_dir):
-        if directory.is_symlink():
+        if directory.is_symlink() or (
+            directory.exists()
+            and not directory.resolve().is_relative_to(resolved_vault)
+        ):
             return {
                 "youtube_id": youtube_id,
                 "outcome": "fail",
                 "exit_code": None,
                 "reason": (
-                    f"{directory.relative_to(resolved_vault)} is a symlink; replace it "
-                    "with a real directory inside the vault and re-run"
+                    f"{directory.relative_to(resolved_vault)} redirects outside the vault "
+                    "(symlink or junction); replace it with a real directory inside "
+                    "the vault and re-run"
                 ),
                 "log": None,
             }

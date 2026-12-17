@@ -399,7 +399,24 @@ def test_redirected_download_directory_is_refused(tmp_path, redirected):
         (vault / "slides-rebuild" / OK_ID).symlink_to(outside, target_is_directory=True)
     result = downloader.download_one(_fake_ytdlp(tmp_path, FAKE_OK), vault, OK_ID)
     assert result["outcome"] == "fail"
-    assert "is a symlink" in str(result["reason"])
+    assert "redirects outside the vault" in str(result["reason"])
+    assert victim.read_bytes() == b"keep"
+
+
+def test_junction_style_redirect_is_refused(tmp_path, monkeypatch):
+    # Windows junctions are not reported by is_symlink(); model one with a
+    # symlink whose is_symlink() is hidden, so only the containment check sees it.
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    outside = tmp_path / "outside"
+    (outside / OK_ID).mkdir(parents=True)
+    victim = outside / OK_ID / f"{OK_ID}.incomplete.mp4"
+    victim.write_bytes(b"keep")
+    (vault / "slides-rebuild").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(downloader.Path, "is_symlink", lambda self: False)
+    result = downloader.download_one(_fake_ytdlp(tmp_path, FAKE_OK), vault, OK_ID)
+    assert result["outcome"] == "fail"
+    assert "redirects outside the vault" in str(result["reason"])
     assert victim.read_bytes() == b"keep"
 
 
