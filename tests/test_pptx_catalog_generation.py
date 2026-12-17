@@ -658,6 +658,196 @@ def test_the_cli_reports_an_edited_deck_as_stale(
     assert report["records"][0]["classification"] == "stale"
 
 
+def test_without_dir_fd_reports_onedrive_but_never_reads_content(
+    pptx_catalog_selection, tmp_path, monkeypatch
+):
+    import os
+    from pathlib import Path
+
+    from artifact_metadata import (
+        WINDOWS_OFFLINE_ATTRIBUTE,
+        WINDOWS_REPARSE_POINT_ATTRIBUTE,
+    )
+    from cloud_artifacts import ArtifactDatalessError
+
+    deck = tmp_path / "Talk.pptx"
+    deck.write_bytes(b"deck")
+    (tmp_path / "Local.pptx").write_bytes(b"local")
+    original_lstat = Path.lstat
+
+    def lstat(path):
+        metadata = original_lstat(path)
+        if path == deck:
+
+            class CloudStat:
+                st_file_attributes = (
+                    WINDOWS_OFFLINE_ATTRIBUTE | WINDOWS_REPARSE_POINT_ATTRIBUTE
+                )
+                st_reparse_tag = 0x9000001A
+
+                def __getattr__(self, name):
+                    return getattr(metadata, name)
+
+            return CloudStat()
+        return metadata
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("content open"))
+    observe = pptx_catalog_selection.observed_source_fingerprint
+    with pytest.raises(ArtifactDatalessError) as caught:
+        observe(deck.name, tmp_path, refuse_dataless=True)
+    assert caught.value.path == deck
+    assert caught.value.size_bytes == 4
+    assert observe("Local.pptx", tmp_path, refuse_dataless=True) is None
+    assert observe("Missing.pptx", tmp_path, refuse_dataless=True) is None
+
+
+def test_the_cli_inventories_a_placeholder_without_opening_it(
+    classify_pptx_evidence, preflight_vault, tmp_path, monkeypatch, capsys
+) -> None:
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    record = _live_record(b"deck", b"artifact")
+    root, source = _vault(tmp_path, [record], deck=b"deck")
+    original_stat, original_open = os.stat, os.open
+
+    def stat(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None and path == "Talk.pptx":
+            return SimpleNamespace(
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+                st_mode=result.st_mode,
+                st_size=result.st_size,
+            )
+        return result
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != "Talk.pptx", "placeholder deck was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = classify_pptx_evidence.execute(root)
+
+    [row] = report["records"]
+    assert row["classification"] == "dataless"
+    assert row["source_observed"] is False
+    assert row["artifact_observed"] is False
+    assert report["needs_extraction_count"] == 0
+    assert row["cloud_artifacts"]["total_bytes"] == 4
+    assert row["cloud_artifacts"]["artifacts"][0]["artifact_path"] == str(
+        source / "Talk.pptx"
+    )
+    assert row["cloud_artifacts"]["artifacts"][0]["filenames"] == [
+        record["talk_filename"]
+    ]
+
+    assert preflight_vault.main([str(root)]) == 1
+    preflight = json.loads(capsys.readouterr().out)
+    assert preflight["cloud_artifacts"] == row["cloud_artifacts"]
+    codes = {finding["code"] for finding in preflight["findings"]}
+    assert any(
+        finding["code"] == "artifact_dataless" and finding["severity"] == "blocking"
+        for finding in preflight["findings"]
+    )
+    assert "pptx_visual_evidence_not_current" not in codes
+    assert "pptx_talk_binding_source_unobservable" not in codes
+
+
+@pytest.mark.parametrize("failure", ["metadata", "edeadlk"])
+def test_the_cli_defers_an_online_only_extraction_artifact(
+    classify_pptx_evidence, preflight_vault, tmp_path, monkeypatch, failure
+) -> None:
+    import errno
+    import os
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    root, _source = _vault(tmp_path, [_live_record(b"deck", b"artifact")], deck=b"deck")
+    artifact = root / "evidence" / "talk.json"
+    artifact.write_bytes(b"artifact")
+    original_stat, original_open = os.stat, os.open
+
+    def stat(path, *args, **kwargs):
+        metadata = original_stat(path, *args, **kwargs)
+        if (
+            failure == "metadata"
+            and path == artifact.name
+            and kwargs.get("dir_fd") is not None
+        ):
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+            )
+        return metadata
+
+    def open_file(path, *args, **kwargs):
+        if pathlib.Path(path).name == artifact.name:
+            assert failure == "edeadlk", "placeholder extraction artifact was opened"
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = classify_pptx_evidence.execute(root)
+    [row] = report["records"]
+    assert row["classification"] == "dataless"
+    assert row["source_observed"] is True
+    assert row["artifact_observed"] is False
+    assert row["needs_extraction"] is False
+    assert report["needs_extraction_count"] == 0
+    [unavailable] = row["cloud_artifacts"]["artifacts"]
+    assert unavailable["artifact_path"] == str(artifact)
+    assert unavailable["size_bytes"] == (
+        len(b"artifact") if failure == "metadata" else None
+    )
+
+    preflight = preflight_vault.run_preflight(root)
+    [finding] = [
+        item
+        for item in preflight["findings"]
+        if item["field"] == "pptx_catalog[0].visual_evidence"
+    ]
+    assert preflight["cloud_artifacts"] == finding["actual"] == row["cloud_artifacts"]
+    assert finding["code"] == "artifact_dataless"
+    assert finding["severity"] == "warning"
+
+
+def test_the_cli_defers_a_deck_when_open_returns_edeadlk(
+    classify_pptx_evidence, tmp_path, monkeypatch
+) -> None:
+    import errno
+    import os
+
+    root, _source = _vault(tmp_path, [_live_record(b"deck", b"artifact")], deck=b"deck")
+    original_open = os.open
+
+    def open_file(path, *args, **kwargs):
+        if path == "Talk.pptx":
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    [row] = classify_pptx_evidence.execute(root)["records"]
+
+    assert row["reason_code"] == "artifact_dataless"
+    assert row["needs_extraction"] is False
+    assert row["cloud_artifacts"]["unknown_size_count"] == 1
+
+
 def test_the_cli_refuses_an_unusable_database(classify_pptx_evidence, tmp_path) -> None:
     root = tmp_path / "vault"
     root.mkdir()

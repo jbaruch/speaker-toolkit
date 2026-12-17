@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -550,6 +551,134 @@ def _needs_extraction_fixture(
         catalog=[_legacy_row(relative, visual_extracted=evidence == "unknown_legacy")],
     )
     return database, _result(source_root, relative)
+
+
+def test_deck_option_never_opens_an_unselected_catalog_deck(
+    tmp_path, vault, source_root, monkeypatch, capsys
+) -> None:
+    database, result = _needs_extraction_fixture(tmp_path, vault, source_root, "stale")
+    other = _deck(source_root, UNRELATED_DECK)
+    database["pptx_catalog"].append(
+        _legacy_row(other, talk=None, visual_extracted=False)
+    )
+    (vault / "tracking-database.json").write_text(json.dumps(database))
+    extraction = _write_extraction(tmp_path, result, _result(source_root, other))
+    original_open = os.open
+    opened = []
+
+    def open_file(path, *args, **kwargs):
+        name = Path(path).name
+        assert name != Path(other).name, "unselected catalog deck was opened"
+        if name == Path(DECK).name:
+            opened.append(name)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    assert (
+        catalog_deck.main(
+            [str(vault), "--extraction", str(extraction), "--deck", DECK, "--dry-run"]
+        )
+        == 0
+    )
+
+    report = json.loads(capsys.readouterr().out)
+    assert opened
+    assert [deck["pptx_path"] for deck in report["decks"]] == [DECK]
+    assert report["decks"][0]["disposition"] == "refresh"
+    assert report["mutation_plan"]["mutations"][0]["record"]["slide_count"] == 43
+
+
+def test_deck_option_holds_a_possible_duplicate_without_opening_its_peer(
+    tmp_path, vault, source_root, monkeypatch
+) -> None:
+    selected = _deck(source_root)
+    other = "Unselected.pptx"
+    (source_root / other).write_bytes((source_root / selected).read_bytes())
+    extraction = _write_extraction(
+        tmp_path, _result(source_root, selected), _result(source_root, other)
+    )
+    _write_database(vault, source_root)
+    original_open = os.open
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != other, "unselected extraction peer was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = catalog_deck.execute(
+        vault, extraction=extraction, selected_decks=[selected]
+    )
+
+    [deck] = report["decks"]
+    assert deck["reason_codes"] == ["pptx_identical_copy_review"]
+    assert deck["identical_pptx_paths"] == [other]
+    assert report["mutation_plan"]["mutations"] == []
+
+
+@pytest.mark.parametrize("case", ["cataloged", "uncataloged", "duplicate"])
+def test_planner_defers_a_selected_placeholder_without_mutating(
+    tmp_path, vault, source_root, monkeypatch, case
+) -> None:
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    if case == "cataloged":
+        _database, result = _needs_extraction_fixture(
+            tmp_path, vault, source_root, "stale"
+        )
+    else:
+        _deck(source_root)
+        _write_database(vault, source_root)
+        result = _result(source_root, DECK)
+    selected = [DECK]
+    results = [result]
+    peer = "Local peer.pptx"
+    if case == "duplicate":
+        (source_root / peer).write_bytes((source_root / DECK).read_bytes())
+        selected.append(peer)
+        results.append(_result(source_root, peer))
+    extraction = _write_extraction(tmp_path, *results)
+    original_stat, original_open = os.stat, os.open
+    name = Path(DECK).name
+
+    def stat(path, *args, **kwargs):
+        metadata = original_stat(path, *args, **kwargs)
+        if path == name and kwargs.get("dir_fd") is not None:
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+            )
+        return metadata
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != name, "selected placeholder was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = catalog_deck.execute(vault, extraction=extraction, selected_decks=selected)
+
+    deck = _deck_entry(report)
+    if case == "duplicate":
+        assert _deck_entry(report, peer)["reason_codes"] == [
+            "pptx_identical_copy_review"
+        ]
+    assert deck["disposition"] == "deck_unreadable"
+    assert deck["reason_codes"] == ["artifact_dataless"]
+    assert (
+        deck["cloud_artifacts"]["total_bytes"]
+        == result["input_fingerprint"]["size_bytes"]
+    )
+    assert report["mutation_plan"]["mutations"] == []
+    assert report["artifacts_written"] == []
 
 
 @pytest.mark.parametrize(

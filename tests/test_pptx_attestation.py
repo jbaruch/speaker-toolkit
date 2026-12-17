@@ -176,6 +176,86 @@ def test_swapped_bytes_block_even_an_automatic_match(vault, preflight_vault, tal
     assert sweep.execute(vault)["rows"][0]["verdict"] == "review_required"
 
 
+@pytest.mark.parametrize(
+    "case", ["uncataloged", "scoped-out", "cataloged", "unbound", "edeadlk"]
+)
+def test_online_only_attestation_source_blocks_preflight(
+    vault, preflight_vault, monkeypatch, capsys, case
+):
+    import errno
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    if case == "unbound":
+        apply(vault, decision(vault, None))
+        apply(vault, catalog(vault)["mutation_plan"])
+    db = apply(vault, decision(vault))
+    scope = []
+    if case in {"scoped-out", "cataloged"}:
+        db = apply(vault, catalog(vault)["mutation_plan"])
+        assert db["pptx_catalog"][0]["talk_filename"] == OTHER_TALK["filename"]
+        if case == "scoped-out":
+            scope = ["--filename", TALK["filename"]]
+    elif case == "unbound":
+        assert db["pptx_catalog"][0]["talk_filename"] is None
+    else:
+        assert db["pptx_catalog"] == []
+    original_stat, original_open = os.stat, os.open
+    name = Path(DECK).name
+
+    def stat(path, *args, **kwargs):
+        metadata = original_stat(path, *args, **kwargs)
+        if case != "edeadlk" and path == name and kwargs.get("dir_fd") is not None:
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+            )
+        return metadata
+
+    def open_file(path, *args, **kwargs):
+        if Path(path).name == name:
+            assert case == "edeadlk", "placeholder attestation source was opened"
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    assert preflight_vault.main([str(vault), *scope]) == 1
+    report = json.loads(capsys.readouterr().out)
+    active_index = len(db["pptx_attestations"]) - 1
+    [finding] = [
+        item
+        for item in report["findings"]
+        if item["field"] == f"pptx_attestations[{active_index}].source_identity"
+    ]
+    assert finding["severity"] == "blocking"
+    assert finding["code"] == "artifact_dataless"
+    inventory = report["cloud_artifacts"]
+    assert finding["actual"] == inventory
+    assert inventory["artifact_count"] == 1
+    assert inventory["unknown_size_count"] == int(case == "edeadlk")
+    assert inventory["total_bytes"] == (
+        0 if case == "edeadlk" else (vault / DECK).stat().st_size
+    )
+    assert inventory["talk_count"] == 1
+    assert inventory["artifacts"][0]["filenames"] == [OTHER_TALK["filename"]]
+    assert inventory["artifacts"][0]["sources"] == ["pptx"]
+    if case == "unbound":
+        assert any(
+            item["code"] == "artifact_dataless"
+            and item["field"].startswith("pptx_catalog[")
+            for item in report["findings"]
+        )
+    assert inventory["artifacts"][0]["artifact_path"] == str(vault / DECK)
+    assert all(item["code"] != "pptx_attestation_lapsed" for item in report["findings"])
+
+
 def test_none_quiet_then_superseded_on_unbound_row(vault):
     apply(vault, decision(vault, None))
     report = catalog(vault)

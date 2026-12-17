@@ -90,10 +90,12 @@ def test_copy_of_unavailable_original_is_cataloged_without_a_binding(
     for module in (pptx_catalog_selection, pptx_deck_facts):
         open_descriptor = module.open_contained_descriptor
 
-        def unavailable(root, parts, open_descriptor=open_descriptor):
+        def unavailable(
+            root, parts, open_descriptor=open_descriptor, *, refuse_dataless=False
+        ):
             if tuple(parts) == Path(DECK).parts:
                 return None
-            return open_descriptor(root, parts)
+            return open_descriptor(root, parts, refuse_dataless=refuse_dataless)
 
         monkeypatch.setattr(module, "open_contained_descriptor", unavailable)
 

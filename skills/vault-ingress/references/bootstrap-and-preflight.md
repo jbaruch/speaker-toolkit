@@ -320,7 +320,12 @@ that from the saved extraction output:
   - A stored unbound non-copy now matches a cataloged original and has no owner
     decision or an owner delivery decision.
 
-  Other current rows require `--deck`.
+  Other current rows require `--deck`. With `--deck`, only selected decks
+  are opened. Matching fingerprints in the extraction input can still flag
+  a possible copy among unselected decks for review.
+  A selected online-only deck or catalog extraction artifact reports
+  `deck_unreadable` with reason `artifact_dataless` and a download inventory.
+  Download the listed file and rerun before applying a refresh.
 - Side effect: unless `--dry-run`, each planned deck's extraction result is written
   to `<artifact-dir>/<sha256>.json` under the vault (default `pptx-extractions`).
   Content addressing makes a rerun write nothing new. A symlinked component below the
@@ -403,11 +408,12 @@ Never decide from
   "{vault_root}"
 ```
 
-It fingerprints each deck and each extraction artifact on disk, classifies
-every catalog record, and prints one JSON object; extract exactly the records
-whose `needs_extraction` is true. Argument, output shape, and exit codes are in
-the script's module docstring. A legacy record's bare claim reads as
-unknown-generation evidence, and an unreadable deck or a deleted artifact reads
+It classifies every catalog record and prints one JSON object. Extract the records
+whose `needs_extraction` is true. For a `dataless` row, review its
+`cloud_artifacts` inventory, download the listed file with the cloud provider,
+and rerun classification before scheduling extraction. See the script's
+module docstring for arguments, output shape, and exit codes. A legacy record's
+bare claim reads as unknown-generation evidence, and an unreadable deck or a deleted artifact reads
 as unverified — never as current (see [schemas-db.md](schemas-db.md) —
 `pptx_catalog` v1 -> v2). See
 [schemas-db.md](schemas-db.md) for the PPTX extraction output
