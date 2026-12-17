@@ -617,3 +617,49 @@ def test_creator_routes_existing_talk_goals_from_intake_to_guardrails() -> None:
         "\n## ", 1
     )[0]
     assert "before any deck build" in coverage
+
+
+def _go_live_section() -> str:
+    delivery = (
+        REPO_ROOT / "skills" / "presentation-publisher" / "references" / "delivery.md"
+    ).read_text()
+    return delivery.split("## Go-Live Preparation Checklist", 1)[1]
+
+
+def _assert_go_live_goals(section: str) -> None:
+    assert "three strands" in section
+    assert "two strands" not in section
+    assert "**YOUR GOALS**" in section
+    assert "YOUR GOALS:" in section
+    assert (
+        '"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/'
+        'read-tracking-database.py"' in section
+    )
+    assert '"{database}"' in section
+    assert "{vault_root}/tracking-database.json" not in section
+    assert "PATH `python3`" in section
+    assert "`database.improvement_goals`" in section
+    assert "`target`" in section
+    assert "last measured value" in section
+    assert "`current_value`" in section
+    assert "not yet measured" in section
+    assert "**applies**" in section and "**does not apply**" in section
+    assert "next-delivery.md" not in section
+    for status in ("active", "improving", "stalled", "regressed"):
+        assert f"`{status}`" in section
+    for example in (
+        "target 1.7 per 10 minutes, last measured value 3.6",
+        "target one title treatment, 24 pt floor, standard footer, checked before export",
+        "target <sentence>",
+    ):
+        assert example in section
+
+
+def test_publisher_go_live_lists_applicable_goals() -> None:
+    _assert_go_live_goals(_go_live_section())
+
+
+def test_publisher_go_live_contract_fails_without_goals_strand() -> None:
+    stripped = _go_live_section().replace("YOUR GOALS", "DROPPED")
+    with pytest.raises(AssertionError):
+        _assert_go_live_goals(stripped)
