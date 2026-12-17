@@ -61,13 +61,16 @@ outline. It moves that slide's existing frames at index `FIRST` and above
 by one position in `illustrations/builds/`, preserving bytes and extensions.
 Exit 0 prints a JSON object mapping old filenames to new filenames on stdout.
 Exit 2 means invalid arguments. Exit 1 reports input or filesystem failures
-on stderr. Each shift holds an exclusive `.slide-NN-shift.lock` in the builds
-directory from before preflight through any rollback. If the lock exists,
-the command exits 1 immediately. Delete it only if no shift is running for
-that slide. Frame preflight refuses missing matches, duplicates, or occupied
-or invalid destinations before renaming. If staging or publication fails,
-the script attempts to restore the original names. If rollback or cleanup
-fails, inspect the frame directory and any `.shift` files before retrying.
+on stderr. Shifts and builds share an exclusive per-slide
+`.slide-NN-shift.lock` in the builds directory. A shift holds it from before
+preflight through any rollback. A build holds it from before frame preflight
+through rendering and publication, including when using `--steps`. If the
+lock exists, the command exits 1 immediately. Delete it only if no shift or
+build is running for that slide. Shift preflight refuses missing matches,
+duplicates, or occupied or invalid destinations before renaming. If staging
+or publication fails, the script attempts to restore the original names. If
+rollback or cleanup fails, inspect the frame directory and any `.shift` files
+before retrying.
 The command leaves the outline, notes, and manifests untouched.
 
 For an insertion at K, increment outline steps and script cues from K onward,

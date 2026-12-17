@@ -35,8 +35,10 @@ Frame shifts:
     The outline, notes, and manifests stay untouched. Exit 0 prints a JSON
     object mapping old filenames to new filenames on stdout. Exit 2 reports
     invalid arguments. Exit 1 reports input or filesystem failures on stderr.
-    A per-slide .slide-NN-shift.lock guards preflight and renames. An existing
-    lock causes exit 1. Delete it only if no shift is running for that slide.
+    A per-slide .slide-NN-shift.lock serializes shifts and builds. Both hold
+    it from before frame preflight through publication and any rollback. An
+    existing lock causes exit 1. Delete it only if no shift or build is
+    running for that slide.
     Frame preflight refuses missing matches, duplicates, and occupied or
     invalid destinations before renaming. Staging or publication errors trigger
     an attempt to restore original names. If rollback or cleanup fails,
@@ -83,6 +85,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -2620,21 +2623,27 @@ def build_frames(directory, slide):
     return frames
 
 
-def shift_frames(directory, slide, first, direction):
+@contextmanager
+def _slide_build_lock(directory, slide):
     lock = Path(directory) / f".slide-{slide:02d}-shift.lock"
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         sys.exit(
-            f"Shift lock {lock} exists. Delete it only if no shift is running for this slide."
+            f"Slide lock {lock} exists. Delete it only if no shift or build is running for this slide."
         )
     except FileNotFoundError:
         sys.exit(f"No frames to shift for slide {slide} in {directory}.")
     try:
         os.close(fd)
-        _shift_locked_frames(directory, slide, first, direction)
+        yield
     finally:
         lock.unlink()
+
+
+def shift_frames(directory, slide, first, direction):
+    with _slide_build_lock(directory, slide):
+        _shift_locked_frames(directory, slide, first, direction)
 
 
 def _shift_locked_frames(directory, slide, first, direction):
@@ -2722,178 +2731,185 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
 
     for slide in to_build:
         num = slide["slide_num"]
-        builds = slide["builds"]
-        steps = builds["steps"]
+        with _slide_build_lock(builds_dir, num):
+            builds = slide["builds"]
+            steps = builds["steps"]
 
-        # The full slide image is the starting point
-        full_image = find_base_image(output_dir, num)
-        if not full_image and selected_steps is None:
-            print(f"Slide {num}: SKIP — no base image found (generate it first)")
-            continue
+            # The full slide image is the starting point
+            full_image = find_base_image(output_dir, num)
+            if not full_image and selected_steps is None:
+                print(f"Slide {num}: SKIP — no base image found (generate it first)")
+                continue
 
-        print(f"Slide {num}: {slide['title']} — {len(steps)} build steps")
+            print(f"Slide {num}: {slide['title']} — {len(steps)} build steps")
 
-        # Defensive: the schema guarantees a non-empty, contiguous-from-0
-        # `builds` list, so this can't fire from a valid outline.yaml — but guard
-        # against an empty sequence rather than crashing on max() of nothing.
-        if not steps:
-            print("  SKIP — builds block has no steps")
-            continue
+            # Defensive: the schema guarantees a non-empty, contiguous-from-0
+            # `builds` list, so this can't fire from a valid outline.yaml — but guard
+            # against an empty sequence rather than crashing on max() of nothing.
+            if not steps:
+                print("  SKIP — builds block has no steps")
+                continue
 
-        # Chain backwards: start from full, remove elements one at a time
-        # Process steps in reverse order (excluding the final full step)
-        edit_steps = [s for s in reversed(steps) if not s["is_full"]]
+            # Chain backwards: start from full, remove elements one at a time
+            # Process steps in reverse order (excluding the final full step)
+            edit_steps = [s for s in reversed(steps) if not s["is_full"]]
 
-        slide_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
-        inputs = {}
-        if selected_steps is not None:
-            invalid = selected_steps.difference(s["step"] for s in edit_steps)
-            if invalid:
-                sys.exit(
-                    f"Slide {num}: choose only non-final outline steps; invalid: {sorted(invalid)}"
-                )
-            frames = build_frames(builds_dir, num)
-            occupied = [str(frames[k]) for k in sorted(selected_steps & frames.keys())]
-            if occupied:
-                sys.exit(
-                    f"Slide {num}: selected frames already exist: {', '.join(occupied)}. "
-                    "Move the frames aside or use --shift-frames before rendering."
-                )
-            edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
-            for step in edit_steps:
-                try:
-                    _select_edit_lane(
-                        resolve_model_id(model),
-                        lane_options,
-                        slide_format,
-                        step.get("erase_region"),
-                        report=False,
-                    )
-                except ImageLaneError as error:
-                    print(f"Slide {num} step {step['step']}: {error}", file=sys.stderr)
-                    sys.exit(1)
-            for k in selected_steps:
-                if k + 1 in selected_steps:
-                    continue
-                if k + 1 not in frames:
-                    sys.exit(
-                        f"Slide {num}: restore frame {k + 1} before rendering step {k}."
-                    )
-                inputs[k] = str(frames[k + 1])
-
-        # Edit Prompt Safety component #3 (skills/illustrations/references/illustration-rules.md): every
-        # erase step must carry an explicit "Keep ..." preservation list. Without
-        # it the model silently keeps the element that was meant to be erased, so
-        # the chain emits visually identical intermediate stages. Validate before
-        # writing any artifact — a skipped slide must not leave a stray final
-        # build copy (or a "copied" log line) that misleads downstream checks.
-        missing_keep = steps_missing_keep_clause(edit_steps)
-        if missing_keep:
-            build_failed = True
-            print(
-                f"  ERROR: {len(missing_keep)} build step(s) lack an explicit "
-                '"Keep ..." preservation list:',
-                file=sys.stderr,
+            slide_format = effective_slide_format(
+                slide["format"], slide.get("safe_zone")
             )
-            for s in missing_keep:
+            inputs = {}
+            if selected_steps is not None:
+                invalid = selected_steps.difference(s["step"] for s in edit_steps)
+                if invalid:
+                    sys.exit(
+                        f"Slide {num}: choose only non-final outline steps; invalid: {sorted(invalid)}"
+                    )
+                frames = build_frames(builds_dir, num)
+                occupied = [
+                    str(frames[k]) for k in sorted(selected_steps & frames.keys())
+                ]
+                if occupied:
+                    sys.exit(
+                        f"Slide {num}: selected frames already exist: {', '.join(occupied)}. "
+                        "Move the frames aside or use --shift-frames before rendering."
+                    )
+                edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
+                for step in edit_steps:
+                    try:
+                        _select_edit_lane(
+                            resolve_model_id(model),
+                            lane_options,
+                            slide_format,
+                            step.get("erase_region"),
+                            report=False,
+                        )
+                    except ImageLaneError as error:
+                        print(
+                            f"Slide {num} step {step['step']}: {error}", file=sys.stderr
+                        )
+                        sys.exit(1)
+                for k in selected_steps:
+                    if k + 1 in selected_steps:
+                        continue
+                    if k + 1 not in frames:
+                        sys.exit(
+                            f"Slide {num}: restore frame {k + 1} before rendering step {k}."
+                        )
+                    inputs[k] = str(frames[k + 1])
+
+            # Edit Prompt Safety component #3 (skills/illustrations/references/illustration-rules.md): every
+            # erase step must carry an explicit "Keep ..." preservation list. Without
+            # it the model silently keeps the element that was meant to be erased, so
+            # the chain emits visually identical intermediate stages. Validate before
+            # writing any artifact — a skipped slide must not leave a stray final
+            # build copy (or a "copied" log line) that misleads downstream checks.
+            missing_keep = steps_missing_keep_clause(edit_steps)
+            if missing_keep:
+                build_failed = True
                 print(
-                    f"    build-{s['step']:02d}: {s['description'][:70]}",
+                    f"  ERROR: {len(missing_keep)} build step(s) lack an explicit "
+                    '"Keep ..." preservation list:',
                     file=sys.stderr,
                 )
-            print(
-                "  Phrase each step as an erase instruction naming every element "
-                "that must persist",
-                file=sys.stderr,
-            )
-            print(
-                '  ("Erase X. Keep the Y. Keep the Z.") — see '
-                "skills/illustrations/references/illustration-rules.md component #3. Skipping slide.",
-                file=sys.stderr,
-            )
-            continue
-
-        geometry_kwargs = {}
-        if (
-            full_image
-            and edit_steps
-            and model_family(resolve_model_id(model)) == "gemini"
-        ):
-            geometry = _read_base_geometry(full_image)
-            if geometry is not None:
-                override = getattr(lane_options, "gemini_image_size", None)
-                if override is not None and override != geometry[1]:
+                for s in missing_keep:
                     print(
-                        f"  ERROR: --image-size {override} differs from slide {num}'s "
-                        f"base request ({geometry[1] or 'provider default'}). "
-                        "Omit the build override or regenerate the base at the requested size.",
+                        f"    build-{s['step']:02d}: {s['description'][:70]}",
                         file=sys.stderr,
                     )
+                print(
+                    "  Phrase each step as an erase instruction naming every element "
+                    "that must persist",
+                    file=sys.stderr,
+                )
+                print(
+                    '  ("Erase X. Keep the Y. Keep the Z.") — see '
+                    "skills/illustrations/references/illustration-rules.md component #3. Skipping slide.",
+                    file=sys.stderr,
+                )
+                continue
+
+            geometry_kwargs = {}
+            if (
+                full_image
+                and edit_steps
+                and model_family(resolve_model_id(model)) == "gemini"
+            ):
+                geometry = _read_base_geometry(full_image)
+                if geometry is not None:
+                    override = getattr(lane_options, "gemini_image_size", None)
+                    if override is not None and override != geometry[1]:
+                        print(
+                            f"  ERROR: --image-size {override} differs from slide {num}'s "
+                            f"base request ({geometry[1] or 'provider default'}). "
+                            "Omit the build override or regenerate the base at the requested size.",
+                            file=sys.stderr,
+                        )
+                        build_failed = True
+                        continue
+                    geometry_kwargs["gemini_geometry"] = geometry
+
+            # Copy full image as the final build step. The dest path preserves
+            # the source extension — base images may be .jpg / .png / .webp
+            # depending on the generating vendor.
+            final_step = max(s["step"] for s in steps)
+            final_build = steps[-1]
+            if selected_steps is None and full_image and final_build["is_full"]:
+                dest = final_build_dest(builds_dir, num, final_step, full_image)
+                shutil.copy2(full_image, dest)
+                print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
+
+            prev_image = full_image
+
+            for step in edit_steps:
+                step_num = step["step"]
+                prev_image = inputs.get(step_num, prev_image)
+                desc = step["description"]
+                region = step.get("erase_region")
+
+                label = "  build-{:02d}{}: {}...".format(
+                    step_num, " [masked]" if region else "", desc[:60]
+                )
+                print(label, end=" ", flush=True)
+
+                # An erase_region confines the edit to that box and composites the
+                # rest from prev_image, so the static background stays pixel-stable
+                # down the chain (#90). Without a region, the whole frame is
+                # regenerated (historical behavior; may drift).
+                image_bytes, result = edit_image(
+                    prev_image,
+                    desc,
+                    model,
+                    keys,
+                    slide_format,
+                    erase_region=region,
+                    **geometry_kwargs,
+                )
+
+                if image_bytes is None:
                     build_failed = True
-                    continue
-                geometry_kwargs["gemini_geometry"] = geometry
+                    print("FAILED")  # complete the stdout progress line opened above
+                    print(
+                        f"  slide {num} build-{step_num:02d} edit failed: {result[:500]}",
+                        file=sys.stderr,
+                    )
+                    print(
+                        f"  Aborting remaining build steps for slide {num} (chain broken)",
+                        file=sys.stderr,
+                    )
+                    break
 
-        # Copy full image as the final build step. The dest path preserves
-        # the source extension — base images may be .jpg / .png / .webp
-        # depending on the generating vendor.
-        final_step = max(s["step"] for s in steps)
-        final_build = steps[-1]
-        if selected_steps is None and full_image and final_build["is_full"]:
-            dest = final_build_dest(builds_dir, num, final_step, full_image)
-            shutil.copy2(full_image, dest)
-            print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
+                ext = mime_to_ext(result)
+                filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
+                filepath = os.path.join(builds_dir, filename)
+                with open(filepath, "xb" if selected_steps is not None else "wb") as f:
+                    f.write(image_bytes)
+                size_kb = len(image_bytes) / 1024
+                print(f"OK ({size_kb:.0f} KB)")
 
-        prev_image = full_image
+                # Use this step's output as input for the next (earlier) step
+                prev_image = filepath
 
-        for step in edit_steps:
-            step_num = step["step"]
-            prev_image = inputs.get(step_num, prev_image)
-            desc = step["description"]
-            region = step.get("erase_region")
-
-            label = "  build-{:02d}{}: {}...".format(
-                step_num, " [masked]" if region else "", desc[:60]
-            )
-            print(label, end=" ", flush=True)
-
-            # An erase_region confines the edit to that box and composites the
-            # rest from prev_image, so the static background stays pixel-stable
-            # down the chain (#90). Without a region, the whole frame is
-            # regenerated (historical behavior; may drift).
-            image_bytes, result = edit_image(
-                prev_image,
-                desc,
-                model,
-                keys,
-                slide_format,
-                erase_region=region,
-                **geometry_kwargs,
-            )
-
-            if image_bytes is None:
-                build_failed = True
-                print("FAILED")  # complete the stdout progress line opened above
-                print(
-                    f"  slide {num} build-{step_num:02d} edit failed: {result[:500]}",
-                    file=sys.stderr,
-                )
-                print(
-                    f"  Aborting remaining build steps for slide {num} (chain broken)",
-                    file=sys.stderr,
-                )
-                break
-
-            ext = mime_to_ext(result)
-            filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
-            filepath = os.path.join(builds_dir, filename)
-            with open(filepath, "xb" if selected_steps is not None else "wb") as f:
-                f.write(image_bytes)
-            size_kb = len(image_bytes) / 1024
-            print(f"OK ({size_kb:.0f} KB)")
-
-            # Use this step's output as input for the next (earlier) step
-            prev_image = filepath
-
-            time.sleep(RATE_LIMIT_DELAY)
+                time.sleep(RATE_LIMIT_DELAY)
 
         print()
 

@@ -3343,10 +3343,87 @@ def test_existing_shift_lock_refuses_before_preflight(generate_illustrations, tm
     lock = tmp_path / ".slide-60-shift.lock"
     lock.touch()
     with pytest.raises(
-        SystemExit, match=r"\.slide-60-shift\.lock.*only if no shift is running"
+        SystemExit,
+        match=r"\.slide-60-shift\.lock.*only if no shift or build is running",
     ):
         generate_illustrations.shift_frames(tmp_path, 60, 0, 1)
     assert set(tmp_path.iterdir()) == {lock}
+
+
+@pytest.fixture
+def build_lock_setup(generate_illustrations, monkeypatch, tmp_path):
+    steps = [
+        {"step": k, "is_full": k == 2, "description": f"Erase {k}. Keep title."}
+        for k in range(3)
+    ]
+    calls = []
+    _stub_build_deps(
+        generate_illustrations, monkeypatch, tmp_path, _single_build_slide(steps), calls
+    )
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    (builds / "slide-60-build-00.png").write_bytes(b"opening")
+    (builds / "slide-60-build-02.png").write_bytes(b"full")
+    return builds, calls
+
+
+@pytest.mark.parametrize("selected_steps", [None, {1}])
+def test_build_refuses_existing_slide_lock(
+    generate_illustrations, build_lock_setup, monkeypatch, selected_steps
+):
+    gi = generate_illustrations
+    builds, calls = build_lock_setup
+    lock = builds / ".slide-60-shift.lock"
+    lock.touch()
+    files = set(builds.iterdir())
+
+    def unexpected_preflight(*args):
+        pytest.fail("Frame preflight must wait until the build acquires the lock")
+
+    monkeypatch.setattr(gi, "build_frames", unexpected_preflight)
+    with pytest.raises(
+        SystemExit,
+        match=r"\.slide-60-shift\.lock.*only if no shift or build is running",
+    ):
+        gi.run_build("outline.yaml", "60", selected_steps=selected_steps)
+
+    assert not calls
+    assert set(builds.iterdir()) == files
+
+
+@pytest.mark.parametrize("selected_steps", [None, {1}])
+@pytest.mark.parametrize("render_succeeds", [True, False])
+def test_build_blocks_shift_and_releases_slide_lock(
+    generate_illustrations,
+    build_lock_setup,
+    monkeypatch,
+    selected_steps,
+    render_succeeds,
+):
+    gi = generate_illustrations
+    builds, _ = build_lock_setup
+    lock = builds / ".slide-60-shift.lock"
+    rendered = builds / "slide-60-build-01.png"
+
+    def render(*args, **kwargs):
+        with pytest.raises(
+            SystemExit,
+            match=r"\.slide-60-shift\.lock.*only if no shift or build is running",
+        ):
+            gi.shift_frames(builds, 60, 0, 1)
+        return (b"rendered", "image/png") if render_succeeds else (None, "edit failed")
+
+    monkeypatch.setattr(gi, "edit_image", render)
+    if render_succeeds:
+        gi.run_build("outline.yaml", "60", selected_steps=selected_steps)
+        assert rendered.read_bytes() == b"rendered"
+    else:
+        with pytest.raises(SystemExit) as error:
+            gi.run_build("outline.yaml", "60", selected_steps=selected_steps)
+        assert error.value.code == 1
+        assert not rendered.exists()
+
+    assert not lock.exists()
 
 
 def test_shift_approved_frames(
