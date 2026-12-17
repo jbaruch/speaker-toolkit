@@ -38,8 +38,10 @@ import copy
 import datetime
 import fcntl
 import hashlib
+import http.client
 import io
 import json
+import math
 import os
 import re
 from contextlib import contextmanager
@@ -121,7 +123,7 @@ QR_MARGIN_INCHES = 0.3
 # reconErr 0.0 / minority 0.34; a colored Venn 68 / 0.50; a martinfowler.com
 # screenshot 6.4 / 0.18. The VBA writer can't run PIL, so detection lives here and
 # the resulting geometry is handed to InsertQR.
-QR_DETECT_MIN_INCHES = 1.5  # side floor — excludes small 2-color icons
+QR_DETECT_MIN_INCHES = 1.5  # below this, require QR-specific evidence
 QR_SQUARE_TOL_INCHES = 0.1  # |width − height| tolerance
 QR_RECON_ERR_MAX = 5.0  # max mean 2-color reconstruction error
 QR_MIN_MINORITY = 0.25  # min minority-color fraction (QRs are balanced)
@@ -478,6 +480,10 @@ def _http_request(url, data=None, headers=None, method="GET"):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _bitly_effective_domain(domain):
+    return domain or "bit.ly"
+
+
 def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
     """Create a new bit.ly short link.
 
@@ -491,7 +497,7 @@ def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
     Returns:
         dict with keys: short_url, link_id, short_path
     """
-    bitly_domain = domain or "bit.ly"
+    bitly_domain = _bitly_effective_domain(domain)
     payload = {"long_url": long_url, "domain": bitly_domain}
     if custom_back_half:
         payload["title"] = custom_back_half  # for tracking
@@ -523,7 +529,7 @@ def create_bitly_link(long_url, api_token, custom_back_half=None, domain=None):
                 headers=headers,
                 method="POST",
             )
-            short_url = f"https://{bitly_domain}/{custom_back_half}"
+            short_url = _slug_short_url(bitly_domain, custom_back_half)
             short_path = custom_back_half
             print(f"  Custom back-half set: {bitly_domain}/{custom_back_half}")
         except (
@@ -568,6 +574,23 @@ def update_bitly_link(link_id, new_long_url, api_token):
         headers=headers,
         method="PATCH",
     )
+
+
+def _rebrandly_default_domain(api_key):
+    """Confirm that the authenticated workspace exposes the default domain."""
+    try:
+        domains = _http_request(
+            "https://api.rebrandly.com/v1/domains?type=service&active=true",
+            headers={"apikey": api_key},
+        )
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    # Rebrandly documents rebrand.ly as the domain used when domain is omitted.
+    if isinstance(domains, list):
+        for domain in domains:
+            if isinstance(domain, dict) and domain.get("fullName") == "rebrand.ly":
+                return domain["fullName"]
+    return None
 
 
 def create_rebrandly_link(long_url, api_key, domain=None, slashtag=None):
@@ -699,6 +722,64 @@ def _require_domain_decision(config, shortener, vault_path):
     sys.exit(1)
 
 
+def _reusable_short_link(tracking_db, talk_slug, shortener, *, verbose=False):
+    existing = _qr_record_for(tracking_db, talk_slug)
+
+    # Enforce slug-only back-half on EXISTING links too: a tracked shortened link
+    # whose back-half isn't the slug is legacy — don't reuse it from cache or
+    # retarget it in place; drop it so a slug-based link is recreated below.
+    if (
+        existing
+        and existing.get("shortener_link_id")
+        and existing.get("short_path") != talk_slug
+    ):
+        if verbose:
+            print(
+                f"  Legacy non-slug back-half '{existing.get('short_path')}' for '{talk_slug}' — recreating with the slug"
+            )
+        existing = None
+
+    # A cached record is reusable only when it was produced by the shortener now
+    # configured. A mismatch means the configuration changed since it was
+    # written, so it must be re-resolved rather than replayed.
+    if existing and existing.get("shortener") != shortener:
+        if verbose:
+            print(
+                f"  Cached record for '{talk_slug}' was produced by "
+                f"'{existing.get('shortener')}' but '{shortener}' is configured now "
+                "— re-resolving"
+            )
+        existing = None
+
+    return existing
+
+
+def _slug_short_url(domain, slug):
+    return f"https://{domain}/{slug}"
+
+
+def _prospective_short_url(args, config, tracking_db):
+    shortener = config.get("shortener")
+    if shortener not in _SUPPORTED_SHORTENERS:
+        return None
+    existing = _reusable_short_link(tracking_db, args.talk_slug, shortener)
+    if existing and existing.get("target_url") == args.shownotes_url:
+        return existing["short_url"]
+    if shortener == "none":
+        return args.shownotes_url
+    if existing and existing.get("shortener_link_id"):
+        return existing["short_url"]
+    domain_key = f"{shortener}_domain"
+    if domain_key not in config:
+        return None
+    domain = config[domain_key]
+    if shortener == "bitly":
+        domain = _bitly_effective_domain(domain)
+    if domain:
+        return _slug_short_url(domain, args.talk_slug)
+    return None
+
+
 def resolve_short_url(
     shownotes_url,
     talk_slug,
@@ -742,28 +823,6 @@ def resolve_short_url(
         metadata_dict has keys: shortener, short_path, link_id, short_url, target_url
     """
     shortener = config.get("shortener")
-    qr_codes = tracking_db.get("qr_codes", [])
-
-    # Look up existing entry
-    existing = None
-    for entry in qr_codes:
-        if entry.get("talk_slug") == talk_slug:
-            existing = entry
-            break
-
-    # Enforce slug-only back-half on EXISTING links too: a tracked shortened link
-    # whose back-half isn't the slug is legacy — don't reuse it from cache or
-    # retarget it in place; drop it so a slug-based link is recreated below.
-    if (
-        existing
-        and existing.get("shortener_link_id")
-        and existing.get("short_path") != talk_slug
-    ):
-        print(
-            f"  Legacy non-slug back-half '{existing.get('short_path')}' for '{talk_slug}' — recreating with the slug"
-        )
-        existing = None
-
     # Configuration is validated BEFORE any cache reuse. A cached record proves
     # what was authorized on some earlier run, never what is authorized now, so
     # reusing one ahead of this check would let a stale `shortener: none` entry
@@ -782,16 +841,7 @@ def resolve_short_url(
             f"{', '.join(repr(s) for s in sorted(_SUPPORTED_SHORTENERS))}"
         )
 
-    # A cached record is reusable only when it was produced by the shortener now
-    # configured. A mismatch means the configuration changed since it was
-    # written, so it must be re-resolved rather than replayed.
-    if existing and existing.get("shortener") != shortener:
-        print(
-            f"  Cached record for '{talk_slug}' was produced by "
-            f"'{existing.get('shortener')}' but '{shortener}' is configured now "
-            "— re-resolving"
-        )
-        existing = None
+    existing = _reusable_short_link(tracking_db, talk_slug, shortener, verbose=True)
 
     # If cached under the current shortener and the target matches, reuse
     if existing and existing.get("target_url") == shownotes_url:
@@ -835,7 +885,7 @@ def resolve_short_url(
                     "secrets.json; see the guidance above"
                 )
 
-            bitly_domain = config.get("bitly_domain")  # e.g., "jbaru.ch"
+            bitly_domain = config.get("bitly_domain")
 
             if existing and existing.get("shortener_link_id"):
                 # Update existing link target
@@ -861,7 +911,7 @@ def resolve_short_url(
             else:
                 _require_domain_decision(config, "bitly", vault_path)
                 # Create new link with talk slug as custom back-half
-                domain_label = bitly_domain or "bit.ly"
+                domain_label = _bitly_effective_domain(bitly_domain)
                 print(
                     f"  Creating {domain_label} link for {shownotes_url} (back-half: {custom_back_half})"
                 )
@@ -1097,23 +1147,13 @@ def _two_color_metrics(blob):
 
 
 def _picture_is_qr(shape):
-    """A picture is an (inherited) QR when it is square, at least
-    QR_DETECT_MIN_INCHES on a side, ~2-color, and roughly balanced between those
-    colors.
-
-    Size-independent by design: a deck adapted from another talk carries that
-    talk's QR at whatever size it used (the same QR can appear at 1.8" and 2.8"),
-    so a size band can't identify it. The two-color + balance test does, while the
-    floor rejects tiny icons and the square test rejects banners/photos.
-    """
+    """Check square geometry and balanced two-color content at any display size."""
     if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
         return False
     w, h = shape.width, shape.height
     if w is None or h is None:
         return False
-    if abs(w - h) >= Inches(QR_SQUARE_TOL_INCHES) or min(w, h) < Inches(
-        QR_DETECT_MIN_INCHES
-    ):
+    if abs(w - h) >= Inches(QR_SQUARE_TOL_INCHES):
         return False
     try:
         blob = shape.image.blob
@@ -1126,13 +1166,18 @@ def _picture_is_qr(shape):
     return err < QR_RECON_ERR_MAX and minority >= QR_MIN_MINORITY
 
 
-def _qr_pictures(slide):
+def _qr_pictures(slide, grids=()):
     """The QR-looking pictures on a slide, in z-order (first = lowest-index)."""
-    return [
-        shape
-        for shape in slide.shapes
-        if _picture_is_qr(shape) and shape.left is not None and shape.top is not None
-    ]
+    for shape in slide.shapes:
+        if not _picture_is_qr(shape) or shape.left is None or shape.top is None:
+            continue
+        tracked = bool(grids) and _picture_encodes_any(shape.image.blob, grids)
+        if (
+            tracked
+            or min(shape.width, shape.height) >= Inches(QR_DETECT_MIN_INCHES)
+            or _has_qr_finders(shape.image.blob)
+        ):
+            yield shape, tracked
 
 
 def _points_rect(shape):
@@ -1146,7 +1191,7 @@ def find_qr_rects(slide):
     The VBA writer can't run PIL, so QR identification happens here and the
     geometry is handed to InsertQR for exact in-place replacement.
     """
-    return [_points_rect(shape) for shape in _qr_pictures(slide)]
+    return [_points_rect(shape) for shape, _ in _qr_pictures(slide)]
 
 
 def tracked_qr_payloads(tracking_db, *current_urls):
@@ -1183,6 +1228,53 @@ def qr_module_grids(payloads):
     return grids
 
 
+def _picture_modules(blob):
+    """Separate foreground modules from the quiet zone and trim its border."""
+    try:
+        image = Image.open(io.BytesIO(blob)).convert("L")
+    # Same unreadable-picture classes as _two_color_metrics.
+    except (OSError, ValueError):
+        return None
+    background = image.getpixel((0, 0))
+    if not isinstance(background, int):  # pragma: no cover - mode "L" is one band
+        return None
+    modules = image.point(
+        [
+            255 if abs(value - background) > QR_MODULE_MIN_DELTA else 0
+            for value in range(256)
+        ]
+    )
+    box = modules.getbbox()
+    if box is None:
+        return None
+    return modules.crop(box)
+
+
+def _has_qr_finders(blob):
+    """Recognize small foreign QRs by their three 7x7 corner targets."""
+    modules = _picture_modules(blob)
+    if modules is None:
+        return False
+    # Standard QR versions 1 through 40 grow by four modules per side.
+    for size in range(21, min(177, *modules.size) + 1, 4):
+        grid = modules.resize((size, size), Image.Resampling.NEAREST)
+        corners = (0, size - 7)
+        matches = 0
+        for left in corners:
+            for top in corners:
+                # Dark outer ring and 3x3 center, separated by a light ring.
+                if all(
+                    bool(grid.getpixel((left + x, top + y)))
+                    == (max(abs(x - 3), abs(y - 3)) != 2)
+                    for x in range(7)
+                    for y in range(7)
+                ):
+                    matches += 1
+        if matches >= 3:
+            return True
+    return False
+
+
 def _picture_encodes_any(blob, grids):
     """True when a picture's modules exactly equal one of the grids.
 
@@ -1192,33 +1284,18 @@ def _picture_encodes_any(blob, grids):
     place with a warning. The quiet zone sets the background, and each module is
     sampled at its center, so a recolored or rescaled copy still compares.
     """
-    try:
-        image = Image.open(io.BytesIO(blob)).convert("L")
-    # Same unreadable-picture classes as _two_color_metrics.
-    except (OSError, ValueError):
+    modules = _picture_modules(blob)
+    if modules is None:
         return False
-    background = image.getpixel((0, 0))
-    if not isinstance(background, int):  # pragma: no cover - mode "L" is one band
-        return False
-    modules = image.point(
-        [
-            255 if abs(value - background) > QR_MODULE_MIN_DELTA else 0
-            for value in range(256)
-        ]
-    )
-    box = modules.getbbox()
-    if box is None:
-        return False
-    left, top, right, bottom = box
-    width, height = right - left, bottom - top
+    width, height = modules.size
     for grid in grids:
         size = len(grid)
         if all(
             bool(
                 modules.getpixel(
                     (
-                        left + int((column + 0.5) * width / size),
-                        top + int((row + 0.5) * height / size),
+                        int((column + 0.5) * width / size),
+                        int((row + 0.5) * height / size),
                     )
                 )
             )
@@ -1233,10 +1310,8 @@ def _picture_encodes_any(blob, grids):
 def _split_qr_shapes(slide, grids):
     """(tracked, foreign) QR pictures, in slide z-order."""
     tracked, foreign = [], []
-    for shape in _qr_pictures(slide):
-        # _picture_is_qr already refused a picture with no readable image.
-        owner = tracked if _picture_encodes_any(shape.image.blob, grids) else foreign
-        owner.append(shape)
+    for shape, issued in _qr_pictures(slide, grids):
+        (tracked if issued else foreign).append(shape)
     return tracked, foreign
 
 
@@ -1265,6 +1340,15 @@ def _new_qr_rect(prs):
     )
 
 
+def _rotated_bounds(rect, rotation):
+    """Axis-aligned bounds after rotating about the picture center."""
+    left, top, width, height = rect
+    angle = math.radians(rotation % 180)
+    c, s = abs(math.cos(angle)), abs(math.sin(angle))
+    w, h = width * c + height * s, width * s + height * c
+    return left + (width - w) / 2, top + (height - h) / 2, w, h
+
+
 def _rects_overlap(first, second):
     left_a, top_a, width_a, height_a = first
     left_b, top_b, width_b, height_b = second
@@ -1281,12 +1365,19 @@ def _rects_match(first, second):
     return all(abs(a - b) < QR_REMOVAL_TOL_POINTS for a, b in zip(first, second))
 
 
-def qr_insertion_collisions(prs, slide_indices, grids):
+def _tracked_rect_error(idx):
+    return (
+        f"slide {idx + 1} already has a tracked QR. Remove --rect for "
+        "that slide to preserve its position, size and rotation."
+    )
+
+
+def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
     """1-based target slides where InsertQR would hide or delete someone else's picture.
 
-    Replays the macro's geometry for each slide. It places the new QR at the first
-    tracked rect, or in the bottom-right corner when the slide has none, so a foreign
-    QR that overlaps that placement is covered. It deletes every picture within
+    Checks the rotation-aware insertion bounds for an override, every tracked
+    replacement, or the default corner. An overlapping foreign QR may be
+    covered. InsertQR deletes every picture within
     QR_REMOVAL_TOL_POINTS of any tracked rect, so a picture this vault didn't issue
     at a tracked QR's geometry is deleted. Returns (covered, deleted).
     """
@@ -1296,8 +1387,39 @@ def qr_insertion_collisions(prs, slide_indices, grids):
         slide = prs.slides[idx]
         tracked, foreign = _split_qr_shapes(slide, grids)
         removal = [_points_rect(shape) for shape in tracked]
-        placement = removal[0] if removal else corner
-        if any(_rects_overlap(placement, _points_rect(shape)) for shape in foreign):
+        override = (overrides or {}).get(idx)
+        if override is not None:
+            if tracked:
+                raise ValueError(_tracked_rect_error(idx))
+            left, top, size, rotation = override
+            placement = _rotated_bounds((left, top, size, size), rotation)
+            x, y, width, height = placement
+            if (
+                x < 0
+                or y < 0
+                or x + width > prs.slide_width.pt
+                or y + height > prs.slide_height.pt
+            ):
+                raise ValueError(
+                    f"--rect extends outside slide {idx + 1}. Keep the entire "
+                    "QR inside the slide after rotation."
+                )
+            placements = [placement]
+        elif tracked:
+            placements = [
+                _rotated_bounds(rect, shape.rotation)
+                for rect, shape in zip(removal, tracked)
+            ]
+        else:
+            placements = [corner]
+        foreign_bounds = [
+            _rotated_bounds(_points_rect(shape), shape.rotation) for shape in foreign
+        ]
+        if any(
+            _rects_overlap(placement, bounds)
+            for placement in placements
+            for bounds in foreign_bounds
+        ):
             covered.append(idx + 1)
         tracked_elements = {id(shape._element) for shape in tracked}
         if any(
@@ -1310,6 +1432,22 @@ def qr_insertion_collisions(prs, slide_indices, grids):
         ):
             deleted.append(idx + 1)
     return covered, deleted
+
+
+def _qr_collision_messages(covered, deleted):
+    if covered:
+        yield (
+            "the new QR would cover a QR this vault didn't issue on slide(s) "
+            f"{covered}, such as an organizer's survey code. Pick other slides with "
+            "--slides, adjust new insertions with --rect, or move that QR, and re-run."
+        )
+    if deleted:
+        yield (
+            "replacing a tracked QR would delete a picture this vault "
+            f"didn't issue on slide(s) {deleted}: it sits at the tracked QR's "
+            "position and size. Move one of the two, or pick other slides with "
+            "--slides, and re-run."
+        )
 
 
 def open_deck(path):
@@ -1368,6 +1506,50 @@ def parse_slide_numbers(raw, slide_count):
     return sorted(number - 1 for number in numbers)
 
 
+def parse_qr_rects(values, slide_count):
+    """Map 0-based slide indices to (left, top, side in points, clockwise degrees)."""
+    overrides = {}
+    for raw in values:
+        slide, _, geometry = raw.partition(":")
+        if (
+            not slide.isascii()
+            or not slide.isdigit()
+            or len(slide.lstrip("0")) > len(str(slide_count))
+        ):
+            raise ValueError(
+                f"--rect {raw!r} must begin with a slide number in 1-{slide_count}"
+            )
+        number = int(slide.lstrip("0") or "0")
+        if not 1 <= number <= slide_count:
+            raise ValueError(
+                f"--rect slide {number} is outside the deck's slide range 1-{slide_count}"
+            )
+        if number - 1 in overrides:
+            raise ValueError(
+                f"--rect repeats slide {number}; give one rectangle per slide"
+            )
+        fields = geometry.split(",")
+        try:
+            if len(fields) not in (3, 4):
+                raise ValueError
+            coordinates = [float(field) for field in fields]
+            if not all(math.isfinite(value) for value in coordinates):
+                raise ValueError
+        except ValueError:
+            raise ValueError(
+                f"--rect {raw!r} needs SLIDE:x,y,size[,rotation] with finite numbers"
+            ) from None
+        left, top, size = (value * 72 for value in coordinates[:3])
+        # PowerPoint takes Single geometry, including a positive picture size.
+        if max(abs(left), abs(top), size) > 3.4e38 or size < 1.4e-45:
+            raise ValueError(
+                f"--rect {raw!r} needs a positive size and geometry within PowerPoint's numeric range"
+            )
+        rotation = coordinates[3] % 360 if len(coordinates) == 4 else 0
+        overrides[number - 1] = (left, top, size, rotation)
+    return overrides
+
+
 def resolve_target_slide_indices(prs, config, shownotes_url, grids):
     """Determine which slides should receive the QR code.
 
@@ -1422,19 +1604,21 @@ def resolve_target_slide_indices(prs, config, shownotes_url, grids):
 def _format_qr_spec(slide_specs):
     """Encode per-slide insertion targets for the InsertQR macro.
 
-    Each entry is "<1-based num>", optionally followed by
-    ":<rL,rT,rW,rH>[,<rL,rT,rW,rH>...]" giving the rects (POINTS) of existing QR
-    pictures to remove on that slide. The macro deletes those shapes and places
-    the new QR at the FIRST rect (exact in-place replacement, preserving the
-    inherited size); with no rects it places a new QR bottom-right. Entries are
-    joined by ";". Detection is content-based (see find_qr_rects) because the VBA
-    writer can't run PIL — so the chosen geometry travels in this spec.
+    Emit one entry per picture, repeating the slide number for replacements.
+    Rectangles use points and rotations use clockwise degrees. A bare slide
+    number requests bottom-right placement.
     """
     parts = []
-    for num, rects in slide_specs:
-        if rects:
-            flat = ",".join(f"{v:.2f}" for rect in rects for v in rect)
-            parts.append(f"{num}:{flat}")
+    for num, replacements, *placement in slide_specs:
+        if replacements:
+            for rect, rotation in replacements:
+                angle = f"@{rotation:.15G}" if rotation else ""
+                geometry = ",".join(f"{value:.2f}" for value in rect)
+                parts.append(f"{num}{angle}:{geometry}")
+        elif placement and placement[0] is not None:
+            parts.append(
+                f"{num}@" + ",".join(f"{value:.15G}" for value in placement[0])
+            )
         else:
             parts.append(str(num))
     return ";".join(parts)
@@ -1450,7 +1634,7 @@ def insert_qr_via_powerpoint(deck_path, jobs, scripts_dir):
     slide has none). macOS + Microsoft PowerPoint only.
 
     jobs: list of (png_path, slide_specs) — one per QR color variant, where
-    slide_specs is a list of (1-based slide number, [removal rects in points]).
+    slide_specs contains (1-based slide number, (rect, rotation) pairs, optional placement).
     Each variant is a separate InsertQR pass; the deck is threaded through
     uniquely-named intermediates (PowerPoint keys open decks by filename) and the
     final result is moved back to deck_path.
@@ -1632,6 +1816,14 @@ def main():
         "slide_position and tracked QRs. Not valid with --png-only",
     )
     parser.add_argument(
+        "--rect",
+        action="append",
+        default=[],
+        metavar="SLIDE:x,y,size[,rotation]",
+        help="Place a new QR on a slide without a tracked QR. Repeat per slide. "
+        "Use inches and clockwise degrees. Requires a deck.",
+    )
+    parser.add_argument(
         "--profile",
         help="Path to speaker-profile.json (default: {vault}/speaker-profile.json)",
     )
@@ -1646,6 +1838,9 @@ def main():
         parser.error("deck is required unless --png-only is specified")
     if args.png_only and args.slides is not None:
         parser.error("--slides needs a deck; --png-only opens none")
+
+    if args.png_only and args.rect:
+        parser.error("--rect needs a deck; --png-only opens none")
 
     # Provider identity describes an agent-preresolved link. Accepting it
     # without --short-url would silently drop it, and half of it would catalog
@@ -1684,11 +1879,13 @@ def main():
             sys.exit(1)
 
     explicit_slides = None
-    if args.slides is not None:
+    overrides = {}
+    if args.slides is not None or args.rect:
         try:
-            explicit_slides = parse_slide_numbers(
-                args.slides, len(open_deck(args.deck).slides)
-            )
+            slide_count = len(open_deck(args.deck).slides)
+            if args.slides is not None:
+                explicit_slides = parse_slide_numbers(args.slides, slide_count)
+            overrides = parse_qr_rects(args.rect, slide_count)
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -1771,6 +1968,7 @@ def main():
                 explicit_bg,
                 prior_record,
                 explicit_slides,
+                overrides,
             )
     except ValueError as exc:
         # Lock acquisition failures are a CLI error path, not a traceback.
@@ -1790,41 +1988,61 @@ def _publish(
     explicit_bg,
     prior_record,
     explicit_slides,
+    overrides,
 ):
-    # Before any provider call, so refusing here leaves no short link behind.
+    # Before any provider write, so refusing here leaves no short link behind.
     prs = None
+    prospective_url = args.short_url
     if not args.png_only:
         prs = open_deck(args.deck)
-        known_grids = qr_module_grids(
-            tracked_qr_payloads(tracking_db, args.short_url, args.shownotes_url)
+        if not prospective_url:
+            prospective_url = _prospective_short_url(args, qr_config, tracking_db)
+        needs_default_domain = (
+            not prospective_url
+            and not args.dry_run
+            and qr_config.get("shortener") == "rebrandly"
+            and "rebrandly_domain" in qr_config
         )
-        covered, deleted = qr_insertion_collisions(
-            prs,
+        if needs_default_domain and (
+            api_key := secrets.get("rebrandly", {}).get("api_key")
+        ):
+            domain = _rebrandly_default_domain(api_key)
+            if domain:
+                prospective_url = _slug_short_url(domain, args.talk_slug)
+            else:
+                raise ValueError(
+                    "Could not confirm Rebrandly's default domain, so the short URL "
+                    "can't be checked against QRs already on the deck before the "
+                    "link is created. Retry, set rebrandly_domain explicitly, or "
+                    "supply the exact URL with --short-url. No link was created."
+                )
+
+        known_grids = qr_module_grids(
+            tracked_qr_payloads(tracking_db, prospective_url, args.shownotes_url)
+        )
+        preflight_indices = (
             explicit_slides
             if explicit_slides is not None
             else resolve_target_slide_indices(
                 prs, qr_config, args.shownotes_url, known_grids
-            ),
-            known_grids,
+            )
         )
-        if covered:
-            print(
-                f"ERROR: the new QR would cover a QR this vault didn't issue on slide(s) "
-                f"{covered}, such as an organizer's survey code. Pick other slides with "
-                "--slides, or move that QR, and re-run. No QR PNG, deck, or "
-                "tracking-database change was made.",
-                file=sys.stderr,
+        untargeted = sorted(
+            idx + 1 for idx in overrides.keys() - set(preflight_indices)
+        )
+        if untargeted:
+            raise ValueError(
+                f"--rect names untargeted slides {untargeted}; include them in --slides or remove their overrides"
             )
-        if deleted:
-            print(
-                "ERROR: replacing a tracked QR would delete a picture this vault "
-                f"didn't issue on slide(s) {deleted}: it sits at the tracked QR's "
-                "position and size. Move one of the two, or pick other slides with "
-                "--slides, and re-run. No QR PNG, deck, or tracking-database change "
-                "was made.",
-                file=sys.stderr,
-            )
+        covered, deleted = qr_insertion_collisions(
+            prs, preflight_indices, known_grids, overrides
+        )
         if covered or deleted:
+            for message in _qr_collision_messages(covered, deleted):
+                print(
+                    f"ERROR: {message} No QR PNG, deck, or tracking-database change was made.",
+                    file=sys.stderr,
+                )
             sys.exit(1)
 
     # Determine the URL to encode in the QR
@@ -1922,9 +2140,33 @@ def _publish(
                 prs, qr_config, target_url_for_detection, grids
             )
         )
+        if qr_url != prospective_url:
+            try:
+                untargeted = sorted(
+                    idx + 1 for idx in overrides.keys() - set(slide_indices)
+                )
+                if untargeted:
+                    raise ValueError(
+                        f"--rect names untargeted slides {untargeted} after URL resolution"
+                    )
+                covered, deleted = qr_insertion_collisions(
+                    prs, slide_indices, grids, overrides
+                )
+                if covered or deleted:
+                    raise ValueError(" ".join(_qr_collision_messages(covered, deleted)))
+            except ValueError as exc:
+                if effects_receipt.any_effects():
+                    _emit_unfinalized_effects(effects_receipt, str(exc))
+                    sys.exit(1)
+                raise
         print(f"Target slides: {[i + 1 for i in slide_indices]}")
+        replacements_by_idx = {}
         for idx, slide in enumerate(prs.slides):
-            tracked, foreign = split_qr_rects(slide, grids)
+            tracked, foreign = _split_qr_shapes(slide, grids)
+            if idx in slide_indices:
+                replacements_by_idx[idx] = [
+                    (_points_rect(shape), shape.rotation) for shape in tracked
+                ]
             if foreign:
                 print(
                     f"WARNING: slide {idx + 1} keeps {len(foreign)} QR(s) that encode "
@@ -1946,9 +2188,6 @@ def _publish(
         # different backgrounds (e.g., shownotes vs closing/thank-you).
         # Group slides by their QR color scheme to avoid redundant PNGs.
         slide_colors = {}  # idx -> (qr_bg, qr_fg)
-        # Existing-QR geometry per target slide (points), captured while the deck
-        # is open — the PowerPoint writer can't run PIL, so it gets these rects.
-        qr_rects_by_idx = {}  # idx -> [(L, T, W, H), ...]
         for idx in slide_indices:
             if explicit_bg:
                 bg_rgb = explicit_bg
@@ -1964,10 +2203,11 @@ def _publish(
             qr_bg = bg_rgb if bg_match else (255, 255, 255)
             qr_fg = choose_fg_color(qr_bg)
             slide_colors[idx] = (qr_bg, qr_fg)
-            qr_rects_by_idx[idx] = split_qr_rects(prs.slides[idx], grids)[0]
             placement = (
-                "replace in place" if qr_rects_by_idx[idx] else "new (bottom-right)"
+                "replace in place" if replacements_by_idx[idx] else "new (bottom-right)"
             )
+            if idx in overrides:
+                placement = f"--rect {overrides[idx]} (points, degrees)"
             print(f"  Slide {idx + 1}: bg=RGB{qr_bg}, fg=RGB{qr_fg} — {placement}")
 
         # Group slides by color scheme to generate minimal QR PNGs
@@ -1977,7 +2217,7 @@ def _publish(
 
         if not args.dry_run:
             qr_paths_generated = []
-            insert_jobs = []  # (png_path, [(1-based num, [removal rects])]) per color variant
+            insert_jobs = []
             for (qr_bg, qr_fg), indices in color_groups.items():
                 if len(color_groups) == 1:
                     bg_hex = None
@@ -2003,7 +2243,13 @@ def _publish(
                 qr_paths_generated.append((qr_path, bg_hex))
                 # VBA is 1-based; pair each slide with its existing-QR rects
                 insert_jobs.append(
-                    (qr_path, [(i + 1, qr_rects_by_idx[i]) for i in indices])
+                    (
+                        qr_path,
+                        [
+                            (i + 1, replacements_by_idx[i], overrides.get(i))
+                            for i in indices
+                        ],
+                    )
                 )
 
             # Release the read-only deck handle, then write via the real

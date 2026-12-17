@@ -68,7 +68,7 @@ Option Explicit
 ' the RUNNING PowerPoint for DeckOpsVersion() and compares the answer to the stamp
 ' in the shipped module; a mismatch means the container holds a stale import and
 ' the user must re-import (see references/deck-editing-setup.md Step 3).
-Public Const DECKOPS_STAMP As String = "5649b1a263af3183"
+Public Const DECKOPS_STAMP As String = "761d2b667660ccab"
 
 Public Function DeckOpsVersion() As Variant
     DeckOpsVersion = DECKOPS_STAMP
@@ -648,10 +648,9 @@ End Function
 ' Invoked via:
 '   run VB macro macro name "InsertQR" list of parameters _
 '       {basePath, outPath, pngPath, slidesSpec}
-' slidesSpec = ";"-joined per-slide entries; each is "<1-based num>" optionally
-' followed by ":<rL,rT,rW,rH>[,<rL,rT,rW,rH>...]" — rects (POINTS) of existing
-' QRs to remove. The new QR is placed at the FIRST rect (exact in-place replace),
-' else bottom-right. E.g. "12:450.00,80.00,200.16,200.16;38".
+' slidesSpec contains one ";"-separated entry per picture. Repeat the slide
+' number for each replacement: num[@rotation]:left,top,width,height.
+' A bare number inserts bottom-right; num@left,top,size,rotation overrides it.
 Public Function InsertQR(ByVal basePath As String, _
                          ByVal outPath As String, _
                          ByVal pngPath As String, _
@@ -668,7 +667,7 @@ Public Function InsertQR(ByVal basePath As String, _
 
     ' NEW placements go bottom-right at 2.0in with a 0.3in margin. EXISTING QRs are
     ' identified by Python (content-based) and passed in slidesSpec as rects to
-    ' remove; the new QR is placed at the first rect (exact in-place replace).
+    ' replace individually.
     ' Geometry in POINTS; Val() parses locale-independently (always "." decimal).
     Const QR_SIDE As Single = 144      ' 2.0in (new placement)
     Const QR_MARGIN As Single = 21.6   ' 0.3in
@@ -681,54 +680,56 @@ Public Function InsertQR(ByVal basePath As String, _
     newTop = sh - QR_SIDE - QR_MARGIN
 
     Dim entries() As String, e As Long, placed As Long
-    Dim fields() As String, num As Long, s As Slide
-    Dim rects() As String, nRect As Long, r As Long
-    Dim rl As Single, rt As Single, rw As Single, rh As Single
-    Dim hasRect As Boolean, pL As Single, pT As Single, pW As Single, pH As Single
+    Dim fields() As String, target() As String, pos() As String, num As Long, s As Slide
+    Dim rect() As String
+    Dim pL As Single, pT As Single, pW As Single, pH As Single, angle As Single
     Dim i As Long, shp As Shape
     entries = Split(slidesSpec, ";")
     placed = 0
     For e = LBound(entries) To UBound(entries)
         If Len(Trim(entries(e))) > 0 Then
             fields = Split(Trim(entries(e)), ":")
-            num = CLng(Trim(fields(0)))
+            target = Split(fields(0), "@")
+            num = CLng(Trim(target(0)))
             curTok = "slide:" & num
             If num < 1 Or num > base.Slides.Count Then Err.Raise vbObjectError + 520, , _
                 "QR slide " & num & " out of range (deck has " & base.Slides.Count & ")"
             Set s = base.Slides(num)
 
-            hasRect = False
+            pL = newLeft: pT = newTop: pW = QR_SIDE: pH = QR_SIDE: angle = 0
             If UBound(fields) >= 1 Then
-                rects = Split(fields(1), ",")
-                nRect = (UBound(rects) + 1) \ 4
-                For r = 0 To nRect - 1
-                    rl = Val(rects(r * 4)): rt = Val(rects(r * 4 + 1))
-                    rw = Val(rects(r * 4 + 2)): rh = Val(rects(r * 4 + 3))
-                    If r = 0 Then
-                        pL = rl: pT = rt: pW = rw: pH = rh: hasRect = True
-                    End If
-                    ' delete every picture matching this rect (handles duplicates)
-                    For i = s.Shapes.Count To 1 Step -1
-                        Set shp = s.Shapes(i)
-                        If shp.Type = msoPicture Then
-                            If Abs(shp.Left - rl) < RECT_TOL And Abs(shp.Top - rt) < RECT_TOL _
-                               And Abs(shp.Width - rw) < RECT_TOL And Abs(shp.Height - rh) < RECT_TOL Then
-                                shp.Delete
-                            End If
+                rect = Split(fields(1), ",")
+                If UBound(rect) <> 3 Then Err.Raise vbObjectError + 520, , _
+                    "Expected one QR rectangle on slide " & num
+                pL = Val(rect(0)): pT = Val(rect(1))
+                pW = Val(rect(2)): pH = Val(rect(3))
+                ' Originals precede newly added pictures, even for identical rects.
+                For i = 1 To s.Shapes.Count
+                    Set shp = s.Shapes(i)
+                    If shp.Type = msoPicture Then
+                        If Abs(shp.Left - pL) < RECT_TOL And Abs(shp.Top - pT) < RECT_TOL _
+                           And Abs(shp.Width - pW) < RECT_TOL And Abs(shp.Height - pH) < RECT_TOL Then
+                            shp.Delete
+                            Exit For
                         End If
-                    Next i
-                Next r
+                    End If
+                Next i
             End If
 
-            If hasRect Then
-                ' replace in place at the inherited QR's exact position/size
-                s.Shapes.AddPicture FileName:=pngPath, LinkToFile:=msoFalse, _
-                    SaveWithDocument:=msoTrue, Left:=pL, Top:=pT, Width:=pW, Height:=pH
-            Else
-                ' new placement, bottom-right corner
-                s.Shapes.AddPicture FileName:=pngPath, LinkToFile:=msoFalse, _
-                    SaveWithDocument:=msoTrue, Left:=newLeft, Top:=newTop, Width:=QR_SIDE, Height:=QR_SIDE
+            If UBound(target) = 1 Then
+                pos = Split(target(1), ",")
+                If UBound(pos) = 0 Then
+                    angle = Val(pos(0))
+                ElseIf UBound(fields) = 0 Then
+                    pL = Val(pos(0)): pT = Val(pos(1))
+                    pW = Val(pos(2)): pH = pW: angle = Val(pos(3))
+                Else
+                    Err.Raise vbObjectError + 520, , "Cannot reposition a tracked QR on slide " & num
+                End If
             End If
+            Set shp = s.Shapes.AddPicture(FileName:=pngPath, LinkToFile:=msoFalse, _
+                SaveWithDocument:=msoTrue, Left:=pL, Top:=pT, Width:=pW, Height:=pH)
+            shp.Rotation = angle
             placed = placed + 1
         End If
     Next e
