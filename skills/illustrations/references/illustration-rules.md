@@ -72,7 +72,7 @@ a content-laden anchor.
 Builds (slide-by-slide reveals where elements appear progressively) are the
 hardest illustration case because each step must visually match the others.
 
-Chain backwards from the full image:
+For an ordinary erase chain, work backwards from the full image:
 
 - Stage `N` (final) = full slide image
 - Stage `N-1` = full minus the last element to reveal
@@ -135,5 +135,7 @@ clobbered.
 For a walk-around reveal, regenerate one master with the character at every
 station, leaving clear floor between copies. Masked edits only erase copies.
 Restoring one original station onto the empty plate preserves the character's
-style and the room outside that box pixel for pixel. See
+style and the room outside that box pixel for pixel. The numbered output for
+each step follows its declared station, empty plate, or erase result. Use
+that output in the deck for every step, including the final one. See
 [walk-around builds](builds.md#walk-around-builds).

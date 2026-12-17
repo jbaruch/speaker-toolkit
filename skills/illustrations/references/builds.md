@@ -12,7 +12,7 @@ This file covers the script contract and deck insertion.
 - Any visual that benefits from gradual reveal (NOT PowerPoint animations —
   these are separate slides with separate images).
 
-## Backwards-Chaining Workflow
+## Ordinary Backwards-Chaining Workflow
 
 1. Start from the full slide image (`illustrations/slide-NN.ext`).
 2. Use image editing to remove the last element → that's build step `N-1`.
@@ -54,10 +54,18 @@ so an ordinary chain can end on any variant. End the sequence on a named frame.
 A full build erases each copy once from the preceding result. For each walk
 frame it restores one station from the master onto that empty plate with the
 same floor/ceil pixel box as the masked erase. No crop margin is needed.
-Keep the hidden empty-plate PNG in the builds directory for selective
-renders. After moving an occupied index aside, `--steps` can reconstruct
-a variant locally, including the final one. Changes to the master image or
-station definitions require a full build to prepare the corresponding plate.
+After moving an occupied index aside, `--steps` can reconstruct a variant
+locally, including the final one.
+
+`generate-illustrations.py --build` owns the per-slide cache in
+`illustrations/builds/`. A successful full build replaces the single
+`.slide-NN-empty.png` plate and its `.slide-NN-empty.json` sidecar under the
+slide lock. The sidecar stores `schema_version` (integer `1`),
+`master_sha256` (SHA-256 of the master file bytes), `stations_digest`
+(SHA-256 of the ordered station definitions serialized as UTF-8 JSON with
+sorted object keys), and `plate` (the PNG filename). Keep both files for
+selective renders. A missing plate or sidecar, an unsupported version, or a
+change to the master bytes or station definitions requires a full build.
 
 ## Model
 
@@ -122,6 +130,11 @@ numbered frame, which must exist or be selected too. Omit the final full step.
 If any selected frame already exists in any supported image extension, the
 command exits nonzero before rendering. Move the frame aside or use
 `--shift-frames` to make room, then retry.
+
+A full build can replace a numbered frame at the same filename. If the
+output extension changes, move the old frame aside before retrying. For
+example, a walk-around station emits a PNG and cannot replace a JPEG in place.
+
 Style exploration's `rendered.json` has no build-frame entries. After editing
 the script, regenerate the source `notes.json` from the outline. Its keys are
 zero-based slide positions in the unexpanded deck. The command writes each bare
@@ -150,7 +163,7 @@ edit aborts that slide's remaining chain and exits non-zero.
 
 ## Edit-Prompt Authoring
 
-Each build step in `outline.yaml` carries two fields. `desc` is the additive,
+Every build step in `outline.yaml` carries a `desc`, the additive,
 human-facing reveal ("Add the third panel") — it renders in `slides.md` and the
 script. `erase` is the **erase instruction** that turns the next stage into this
 one (backwards chaining), and it is the prompt `--build` actually sends to the
@@ -161,10 +174,13 @@ the previous one.
 - `erase` names what to ERASE, then lists what to KEEP — one `Keep` clause per
   element that must persist (page chrome, frames, already-revealed panels,
   borders, labels). This is component #3 of the Edit Prompt Safety rule, and it
-  is mandatory: `--build` validates that every non-final step's `erase` carries
-  a `Keep` clause and skips the slide with an error if one is missing.
-- The final (highest-numbered) step is a copy of the full slide image — it needs
-  no `erase` prompt.
+  is mandatory for every erase prompt, including station erases. The script
+  skips the slide with an error if a `Keep` clause is missing.
+- In an ordinary chain, every non-final step requires an `erase`. The final
+  step copies the full slide image and omits `erase`.
+- In a walk-around build, a step with `frame` uses the named station or
+  `empty` plate and omits `erase`. A step with `erase` uses the next numbered
+  frame as its input. The final step names a frame.
 - Pull the persisting elements from the slide's full `image_prompt` — the chrome
   that never appears in any build step (header bars, FIG labels, rules) is
   exactly what drifts when it isn't named.
@@ -188,8 +204,8 @@ shows real background, not a flat fill).
 Use it whenever a build has a background that must not move (conveyors,
 baseplates, panel frames, blueprint chrome). Omit it for free-form scenes where
 whole-frame regeneration is fine. The progress line marks masked steps
-`build-NN [masked]`. The final (full-image) step is a verbatim copy and never
-takes a region.
+`build-NN [masked]`. In an ordinary chain, the final step is a verbatim copy
+and omits the region.
 
 ```yaml
 builds:
@@ -256,14 +272,14 @@ final frame's segment, and the notes pass rewrites that frame with the same
 text.
 
 Build slides are inserted as separate slides in the deck (not PowerPoint
-animations). Each step is a full-bleed image:
+animations). Each step is a full-bleed image. Use the numbered output for every
+step and match its generated extension:
 
-| Step | Source | Layout | Notes |
+| Step | Source | Ordinary chain | Walk-around |
 |------|--------|--------|-------|
-| `build-00` | `builds/slide-NN-build-00.jpg` | BLANK | Empty frame — first slide shown |
-| `build-01` | `builds/slide-NN-build-01.jpg` | BLANK | First element revealed |
-| ... | ... | BLANK | Progressive reveals |
-| `build-N` | Copy of `slide-NN.ext` | BLANK | Full image — final reveal |
+| First | `builds/slide-NN-build-00.ext` | Empty frame | Declared frame or erase result |
+| Intermediate | `builds/slide-NN-build-MM.ext` | Progressive reveal | Declared frame or erase result |
+| Final | Numbered output for the last step | Copy of the full parent image | Declared station or empty plate |
 
 Insertion rules:
 
@@ -274,9 +290,8 @@ Insertion rules:
   frame below). A step with no segment is a silent advance.
 - Build slides count toward the slide budget — factor them in during
   presentation-creator's Phase 4 guardrails.
-- In an ordinary erase chain, the final build step (`build-N`) is visually identical to the parent
-  slide. In the deck, the parent slide is **replaced** by its build sequence
-  — not duplicated after it.
+- Replace the parent slide with the numbered build sequence. For walk-around
+  builds, the master image serves as generation input only.
 
 ### Notes per frame
 

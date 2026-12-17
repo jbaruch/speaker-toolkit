@@ -421,14 +421,17 @@ When a slide needs progressive-reveal builds:
 
 Conventions:
 
-- `step: 0` is the empty frame (title/borders only, no content)
-- The final step matches the full slide image
+- In an ordinary chain, `step: 0` is the empty frame (title and borders only)
+  and the final step matches the full slide image
+- In a walk-around build, each step shows its declared station, empty plate,
+  or erase result. Use the numbered output for every step, including the
+  final one
 - `desc` is the additive reveal — what the audience sees at that step. It is
   human-facing (renders in `slides.md`) and is what you author here
-- Each build step also accepts an optional `erase` field: the backwards-chaining
-  edit prompt (with mandatory "Keep …" clauses) that `generate-illustrations.py
-  --build` sends to the image model. The illustrations skill authors `erase`
-  during generation — not content authoring — see
+- The illustrations skill authors the backwards-chaining `erase` prompts
+  with "Keep …" clauses during generation. Ordinary chains require `erase`
+  on non-final steps. Walk-around steps with a declared `frame` omit `erase`.
+  See
   `skills/illustrations/references/builds.md`
 - Each build counts toward `slide_budget` (the validator expands `max(len(builds), 1)`)
 - Script cues mid-slide reference the build steps: `cue: "BUILD 01"`. Lines

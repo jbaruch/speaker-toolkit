@@ -3571,6 +3571,86 @@ def test_walk_frames_and_selective_repair(
         gi.run_build(path, str(num), selected_steps={4})
     assert len(calls) == 4
 
+    old_final = frames[4].with_suffix(".jpg")
+    frames[4].rename(old_final)
+    with pytest.raises(SystemExit, match=f"Move .*{old_final.name} aside"):
+        gi.run_build(path, str(num))
+    assert old_final.read_bytes() == left_erased
+    assert not frames[4].exists()
+    assert len(calls) == 4
+
+
+def test_walk_build_uses_one_master_snapshot_and_replaces_cache(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    variant = {
+        "id": "left",
+        "erase_region": [0, 0, 0.5, 1],
+        "erase": "Erase left. Keep room.",
+    }
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide.update(
+        master={"variants": [variant]},
+        builds=[{"step": 0, "desc": "Visit left", "frame": "left"}],
+    )
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    num = slide["n"]
+    out = tmp_path / "illustrations"
+    builds = out / "builds"
+    builds.mkdir(parents=True)
+    base = out / f"slide-{num:02d}.png"
+    Image.new("RGB", (8, 6), "red").save(base)
+    blank = io.BytesIO()
+    Image.new("RGB", (8, 6), "white").save(blank, format="PNG")
+    old_plate = builds / f".slide-{num:02d}-empty-{'a' * 64}.png"
+    old_plate.write_bytes(b"legacy plate")
+    plate = builds / f".slide-{num:02d}-empty.png"
+    sidecar = plate.with_suffix(".json")
+    frame = builds / f"slide-{num:02d}-build-00.png"
+    calls = []
+
+    def edit(prior, desc, *args, erase_region, **kwargs):
+        if not calls:
+            Image.new("RGB", (8, 6), "blue").save(base)
+        calls.append(desc)
+        return gi.composite_region(prior, blank.getvalue(), erase_region)
+
+    monkeypatch.setattr(gi, "edit_image", edit)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    gi.run_build(path, str(num))
+    with Image.open(frame) as image:
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+        assert image.getpixel((7, 0)) == (255, 0, 0)
+    assert set(builds.iterdir()) == {plate, sidecar, frame}
+
+    frame.unlink()
+    with pytest.raises(SystemExit, match="render the full build"):
+        gi.run_build(path, str(num), selected_steps={0})
+    gi.run_build(path, str(num))
+    with Image.open(frame) as image:
+        assert image.getpixel((7, 0)) == (0, 0, 255)
+    assert set(builds.iterdir()) == {plate, sidecar, frame}
+    metadata = json.loads(sidecar.read_text())
+    assert metadata["schema_version"] == 1
+    assert metadata["plate"] == plate.name
+    metadata["schema_version"] = 2
+    sidecar.write_text(json.dumps(metadata))
+    frame.unlink()
+    with pytest.raises(SystemExit, match="render the full build"):
+        gi.run_build(path, str(num), selected_steps={0})
+    assert len(calls) == 2
+
+    variant["erase"] = "Erase the left station."
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    with pytest.raises(SystemExit, match="1"):
+        gi.run_build(path, str(num))
+    assert "station left: Erase the left station." in capsys.readouterr().err
+    assert len(calls) == 2
+
 
 @pytest.mark.parametrize(
     "change,match",

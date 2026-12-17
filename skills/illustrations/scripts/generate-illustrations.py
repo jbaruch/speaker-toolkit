@@ -857,8 +857,8 @@ def _record_base_geometry(image_path, image_bytes, geometry):
         temp.unlink(missing_ok=True)
 
 
-def _read_base_geometry(image_path):
-    """Use the receipt only while it describes the current source bytes."""
+def _read_base_geometry(image_path, image_bytes=None):
+    """Use the receipt only while it describes the bytes used for the build."""
     path = _geometry_receipt(image_path)
     try:
         receipt = json.loads(path.read_text(encoding="utf-8"))
@@ -870,10 +870,9 @@ def _read_base_geometry(image_path):
             sizing["gemini_aspect"] for sizing in FORMAT_SIZING.values()
         } or size not in (None, "1K", "2K", "4K"):
             raise ValueError("invalid geometry")
-        if (
-            receipt["sha256"]
-            == hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
-        ):
+        if image_bytes is None:
+            image_bytes = Path(image_path).read_bytes()
+        if receipt["sha256"] == hashlib.sha256(image_bytes).hexdigest():
             return aspect, size
     except FileNotFoundError:
         return None
@@ -2691,18 +2690,42 @@ def _shift_locked_frames(directory, slide, first, direction):
     print(json.dumps({source.name: dest.name for source, (_, dest) in moves.items()}))
 
 
-def _master_plate(master_path, variants, directory, num, render, edit):
-    """Cache the empty plate by source pixels/file and ordered station definitions."""
-    master = Path(master_path).read_bytes()
-    digest = hashlib.sha256(master)
-    digest.update(json.dumps(variants, sort_keys=True).encode())
-    plate = Path(directory) / f".slide-{num:02d}-empty-{digest.hexdigest()}.png"
-    if not render:
-        if not plate.is_file():
-            sys.exit(f"Slide {num}: render the full build to prepare its empty plate.")
-        return plate, master
+def _check_frame_destination(frames, step, destination):
+    existing = frames.get(step)
+    if existing and existing.name != Path(destination).name:
+        sys.exit(f"Move {existing} aside before rendering {destination}.")
 
-    with _require_pil().open(master_path) as im:
+
+_PLATE_SCHEMA_VERSION = 1
+
+
+def _master_plate(master_path, master, variants, directory, num, render, edit):
+    """Read or replace the slide's single empty plate under the build lock."""
+    plate = Path(directory) / f".slide-{num:02d}-empty.png"
+    sidecar = plate.with_suffix(".json")
+    metadata = {
+        "schema_version": _PLATE_SCHEMA_VERSION,
+        "master_sha256": hashlib.sha256(master).hexdigest(),
+        "stations_digest": hashlib.sha256(
+            json.dumps(variants, sort_keys=True).encode()
+        ).hexdigest(),
+        "plate": plate.name,
+    }
+    if not render:
+        try:
+            cached = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            cached = None
+        if (
+            isinstance(cached, dict)
+            and type(cached.get("schema_version")) is int
+            and cached == metadata
+            and plate.is_file()
+        ):
+            return plate
+        sys.exit(f"Slide {num}: render the full build to prepare its empty plate.")
+
+    with _require_pil().open(io.BytesIO(master)) as im:
         boxes = []
         for variant in variants:
             box = _region_to_pixels(variant["erase_region"], *im.size)
@@ -2712,8 +2735,9 @@ def _master_plate(master_path, variants, directory, num, render, edit):
                 )
             boxes.append(box)
 
-    with tempfile.TemporaryDirectory(dir=directory) as scratch:
-        prior = master_path
+    with tempfile.TemporaryDirectory() as scratch:
+        prior = Path(scratch) / Path(master_path).name
+        prior.write_bytes(master)
         for i, variant in enumerate(variants):
             data, result = edit(prior, variant["erase"], variant["erase_region"])
             if data is None:
@@ -2721,13 +2745,27 @@ def _master_plate(master_path, variants, directory, num, render, edit):
                     f"Slide {num} station {variant['id']} erase failed: {result}",
                     file=sys.stderr,
                 )
-                return None, master
+                return None
             prior = Path(scratch) / f"{i}.png"
             prior.write_bytes(data)
             time.sleep(RATE_LIMIT_DELAY)
-        # Publish only after every edit succeeds, under the slide lock.
-        os.replace(prior, plate)
-    return plate, master
+        # Stage beside the destinations so replacements stay atomic across volumes.
+        staged_plate = plate.with_suffix(".png.tmp")
+        staged_sidecar = sidecar.with_suffix(".json.tmp")
+        try:
+            shutil.copyfile(prior, staged_plate)
+            staged_sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+            # An interrupted publication must leave a cache miss.
+            sidecar.unlink(missing_ok=True)
+            staged_plate.replace(plate)
+            staged_sidecar.replace(sidecar)
+        finally:
+            staged_plate.unlink(missing_ok=True)
+            staged_sidecar.unlink(missing_ok=True)
+    for old_plate in plate.parent.glob(f"{plate.stem}-*.png"):
+        if re.fullmatch(r"[0-9a-f]{64}", old_plate.stem.removeprefix(f"{plate.stem}-")):
+            old_plate.unlink()
+    return plate
 
 
 def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
@@ -2803,13 +2841,13 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             )
             variants = slide.get("master", {}).get("variants", [])
             inputs = {}
+            frames = build_frames(builds_dir, num)
             if selected_steps is not None:
                 invalid = selected_steps.difference(s["step"] for s in edit_steps)
                 if invalid:
                     sys.exit(
                         f"Slide {num}: choose only non-final outline steps or named master frames; invalid: {sorted(invalid)}"
                     )
-                frames = build_frames(builds_dir, num)
                 occupied = [
                     str(frames[k]) for k in sorted(selected_steps & frames.keys())
                 ]
@@ -2850,27 +2888,27 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             # the chain emits visually identical intermediate stages. Validate before
             # writing any artifact — a skipped slide must not leave a stray final
             # build copy (or a "copied" log line) that misleads downstream checks.
-            missing_keep = steps_missing_keep_clause(
-                [s for s in edit_steps if "frame" not in s]
-            )
+            missing_keep = [
+                (f"build-{s['step']:02d}", s["description"])
+                for s in steps_missing_keep_clause(
+                    [s for s in edit_steps if "frame" not in s]
+                )
+            ]
             if selected_steps is None:
                 missing_keep.extend(
-                    {"step": i, "description": v["erase"]}
-                    for i, v in enumerate(variants)
+                    (f"station {v['id']}", v["erase"])
+                    for v in variants
                     if not _has_keep_clause(v["erase"])
                 )
             if missing_keep:
                 build_failed = True
                 print(
-                    f"  ERROR: {len(missing_keep)} build step(s) lack an explicit "
+                    f"  ERROR: {len(missing_keep)} erase prompt(s) lack an explicit "
                     '"Keep ..." preservation list:',
                     file=sys.stderr,
                 )
-                for s in missing_keep:
-                    print(
-                        f"    build-{s['step']:02d}: {s['description'][:70]}",
-                        file=sys.stderr,
-                    )
+                for label, description in missing_keep:
+                    print(f"    {label}: {description[:70]}", file=sys.stderr)
                 print(
                     "  Phrase each step as an erase instruction naming every element "
                     "that must persist",
@@ -2883,6 +2921,25 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 )
                 continue
 
+            final_step = steps[-1]["step"]
+            final_dest = None
+            if selected_steps is None and full_image and steps[-1]["is_full"]:
+                final_dest = final_build_dest(builds_dir, num, final_step, full_image)
+                _check_frame_destination(frames, final_step, final_dest)
+            for step in edit_steps:
+                if "frame" in step or step.get("erase_region"):
+                    index = step["step"]
+                    dest = Path(builds_dir) / f"slide-{num:02d}-build-{index:02d}.png"
+                    _check_frame_destination(frames, index, dest)
+
+            master_bytes = None
+            if any("frame" in s for s in edit_steps):
+                if not full_image:
+                    sys.exit(
+                        f"Slide {num}: restore the master image before rendering variants."
+                    )
+                master_bytes = Path(full_image).read_bytes()
+
             geometry_kwargs = {}
             if (
                 full_image
@@ -2892,7 +2949,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 and edit_steps
                 and model_family(resolve_model_id(model)) == "gemini"
             ):
-                geometry = _read_base_geometry(full_image)
+                geometry = _read_base_geometry(full_image, master_bytes)
                 if geometry is not None:
                     override = getattr(lane_options, "gemini_image_size", None)
                     if override is not None and override != geometry[1]:
@@ -2909,23 +2966,16 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             # Copy full image as the final build step. The dest path preserves
             # the source extension — base images may be .jpg / .png / .webp
             # depending on the generating vendor.
-            final_step = max(s["step"] for s in steps)
-            final_build = steps[-1]
-            if selected_steps is None and full_image and final_build["is_full"]:
-                dest = final_build_dest(builds_dir, num, final_step, full_image)
-                shutil.copy2(full_image, dest)
+            if final_dest and full_image:
+                shutil.copy2(full_image, final_dest)
                 print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
 
             plate = None
-            master_bytes = b""
             regions = {v["id"]: v["erase_region"] for v in variants}
-            if any("frame" in s for s in edit_steps):
-                if not full_image:
-                    sys.exit(
-                        f"Slide {num}: restore the master image before rendering variants."
-                    )
-                plate, master_bytes = _master_plate(
+            if full_image and master_bytes is not None:
+                plate = _master_plate(
                     full_image,
+                    master_bytes,
                     variants,
                     builds_dir,
                     num,
@@ -2963,7 +3013,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 # down the chain (#90). Without a region, the whole frame is
                 # regenerated (historical behavior; may drift).
                 if "frame" in step:
-                    assert plate is not None
+                    assert plate is not None and master_bytes is not None
                     frame = step["frame"]
                     if frame == "empty":
                         image_bytes, result = plate.read_bytes(), "image/png"
@@ -2998,6 +3048,8 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 ext = mime_to_ext(result)
                 filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
                 filepath = os.path.join(builds_dir, filename)
+                # Unmasked edits can report their extension only after rendering.
+                _check_frame_destination(frames, step_num, filepath)
                 with open(filepath, "xb" if selected_steps is not None else "wb") as f:
                     f.write(image_bytes)
                 size_kb = len(image_bytes) / 1024

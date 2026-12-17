@@ -304,22 +304,19 @@ Proceed immediately to Step 11.
 
 ## Step 11 — Generate Builds
 
-For slides with a `builds:` list, generate the numbered frames in deck order.
-Write each backwards erase in `builds[].erase` with a "Keep ..." clause.
-For a character visiting multiple stations, follow the
-[walk-around build instructions](references/builds.md#walk-around-builds)
-to declare the master image and name each frame.
+For slides with `builds:`, follow [build authoring](references/builds.md).
+Include a "Keep ..." clause in every erase prompt.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml --build all
 ```
 
-Output: `illustrations/builds/slide-NN-build-MM.<ext>` where `<ext>` is
-the MIME-derived extension for each step (`.jpg` / `.png` / `.webp`
-depending on the model and source image). Build-00 is the empty frame;
-build-N is the full image. Detail and the per-step contract:
-[skills/illustrations/references/builds.md](references/builds.md).
+Output files are `illustrations/builds/slide-NN-build-MM.<ext>` with a
+MIME-derived extension. Ordinary chains start empty and end on the full
+parent image. [Walk-around builds](references/builds.md#walk-around-builds)
+emit the declared station, empty plate, or erase result. Insert every numbered
+frame in order, including the last.
 
 If no slides specify builds, proceed silently to Step 12.
 
