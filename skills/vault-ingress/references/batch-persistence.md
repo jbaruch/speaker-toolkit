@@ -39,6 +39,11 @@ lane once for the batch first:
   Exit 2 means the validator itself failed and the batch is UNVALIDATED, not
   invalid — see
   [Entrypoint Failure Contracts](entrypoint-failure-contracts.md).
+  In `pattern_scoring_generations`, `not_assessed_pre_admission` means the
+  validator accepted the return and its scoring generation awaits the engine's
+  vault artifact checks. Read `pattern_scoring_generation_status` for that talk
+  in the persistence summary after a successful merge. A
+  `legacy_unbaselineable` entry identifies replayable legacy evidence.
   The complete field, catalog, source, evidence, scoring, and artifact predicates
   are owned by `skills/vault-ingress/scripts/validate-returns.py` (top-of-file
   input/output/exit contract) and

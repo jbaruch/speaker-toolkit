@@ -5164,26 +5164,24 @@ def validation_report(returns, catalog: PatternCatalog) -> dict:
         version_key = str(version)
         schema_versions[version_key] = schema_versions.get(version_key, 0) + 1
         if ret.get("status") not in ANALYSIS_STATUSES:
-            scoring_generations.append(
-                {
-                    "filename": ret["filename"],
-                    "status": UNSCORED_PATTERN_SCORING_GENERATION_STATUS,
-                    "reasons": [],
-                }
-            )
+            status = UNSCORED_PATTERN_SCORING_GENERATION_STATUS
+            reasons = []
+        elif version in EXHAUSTIVE_OUTCOME_RETURN_SCHEMA_VERSIONS:
+            # Persistence resolves exhaustive outcomes using the pre-return
+            # talk and vault artifacts. The standalone report only has raw claims.
+            status = "not_assessed_pre_admission"
+            reasons = ["requires_vault_artifact_admission"]
         else:
             assessment = assess_scoring_generation(ret, catalog)
-            scoring_generations.append(
-                {
-                    "filename": ret["filename"],
-                    "status": (
-                        CURRENT_PATTERN_SCORING_GENERATION_STATUS
-                        if assessment.current
-                        else LEGACY_UNBASELINEABLE_SCORING_STATUS
-                    ),
-                    "reasons": list(assessment.reasons),
-                }
+            status = (
+                CURRENT_PATTERN_SCORING_GENERATION_STATUS
+                if assessment.current
+                else LEGACY_UNBASELINEABLE_SCORING_STATUS
             )
+            reasons = list(assessment.reasons)
+        scoring_generations.append(
+            {"filename": ret["filename"], "status": status, "reasons": reasons}
+        )
     return {
         "valid": True,
         "returns": len(returns),
