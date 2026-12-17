@@ -1,6 +1,7 @@
 """Tests for generate-qr.py — QR generation (no network calls)."""
 
 import contextlib
+import http.client
 import json
 from email.message import Message
 import os
@@ -936,7 +937,7 @@ def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
     err = capsys.readouterr().err
     if domain is None:
         assert requests == ["GET"]
-        assert "Deck preflight requires a predictable short URL" in err
+        assert "No link was created" in err
     else:
         assert requests == ["POST"]
         failure = json.loads(err)
@@ -950,7 +951,9 @@ def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
     [
         (True, False, ["GET", "POST"]),
         (True, True, ["GET"]),
-        (False, True, ["GET", "POST"]),
+        (False, True, ["GET"]),
+        (False, False, ["GET"]),
+        ("truncated", False, ["GET"]),
     ],
 )
 def test_direct_rebrandly_default_domain_without_rect(
@@ -975,6 +978,8 @@ def test_direct_rebrandly_default_domain_without_rect(
                 url == "https://api.rebrandly.com/v1/domains?type=service&active=true"
             )
             assert kwargs["headers"] == {"apikey": "test"}
+            if lookup_succeeds == "truncated":
+                raise http.client.IncompleteRead(b"[")
             if not lookup_succeeds:
                 raise OSError("lookup unavailable")
             return [{"fullName": "rebrand.ly"}]
@@ -997,14 +1002,18 @@ def test_direct_rebrandly_default_domain_without_rect(
             qr_config={"shortener": "rebrandly", "rebrandly_domain": None},
         )
 
-    if existing_qr:
+    if lookup_succeeds is not True:
+        # An unconfirmed default domain refuses before any link is created.
         with pytest.raises(SystemExit) as exc:
             run()
         assert exc.value.code == 1
-        err = capsys.readouterr().err
-        assert "would cover" in err
-        if not lookup_succeeds:
-            assert json.loads(err)["error"] == "qr_publication_unfinalized"
+        assert "No link was created" in capsys.readouterr().err
+        assert not (tmp_path / "this-talk-qr.png").exists()
+    elif existing_qr:
+        with pytest.raises(SystemExit) as exc:
+            run()
+        assert exc.value.code == 1
+        assert "would cover" in capsys.readouterr().err
         assert not (tmp_path / "this-talk-qr.png").exists()
     else:
         assert 1 in run()

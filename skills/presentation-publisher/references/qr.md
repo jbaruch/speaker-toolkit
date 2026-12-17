@@ -58,10 +58,9 @@ this action explicitly. Follow the provider/domain choices below:
 - The `shortener` field in the profile controls which service to use.
 - Before creating a Rebrandly link for a deck with `rebrandly_domain: null`,
   the script checks the default domain through a read-only API request and uses
-  the prospective URL for collision checks. If the lookup fails, `--rect` runs
-  stop before creating a link. Runs without `--rect` check for collisions
-  again using the returned URL and report any created link in the unfinalized
-  effects receipt if a conflict blocks publication.
+  the prospective URL for collision checks. If the lookup fails, the run stops
+  before creating a link (exit 1): retry, set `rebrandly_domain` explicitly, or
+  pass the exact URL with `--short-url`.
 
 **None path (no shortening):**
 - Requires an explicit `"shortener": "none"` in the profile

@@ -38,6 +38,7 @@ import copy
 import datetime
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -582,7 +583,7 @@ def _rebrandly_default_domain(api_key):
             "https://api.rebrandly.com/v1/domains?type=service&active=true",
             headers={"apikey": api_key},
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None
     # Rebrandly documents rebrand.ly as the domain used when domain is omitted.
     if isinstance(domains, list):
@@ -2008,10 +2009,12 @@ def _publish(
             domain = _rebrandly_default_domain(api_key)
             if domain:
                 prospective_url = _slug_short_url(domain, args.talk_slug)
-            elif overrides:
+            else:
                 raise ValueError(
-                    "Deck preflight requires a predictable short URL. Configure the shortener "
-                    "and its domain, or supply the exact URL with --short-url."
+                    "Could not confirm Rebrandly's default domain, so the short URL "
+                    "can't be checked against QRs already on the deck before the "
+                    "link is created. Retry, set rebrandly_domain explicitly, or "
+                    "supply the exact URL with --short-url. No link was created."
                 )
 
         known_grids = qr_module_grids(
