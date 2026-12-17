@@ -333,9 +333,10 @@ that order), with optional `--out`, `--image-ext`, `--scrim-color`,
 `--scrim-alpha` and `--layout-graphics hide|show`. It writes a new
 `<stem>-with-titles.pptx` next to the input deck unless `--out` is given.
 Layout graphics (the template's texture overlay, slide number, footer and
-date) are hidden by default; `show` keeps them, is recorded in the
-backgrounds manifest, and needs at least one `safe_zone` FULL slide without builds (it exits 1
-otherwise). A poster-theatrical deck always hides them and refuses `show`.
+date) are hidden by default. `show` records the setting in the backgrounds
+manifest and requires at least one slide with `safe_zone`, a non-empty
+`image_prompt`, and no builds. Otherwise the script exits 1.
+Poster-theatrical decks always hide layout graphics and reject `show` with exit 1.
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \

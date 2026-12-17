@@ -773,7 +773,8 @@ def main():
     if layout_graphics == "show" and not (zones.keys() - build_counts.keys()):
         raise SystemExit(
             "ERROR: no backgrounds manifest will be written. Layout graphics "
-            "require a safe_zone slide without builds, so drop --layout-graphics show."
+            "require a slide with safe_zone, a non-empty image_prompt, and no builds. "
+            "Add an eligible slide or drop --layout-graphics show."
         )
     total_slides = len(zones) + len(img_txt_slides) + len(poster_full_slides)
     if total_slides == 0:
@@ -828,6 +829,7 @@ def main():
 
     if backgrounds:
         manifest = {
+            "schema_version": 1,
             "layout_graphics": layout_graphics,
             "backgrounds": {str(n): path for n, path in sorted(backgrounds.items())},
         }

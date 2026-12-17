@@ -790,6 +790,7 @@ def test_poster_manifest_hides_layout_graphics(
     apply_illustrations.main()
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 1
     assert manifest["layout_graphics"] == "hide"
 
 
@@ -827,6 +828,10 @@ def test_poster_refuses_to_show_layout_graphics(
         {"format": "FULL"},
         {
             "format": "FULL",
+            "safe_zone": {"zone": "upper_third", "surface": "sky"},
+        },
+        {
+            "format": "FULL",
             "image_prompt": "P",
             "safe_zone": {"zone": "upper_third", "surface": "sky"},
             "builds": [
@@ -835,7 +840,12 @@ def test_poster_refuses_to_show_layout_graphics(
             ],
         },
     ],
-    ids=["img-txt-only", "nothing-to-apply", "build-parent-only"],
+    ids=[
+        "img-txt-only",
+        "nothing-to-apply",
+        "safe-zone-no-prompt",
+        "build-parent-only",
+    ],
 )
 def test_show_requires_a_backgrounds_manifest(apply_illustrations, tmp_path, slide):
     from PIL import Image
@@ -873,7 +883,13 @@ def test_show_requires_a_backgrounds_manifest(apply_illustrations, tmp_path, sli
     ("options", "expected"), [([], "hide"), (["--layout-graphics", "show"], "show")]
 )
 def test_standard_manifest_layout_graphics(
-    apply_illustrations, tmp_path, monkeypatch, options, expected
+    apply_illustrations,
+    stage_images_into_container,
+    backgrounds_manifest_to_spec,
+    tmp_path,
+    monkeypatch,
+    options,
+    expected,
 ):
     from PIL import Image
 
@@ -910,7 +926,12 @@ def test_standard_manifest_layout_graphics(
     apply_illustrations.main()
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 1
     assert manifest["layout_graphics"] == expected
+    staged = stage_images_into_container.stage_manifest(manifest, tmp_path / "stage")
+    assert backgrounds_manifest_to_spec.manifest_to_spec(staged) == (
+        f"layout_graphics={expected};2={staged['backgrounds']['2']}"
+    )
 
 
 def test_an_unwritable_backgrounds_manifest_exits_with_its_fix(

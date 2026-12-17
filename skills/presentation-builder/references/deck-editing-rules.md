@@ -80,11 +80,13 @@ generating slide structure (see [slide-generation-rules](slide-generation-rules.
 - `apply-illustrations-to-deck.py` records each FULL slide in a backgrounds
   manifest (`--backgrounds-out`) and applies only scrim + title; it does NOT
   insert FULL-slide pictures. IMG+TXT slides keep a left-column picture shape.
-  The manifest carries `layout_graphics`: `hide` (the default) or `show`.
+  The [backgrounds manifest](../../illustrations/references/generation.md)
+  carries `layout_graphics` as `hide` (the default) or `show`.
   Pass `--layout-graphics show` only when this deck should keep the template
   texture and slide number. The option requires a backgrounds manifest, so at
-  least one `safe_zone` slide must have no builds. `composition: poster-theatrical` always writes
-  `hide`; `--layout-graphics show` on a poster deck is an error.
+  least one slide must have `safe_zone`, a non-empty `image_prompt`, and no
+  builds. `composition: poster-theatrical` always writes `hide` and rejects
+  `--layout-graphics show`.
 - `RunDeckOps.bas`'s `ApplyBackgrounds` then sets all FULL backgrounds via
   `Slide.Background.Fill.UserPicture` and applies `layout_graphics` to every
   slide in the deck, including build frames. Invoke via
