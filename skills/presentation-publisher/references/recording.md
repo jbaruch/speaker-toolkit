@@ -1,4 +1,79 @@
-# Recording Updates for Other Shownotes Systems
+# Publish a Recording
+
+For an existing conference-hosted URL, use the existing-page update below.
+For camera clips, run the following sequence with the validated speaker
+profile. If the versioned recording settings are missing, invoke
+`Skill(skill: "vault-profile")` to configure them. Stop if disabled.
+
+1. Stitch the selected camera files. Supply an existing output directory and
+   a new MP4 filename. The JSON receipt names the full-resolution MP4, mono
+   WAV and vault-relative proxy on the same timeline.
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/stitch-recording.py" --directory "{camera_dir}" --glob "DJI_*_D.MP4" --output "{stitched_mp4}" --vault "{vault_root}"
+   ```
+
+2. Before claiming analysis, invoke `Skill(skill: "vault-ingress")` for source
+   repair. Set `video_local_path` to the receipt's `recordings/...` value.
+   For previously analyzed talks include the requeue in the same plan. Use
+   exact old values, check the required lanes, dry-run, review and apply.
+   Rerun selected-source preflight before claim. Private uploads require the
+   local video for delivery evidence. [Repair contract](../../vault-ingress/references/bootstrap-and-preflight.md)
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" --lanes core,source-video --require-lanes core,source-video
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" "{vault_root}/tracking-database.json" "{plan}"
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" "{vault_root}/tracking-database.json" "{plan}" --apply
+   ```
+
+3. Use the ingress local-audio lane with the selected recording identifier.
+   Keep the verified transcript and its Whisper segments sidecar for chapters.
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" "{recording_id}" --audio "{wav}" --method whisper --out "{transcript_path}"
+   ```
+
+4. Invoke `Skill(skill: "illustrations")` for the talk thumbnail and obtain
+   speaker approval. One-time YouTube prerequisite: enable the Data API and
+   complete OAuth consent outside the toolkit for the intended channel with
+   the youtube scope. Store the authorized-user JSON at the profile token
+   path. Keep credentials out of transcripts and logs.
+
+5. Upload the master privately and use the returned ID for the remaining
+   operations. Stop on nonzero exit. Each network command prints API JSON.
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" upload --profile "{profile}" "{stitched_mp4}" --title "{title}" --event "{conference}" --date "{YYYY-MM-DD}" --shownotes-url "{shownotes_url}"
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" set-thumb --profile "{profile}" "{id}" "{thumbnail}"
+   ```
+
+6. Supply ordered JSON markers with `title` and `phrase`. Listen at each
+   printed timestamp, correct mismatches and append approved lines to the
+   rendered video description. Save the complete replacement as UTF-8.
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" chapters "{segments_json}" "{markers_json}"
+   ```
+
+7. Invoke `Skill(skill: "shownotes-publisher")` to stage the Video line and
+   refresh the talk skill using the delivered material. Hold the PR open.
+   When shownotes are ready, publish before merging that PR.
+
+   ```bash
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" publish --profile "{profile}" "{id}" --description "{description_file}" --privacy public
+   "{python_path}" "{speaker_toolkit_root}/skills/presentation-publisher/scripts/youtube-publish.py" show --profile "{profile}" "{id}"
+   ```
+
+   Verify the ID, public status and signed-out embed playback. Release the merge
+   gate only after these pass. Resume shownotes publication and verify the page.
+
+A typical run uses one videos.insert call from its dedicated 100/day bucket.
+thumbnails.set and videos.update cost 50 units each, three channel checks
+and two video reads cost five more. Estimated total per recording is one
+upload and 105 of the default 10,000 shared units/day, before retries or other
+project traffic. Check actual usage in Cloud Console. [Google quota costs](https://developers.google.com/youtube/data/determine_quota_cost)
+
+## Recording Updates for Other Shownotes Systems
 
 Use this only when the site is not handled by `shownotes-publisher`. Jekyll recording updates invoke `Skill(skill: "shownotes-publisher")` and finish after its verified result.
 

@@ -4,7 +4,7 @@ description: >
   Prepare an existing talk for delivery: curate resources, create or replace QR
   codes and short links, coordinate exports and shownotes, and run the speaker's
   publishing checklist. Use for QR requests, resource curation, go-live
-  preparation, and full publishing workflows. Shownotes-only requests use
+  preparation, publishing self-recorded camera clips, and full publishing workflows. Shownotes-only requests use
   shownotes-publisher; thumbnails use illustrations.
 user-invocable: true
 ---
@@ -25,7 +25,7 @@ another skill's `<name>/` as sibling `acr__jbaruch__speaker-toolkit__<name>/`.
 
 Read [runtime-and-context.md](../presentation-creator/references/runtime-and-context.md)
 for the selected action. Step 5 forwards directly without loading publishing
-context. Steps 1–4 load the profile's `publishing_process` and required talk
+context. Steps 1–4 and 6 load the profile's `publishing_process` and required talk
 metadata through the non-owner outline reader. Route refused outlines to
 `Skill(skill: "presentation-creator")`; resume after repair. Paired external and
 tracking effects require an owner-current database first. Credentials apply only
@@ -71,3 +71,9 @@ For thumbnails, invoke `Skill(skill: "illustrations")` with the requested action
 For another shownotes system, read [shownotes.md](references/shownotes.md), or
 [recording.md](references/recording.md) for an existing page's recording update.
 Finish here when that single action returns; do not run other publishing steps.
+
+## Step 6 — Publish a Recording
+
+For self-recorded talks, follow [recording.md](references/recording.md) from
+camera clips through verified public playback and shownotes merge. Return the
+local recording paths, video URL and shownotes result. Finish here.

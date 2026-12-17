@@ -1776,3 +1776,38 @@ def test_a_qr_code_object_or_no_qr_code_at_all_validates(
     report = json.loads(capsys.readouterr().out)
 
     assert rc == 0, report
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("schema_version", True),
+        ("channel_id", ""),
+        ("default_privacy_until_shownotes", "public"),
+        ("self_recorded_host", "vimeo"),
+        ("token_path", None),
+        ("title_template", 5),
+    ],
+)
+def test_self_recorded_profile_contract(validate_profile, tmp_path, capsys, key, value):
+    profile = _minimal_profile(validate_profile)
+    video = dict(
+        schema_version=1,
+        enabled=True,
+        channel_id="mine",
+        title_template="<Title>",
+        token_path="~/token.json",
+        default_privacy_until_shownotes="private",
+        self_recorded_host="youtube",
+        embed_method="both",
+        video_description_template="{title}",
+    )
+    profile["publishing_process"] = {
+        "video_publishing": video,
+        "video_upload": "Conference records",
+    }
+    assert _run(validate_profile, profile, tmp_path) == 0
+    capsys.readouterr()
+    video[key] = value
+    assert _run(validate_profile, profile, tmp_path) == 1
+    assert key in json.loads(capsys.readouterr().out)["errors"][0]

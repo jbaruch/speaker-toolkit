@@ -384,6 +384,48 @@ def _validate_catalog_history_storage(profile: Mapping[object, object]) -> list[
     return errors
 
 
+def _validate_video_config(profile: Mapping[object, object]) -> list[str]:
+    publishing = profile.get("publishing_process")
+    if not isinstance(publishing, Mapping) or "video_publishing" not in publishing:
+        return []
+    video = publishing["video_publishing"]
+    if not isinstance(video, Mapping):
+        return ["publishing_process.video_publishing must be an object"]
+    # Embed-only profiles predate the independently versioned recording block.
+    recording_keys = {
+        "schema_version",
+        "self_recorded_host",
+        "channel_id",
+        "token_path",
+        "title_template",
+        "default_privacy_until_shownotes",
+    }
+    if not recording_keys.intersection(video):
+        return []
+    errors = []
+    if type(video.get("schema_version")) is not int or video.get("schema_version") != 1:
+        errors.append("video_publishing requires schema_version 1")
+    if type(video.get("enabled")) is not bool:
+        errors.append("video_publishing.enabled must be boolean")
+    for key, allowed in {
+        "self_recorded_host": ("youtube",),
+        "default_privacy_until_shownotes": ("private",),
+        "embed_method": ("youtube_embed", "both", "link_only"),
+    }.items():
+        if video.get(key) not in allowed:
+            errors.append(f"video_publishing.{key} must be one of {allowed}")
+    for key in (
+        "channel_id",
+        "title_template",
+        "video_description_template",
+        "token_path",
+    ):
+        value = video.get(key)
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"video_publishing.{key} requires a nonempty string")
+    return errors
+
+
 def _validate_qr_code_config(profile: Mapping[object, object]) -> list[str]:
     """A regenerated profile keeps publishing_process and qr_code the objects
     generate-qr.py reads. An absent section is someone else's error to report."""
@@ -448,6 +490,7 @@ def validate_profile(
             errors.extend(assessment.errors)
         errors.extend(_validate_catalog_history_storage(profile))
         errors.extend(_validate_qr_code_config(profile))
+        errors.extend(_validate_video_config(profile))
         if live_pattern_snapshot is not None:
             errors.extend(_validate_live_pattern_source(profile, live_pattern_snapshot))
         elif live_source_recompute_failed:

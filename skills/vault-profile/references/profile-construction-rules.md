@@ -106,6 +106,9 @@ The required top-level keys are `schema_version`, `generated_date`,
 Carry `publishing_process` and its `qr_code` over as the objects in
 `speaker-profile-schema.md`, field by field, from the existing profile or
 `config.publishing_process`. They hold decisions the speaker already made.
+For self-recorded talks, construct or carry forward the speaker-confirmed
+[video publishing block](speaker-profile-schema.md#self-recorded-publishing).
+Preserve legacy conference upload instructions alongside it.
 Never replace either with a sentence. `validate-profile.py` rejects anything but an
 object.
 
