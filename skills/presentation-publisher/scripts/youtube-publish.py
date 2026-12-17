@@ -98,6 +98,8 @@ class Client:
         try:
             self.credentials = read_json(path)
             self.token = self.credentials.get("token")
+            if self.token == "":
+                self.token = None
             expiry = self.credentials.get("expiry")
             expires_at = None
             if expiry:
@@ -391,7 +393,9 @@ def main():
                 sub.add_argument("--" + option, required=True)
             sub.add_argument("--shownotes-url", default="")
         else:
-            sub.add_argument("id")
+            sub.add_argument(
+                "id", help="YouTube video ID (after -- if it starts with -)"
+            )
         if name == "set-thumb":
             sub.add_argument("image", type=Path)
         if name == "publish":

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shlex
 from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock
@@ -63,6 +64,42 @@ def test_stitched_outputs(tmp_path, monkeypatch, codec, drift):
         receipt = st.stitch(clips, output, tmp_path)
         assert receipt["video_local_path"] == "recordings/talk-720p.mp4"
         assert (tmp_path / receipt["video_local_path"]).is_file()
+
+
+def test_proxy_rename_keeps_camera_bytes_and_refuses_overwrite(
+    tmp_path, monkeypatch, capsys
+):
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    proxy = recordings / "talk-720p.mp4"
+    proxy.write_bytes(b"camera proxy")
+    target = recordings / "-bcdefghij0.mp4"
+    target.write_bytes(b"other recording")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "stitch-recording.py",
+            "--vault",
+            str(tmp_path),
+            "--rename-proxy",
+            "recordings/talk-720p.mp4",
+            "--video-id=-bcdefghij0",
+        ],
+    )
+    with pytest.raises(SystemExit) as result:
+        st.main()
+    assert result.value.code == 1
+    assert proxy.read_bytes() == b"camera proxy"
+    assert target.read_bytes() == b"other recording"
+
+    target.unlink()
+    monkeypatch.setattr(st.subprocess, "run", Mock(side_effect=AssertionError))
+    st.main()
+    assert json.loads(capsys.readouterr().out)["video_local_path"] == (
+        "recordings/-bcdefghij0.mp4"
+    )
+    assert not proxy.exists()
+    assert target.read_bytes() == b"camera proxy"
 
 
 @pytest.mark.parametrize("starts", [[0, 10, 22], [0, 9, 22], [1, 11, 22], [0, 10]])
@@ -190,6 +227,32 @@ def test_refresh_expired_user_token(tmp_path, monkeypatch, token_uri):
     assert api.get_header("Authorization") == "Bearer fresh"
 
 
+@pytest.mark.parametrize("refreshed", ["fresh", ""])
+def test_empty_cached_token_refreshes_before_api_call(tmp_path, monkeypatch, refreshed):
+    path = tmp_path / "token.json"
+    path.write_text(
+        json.dumps(
+            dict(
+                token="",
+                refresh_token="refresh",
+                client_secret="secret",
+                client_id="client",
+            )
+        )
+    )
+    exchange = Mock(side_effect=[({}, {"access_token": refreshed}), ({}, {})])
+    monkeypatch.setattr(yt, "exchange", exchange)
+    if not refreshed:
+        with pytest.raises(ValueError, match=yt.CONSENT):
+            yt.Client(path)
+        assert exchange.call_count == 1
+    else:
+        yt.Client(path).call("GET", yt.API + "channels")
+        assert exchange.call_count == 2
+        assert exchange.call_args.args[0].get_header("Authorization") == "Bearer fresh"
+    assert exchange.call_args_list[0].args[0].full_url == yt.TOKEN_URI
+
+
 @pytest.mark.parametrize("command", ["set-thumb", "publish", "keep-private", "show"])
 def test_post_upload_commands(tmp_path, monkeypatch, command):
     client = Mock()
@@ -231,7 +294,8 @@ def test_post_upload_commands(tmp_path, monkeypatch, command):
         selfDeclaredMadeForKids=False,
         containsSyntheticMedia=True,
     )
-    scheduled = "2027-01-01T00:00:00Z"
+    # The API double supplies an opaque value for the field-preservation check.
+    scheduled = "2000-01-01T00:00:00Z"
     current = {
         "id": "video",
         "snippet": snippet,
@@ -381,9 +445,7 @@ RECORDING = SKILLS / "presentation-publisher/references/recording.md"
 
 def test_recording_workflow_registers_audio_before_claim():
     doc = RECORDING.read_text()
-    transcript = doc.index(
-        'fetch-transcript.py" "{id}" --audio "{vault_root}/{audio_local_path}"'
-    )
+    transcript = doc.index('fetch-transcript.py"')
     preflight = doc.index('preflight-vault.py"')
     assert (
         doc.index("--require-lanes core,source-video,source-media,whisper") < transcript
@@ -394,14 +456,62 @@ def test_recording_workflow_registers_audio_before_claim():
     assert doc.index("transcript_path`, `transcripts/{id}.txt") < preflight
 
 
-def test_recording_workflow_binds_public_video_before_shownotes_merge():
+def test_recording_workflow_registers_youtube_identity_before_analysis():
     doc = RECORDING.read_text()
-    public = doc.index("--privacy public")
-    download = doc.index('batch-download-videos.py"')
-    assert public < download < doc.index("`slides-rebuild/{id}/{id}.mp4`")
-    assert doc.index("In one repair set `video_url`", download) < doc.index(
-        "Only then release the shownotes merge", download
+    rename = doc.index("--rename-proxy")
+    register = doc.index('apply-source-repairs.py"')
+    assert doc.index("upload --profile") < rename < register
+    for field in ("`video_url`", "`youtube_id`", "`video_local_path`"):
+        assert field in doc[rename:register]
+    assert (
+        register < doc.index('preflight-vault.py"') < doc.index("set-thumb --profile")
     )
+    public = doc.index("--privacy public")
+    assert (
+        doc.index("stage the Video line") < public < doc.index("release the merge gate")
+    )
+    assert 'batch-download-videos.py"' not in doc
+    assert 'apply-source-repairs.py"' not in doc[public:]
+    assert "assess_persisted_pattern_evidence_freshness" in doc[public:]
+    shownotes = (SKILLS / "shownotes-publisher/SKILL.md").read_text()
+    gate = shownotes.split("For self-recorded uploads,", 1)[1].split("\n\n", 1)[0]
+    gate = " ".join(gate.split())
+    assert (
+        "Hold merge and auto-merge for the playback and analysis freshness gate" in gate
+    )
+
+
+@pytest.mark.parametrize("command", ["set-thumb", "publish", "show"])
+def test_documented_youtube_commands_accept_leading_hyphen_ids(monkeypatch, command):
+    line = next(
+        line
+        for line in RECORDING.read_text().splitlines()
+        if f'youtube-publish.py" {command} ' in line
+    )
+    video_id = "-bcdefghij0"
+    run = Mock(return_value={})
+    monkeypatch.setattr(yt, "run", run)
+    monkeypatch.setattr("sys.argv", shlex.split(line.replace("{id}", video_id))[1:])
+    yt.main()
+    assert run.call_args.args[0].id == video_id
+
+
+def test_documented_transcript_command_accepts_leading_hyphen_id(monkeypatch):
+    fetch = _import_script(
+        str(SKILLS / "vault-ingress/scripts/fetch-transcript.py"), "fetch_transcript"
+    )
+    line = next(
+        line
+        for line in RECORDING.read_text().splitlines()
+        if 'fetch-transcript.py"' in line
+    )
+    video_id = "-bcdefghij0"
+    handle = Mock(side_effect=SystemExit(0))
+    monkeypatch.setattr(fetch, "_handle_local_audio", handle)
+    with pytest.raises(SystemExit) as result:
+        fetch.main(shlex.split(line.replace("{id}", video_id))[2:])
+    assert result.value.code == 0
+    assert handle.call_args.args[0].video == video_id
 
 
 def test_recording_workflow_uses_one_approved_thumbnail():
@@ -410,7 +520,7 @@ def test_recording_workflow_uses_one_approved_thumbnail():
     assert doc.index("`thumbnail_scope: source_only`") < doc.index(
         "set-thumb --profile"
     )
-    assert 'set-thumb --profile "{profile}" "{id}" "{thumbnail_source}"' in doc
+    assert 'set-thumb --profile "{profile}" -- "{id}" "{thumbnail_source}"' in doc
     assert "approved `thumbnail_source` to stage the Video line" in doc
     placement = (SKILLS / "shownotes-publisher/references/thumbnails.md").read_text()
     assert placement.index("supplies an approved `thumbnail_source`") < placement.index(
