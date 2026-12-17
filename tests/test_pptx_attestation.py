@@ -176,6 +176,61 @@ def test_swapped_bytes_block_even_an_automatic_match(vault, preflight_vault, tal
     assert sweep.execute(vault)["rows"][0]["verdict"] == "review_required"
 
 
+@pytest.mark.parametrize("case", ["uncataloged", "scoped-out", "edeadlk"])
+def test_online_only_attestation_source_blocks_preflight(
+    vault, preflight_vault, monkeypatch, capsys, case
+):
+    import errno
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from artifact_metadata import MACOS_DATALESS_FLAG
+
+    db = apply(vault, decision(vault))
+    scope = []
+    if case == "scoped-out":
+        db = apply(vault, catalog(vault)["mutation_plan"])
+        assert db["pptx_catalog"][0]["talk_filename"] == OTHER_TALK["filename"]
+        scope = ["--filename", TALK["filename"]]
+    else:
+        assert db["pptx_catalog"] == []
+    original_stat, original_open = os.stat, os.open
+    name = Path(DECK).name
+
+    def stat(path, *args, **kwargs):
+        metadata = original_stat(path, *args, **kwargs)
+        if case != "edeadlk" and path == name and kwargs.get("dir_fd") is not None:
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_flags=MACOS_DATALESS_FLAG,
+            )
+        return metadata
+
+    def open_file(path, *args, **kwargs):
+        if Path(path).name == name:
+            assert case == "edeadlk", "placeholder attestation source was opened"
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    assert preflight_vault.main([str(vault), *scope]) == 1
+    report = json.loads(capsys.readouterr().out)
+    [finding] = [
+        item
+        for item in report["findings"]
+        if item["field"] == "pptx_attestations[0].source_identity"
+    ]
+    assert finding["severity"] == "blocking"
+    assert finding["code"] == "artifact_dataless"
+    assert finding["actual"] == DECK
+    assert all(item["code"] != "pptx_attestation_lapsed" for item in report["findings"])
+
+
 def test_none_quiet_then_superseded_on_unbound_row(vault):
     apply(vault, decision(vault, None))
     report = catalog(vault)

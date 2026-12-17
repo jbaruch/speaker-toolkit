@@ -44,6 +44,7 @@ different door.
 
 from __future__ import annotations
 
+import errno
 import os
 import posixpath
 import re
@@ -60,6 +61,7 @@ from artifact_locator import (
     classify_artifact_locator,
     materialize_artifact_locator,
 )
+from cloud_artifacts import ArtifactDatalessError
 from pptx_catalog_selection import open_contained_descriptor
 
 # v2 preserves the exact locator, including repeated spaces.
@@ -289,7 +291,9 @@ def _title_slide_part(archive: zipfile.ZipFile) -> str | None:
         return None
 
 
-def _resolve_descriptor(pptx_path: str, pptx_source_dir: object) -> int | None:
+def _resolve_descriptor(
+    pptx_path: str, pptx_source_dir: object, *, refuse_dataless: bool
+) -> int | None:
     """Open the deck under its configured root, refusing every symlink below it.
 
     Containment is `pptx_catalog_selection`'s rule and is reused rather than
@@ -305,7 +309,9 @@ def _resolve_descriptor(pptx_path: str, pptx_source_dir: object) -> int | None:
         parts = resolved.relative_to(Path(str(pptx_source_dir))).parts
     except (ArtifactLocatorError, TypeError, ValueError):
         return None
-    return open_contained_descriptor(pptx_source_dir, parts)
+    return open_contained_descriptor(
+        pptx_source_dir, parts, refuse_dataless=refuse_dataless
+    )
 
 
 def _read_part(archive: zipfile.ZipFile, name: str) -> bytes | None:
@@ -326,11 +332,14 @@ def _read_part(archive: zipfile.ZipFile, name: str) -> bytes | None:
 def read_deck_identity_facts(
     pptx_path: object,
     pptx_source_dir: object,
+    *,
+    refuse_dataless: bool = False,
 ) -> DeckFactsReading:
     """Observe one catalog deck's identity facts, or report why it could not be.
 
     Returns a reading whose `facts` always at least names the deck, so a caller
     can hand it straight to `assess_pptx_talk_identity` regardless of outcome.
+    With `refuse_dataless`, unavailable cloud content raises ArtifactDatalessError.
     """
     # A locator is an exact catalog key. Collapsing whitespace or truncating
     # it like slide prose can read a different file at decision time.
@@ -342,7 +351,9 @@ def read_deck_identity_facts(
         )
     path_text = pptx_path
     facts: dict[str, Any] = {"pptx_path": path_text}
-    descriptor = _resolve_descriptor(path_text, pptx_source_dir)
+    descriptor = _resolve_descriptor(
+        path_text, pptx_source_dir, refuse_dataless=refuse_dataless
+    )
     if descriptor is None:
         return DeckFactsReading(
             pptx_path=path_text,
@@ -372,7 +383,9 @@ def read_deck_identity_facts(
                 snapshot.seek(0)
                 reading = _read_from_stream(snapshot, path_text, facts)
                 return replace(reading, source_identity=identity)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if refuse_dataless and isinstance(exc, OSError) and exc.errno == errno.EDEADLK:
+            raise ArtifactDatalessError(Path(str(pptx_source_dir)) / path_text) from exc
         return DeckFactsReading(
             pptx_path=path_text,
             facts=facts,

@@ -619,15 +619,30 @@ def test_deck_option_holds_a_possible_duplicate_without_opening_its_peer(
     assert report["mutation_plan"]["mutations"] == []
 
 
-def test_planner_defers_a_cataloged_placeholder_without_mutating(
-    tmp_path, vault, source_root, monkeypatch
+@pytest.mark.parametrize("case", ["cataloged", "uncataloged", "duplicate"])
+def test_planner_defers_a_selected_placeholder_without_mutating(
+    tmp_path, vault, source_root, monkeypatch, case
 ) -> None:
     from types import SimpleNamespace
 
     from artifact_metadata import MACOS_DATALESS_FLAG
 
-    _database, result = _needs_extraction_fixture(tmp_path, vault, source_root, "stale")
-    extraction = _write_extraction(tmp_path, result)
+    if case == "cataloged":
+        _database, result = _needs_extraction_fixture(
+            tmp_path, vault, source_root, "stale"
+        )
+    else:
+        _deck(source_root)
+        _write_database(vault, source_root)
+        result = _result(source_root, DECK)
+    selected = [DECK]
+    results = [result]
+    peer = "Local peer.pptx"
+    if case == "duplicate":
+        (source_root / peer).write_bytes((source_root / DECK).read_bytes())
+        selected.append(peer)
+        results.append(_result(source_root, peer))
+    extraction = _write_extraction(tmp_path, *results)
     original_stat, original_open = os.stat, os.open
     name = Path(DECK).name
 
@@ -642,16 +657,20 @@ def test_planner_defers_a_cataloged_placeholder_without_mutating(
         return metadata
 
     def open_file(path, *args, **kwargs):
-        assert Path(path).name != name, "cataloged placeholder was opened"
+        assert Path(path).name != name, "selected placeholder was opened"
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", stat)
     monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
     monkeypatch.setattr(os, "open", open_file)
 
-    report = catalog_deck.execute(vault, extraction=extraction, selected_decks=[DECK])
+    report = catalog_deck.execute(vault, extraction=extraction, selected_decks=selected)
 
-    [deck] = report["decks"]
+    deck = _deck_entry(report)
+    if case == "duplicate":
+        assert _deck_entry(report, peer)["reason_codes"] == [
+            "pptx_identical_copy_review"
+        ]
     assert deck["disposition"] == "deck_unreadable"
     assert deck["reason_codes"] == ["artifact_dataless"]
     assert (

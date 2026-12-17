@@ -175,18 +175,39 @@ def observed_source_fingerprint(
     return {"algorithm": "sha256", "digest": digest, "size_bytes": size}
 
 
+def summarize_dataless_pptx(
+    error: ArtifactDatalessError, *, filename: str | None = None, source: str = "pptx"
+) -> dict[str, Any]:
+    return summarize_cloud_artifacts(
+        [
+            (
+                filename,
+                {
+                    "unavailable_evidence_sources": {
+                        source: {
+                            "artifact_path": str(error.path),
+                            "reason_code": "pptx_cloud_placeholder_unavailable",
+                            "details": {"size_bytes": error.size_bytes},
+                        },
+                    },
+                },
+            )
+        ]
+    )
+
+
 def observed_artifact_digest(evidence: object, vault_root: object) -> str | None:
     """Digest the extraction artifact a receipt names, if it still exists.
 
     ``artifact.path`` is vault-root-relative. A deleted or replaced artifact
-    must not stay authoritative.
+    must not stay authoritative. Online-only content raises ArtifactDatalessError.
     """
     if not isinstance(evidence, Mapping):
         return None
     artifact = evidence.get("artifact")
     if not isinstance(artifact, Mapping):
         return None
-    observed = digest_and_size(artifact.get("path"), vault_root)
+    observed = digest_and_size(artifact.get("path"), vault_root, refuse_dataless=True)
     return None if observed is None else observed[0]
 
 
@@ -203,7 +224,7 @@ def classify_catalog(
     A record whose receipt cannot be read is reported with a null
     classification and ``needs_extraction: true`` rather than dropped — a
     missing row would read as "nothing to regenerate".
-    A dataless deck is deferred until its bytes can be verified.
+    A dataless deck or extraction artifact is deferred until it can be verified.
     """
     catalog = database.get("pptx_catalog")
     if not isinstance(catalog, list):
@@ -220,44 +241,37 @@ def classify_catalog(
         path = record.get("pptx_path")
         if select_deck is not None and not select_deck(path):
             continue
+        source = None
+        unavailable_source = "pptx"
         try:
             source = observed_source_fingerprint(
                 path, pptx_source_dir, refuse_dataless=True
             )
+            unavailable_source = "pptx_extraction"
+            artifact = observed_artifact_digest(
+                record.get("visual_evidence"), vault_root
+            )
         except ArtifactDatalessError as exc:
-            assessment = {
-                "unavailable_evidence_sources": {
-                    "pptx": {
-                        "artifact_path": str(exc.path),
-                        "reason_code": "pptx_cloud_placeholder_unavailable",
-                        "details": {"size_bytes": exc.size_bytes},
-                    },
-                },
-            }
             rows.append(
                 {
                     "index": index,
                     "pptx_path": path,
-                    "source_observed": False,
+                    "source_observed": source is not None,
                     "artifact_observed": False,
                     "classification": "dataless",
                     "needs_extraction": False,
                     "reason_code": ARTIFACT_DATALESS,
                     "error": str(exc),
-                    "cloud_artifacts": summarize_cloud_artifacts(
-                        [
-                            (
-                                filename
-                                if isinstance(filename, str) and filename
-                                else None,
-                                assessment,
-                            )
-                        ]
+                    "cloud_artifacts": summarize_dataless_pptx(
+                        exc,
+                        filename=filename
+                        if isinstance(filename, str) and filename
+                        else None,
+                        source=unavailable_source,
                     ),
                 }
             )
             continue
-        artifact = observed_artifact_digest(record.get("visual_evidence"), vault_root)
         row: dict[str, Any] = {
             "index": index,
             "pptx_path": record.get("pptx_path"),
@@ -299,4 +313,5 @@ __all__ = [
     "observed_artifact_digest",
     "observed_source_fingerprint",
     "open_contained_descriptor",
+    "summarize_dataless_pptx",
 ]

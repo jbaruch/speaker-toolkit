@@ -80,7 +80,7 @@ import stat
 from typing import Any, Collection, Mapping, Sequence
 
 from artifact_locator import ArtifactLocatorError, classify_artifact_locator
-from cloud_artifacts import ARTIFACT_DATALESS
+from cloud_artifacts import ARTIFACT_DATALESS, ArtifactDatalessError
 from pptx_catalog_assessment import (
     REASON_COPY_OWNER_CONFLICT,
     copy_owner_disagreement,
@@ -109,7 +109,11 @@ from pptx_catalog_assessment import (
     stored_proof,
     unbound_pptx_record,
 )
-from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
+from pptx_catalog_selection import (
+    classify_catalog,
+    observed_source_fingerprint,
+    summarize_dataless_pptx,
+)
 from pptx_deck_facts import read_deck_identity_facts
 from pptx_discovery_contract import (
     PPTX_DIRECTORY_BATCH_KIND,
@@ -415,6 +419,16 @@ def _visual_evidence(
     )
 
 
+def _dataless_entry(pptx_path: str, details: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "pptx_path": pptx_path,
+        "disposition": DISPOSITION_UNREADABLE,
+        "reason_codes": [ARTIFACT_DATALESS],
+        "error": details["error"],
+        "cloud_artifacts": details["cloud_artifacts"],
+    }
+
+
 def _assess_deck(
     pptx_path: str,
     result: Mapping[str, Any],
@@ -428,7 +442,13 @@ def _assess_deck(
     identical_peers: Sequence[str],
 ) -> dict[str, Any]:
     """Assess one deck. The caller still applies the cross-deck rules."""
-    reading = read_deck_identity_facts(pptx_path, source_root)
+    try:
+        reading = read_deck_identity_facts(pptx_path, source_root, refuse_dataless=True)
+    except ArtifactDatalessError as exc:
+        return _dataless_entry(
+            pptx_path,
+            {"error": str(exc), "cloud_artifacts": summarize_dataless_pptx(exc)},
+        )
     entry: dict[str, Any] = {
         "pptx_path": pptx_path,
         "deck_facts_reason_code": reading.reason_code,
@@ -671,7 +691,7 @@ def plan_decks(
         if relative is not None:
             by_path[deck_locator_key(relative, source_root)] = (relative, result)
     refresh_keys = {deck_locator_key(path, source_root) for path in needs_refresh}
-    dataless_rows = dataless_rows or {}
+    dataless_rows = dict(dataless_rows or {})
     active = active_attestations(database)
     bound_keys = {
         deck_locator_key(row.get("pptx_path"), source_root)
@@ -707,7 +727,17 @@ def plan_decks(
             if key not in wanted or key in dataless_rows:
                 unverified[key] = path
                 continue
-            observed = observed_source_fingerprint(path, source_root)
+            try:
+                observed = observed_source_fingerprint(
+                    path, source_root, refuse_dataless=True
+                )
+            except ArtifactDatalessError as exc:
+                dataless_rows[key] = {
+                    "error": str(exc),
+                    "cloud_artifacts": summarize_dataless_pptx(exc),
+                }
+                unverified[key] = path
+                continue
             if observed is None or observed != result.get("input_fingerprint"):
                 continue
             decision = decisions.get(key)
@@ -756,13 +786,7 @@ def plan_decks(
                 "reason_codes": [conflict["reason_code"]],
             }
         elif (dataless := dataless_rows.get(key)) is not None:
-            return {
-                "pptx_path": pptx_path,
-                "disposition": DISPOSITION_UNREADABLE,
-                "reason_codes": [ARTIFACT_DATALESS],
-                "error": dataless["error"],
-                "cloud_artifacts": dataless["cloud_artifacts"],
-            }
+            return _dataless_entry(pptx_path, dataless)
         elif stored is not None and key not in refresh_keys:
             return {
                 "pptx_path": pptx_path,

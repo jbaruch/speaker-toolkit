@@ -41,10 +41,12 @@ sizes; any nonzero `unknown_size_count` makes that sum a lower bound.
 The inventory reuses the evidence probes' metadata receipts and never opens a
 placeholder. Its schema and projection are owned by `scripts/cloud_artifacts.py`.
 
-Catalog PPTX verification also reports online-only decks without opening them.
-Preflight includes the deck's download inventory in its `artifact_dataless`
-finding and defers verification against the deck's bytes. A bound deck or an
-active owner decision awaiting verification blocks preflight.
+Catalog PPTX verification also reports online-only decks and extraction artifacts
+without opening them. A bound deck or an active owner decision with an
+unavailable source blocks preflight. An unavailable extraction artifact
+produces a warning, and preflight still checks identity against the available
+source bytes. Catalog findings include the download inventory under
+`artifact_dataless`.
 
 To hydrate, use the report from the same evidence scope and present its file
 count and byte total. The owner chooses when to download that set. In Finder

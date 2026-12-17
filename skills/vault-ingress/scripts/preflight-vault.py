@@ -40,6 +40,7 @@ from artifact_locator import (
 from artifact_metadata import canonicalize_trusted_artifact_locator
 from cloud_artifacts import (
     ARTIFACT_DATALESS,
+    ArtifactDatalessError,
     cloud_artifacts,
     summarize_cloud_artifacts,
 )
@@ -398,14 +399,18 @@ class VaultPreflight:
         ):
             index = row["index"]
             if row.get("reason_code") == ARTIFACT_DATALESS:
-                dataless_decks.add(deck_locator_key(row["pptx_path"], source))
+                inventory = row["cloud_artifacts"]
+                deck_unavailable = "pptx" in inventory["artifacts"][0]["sources"]
+                if deck_unavailable:
+                    dataless_decks.add(deck_locator_key(row["pptx_path"], source))
+                field = "pptx_path" if deck_unavailable else "visual_evidence"
                 bound = self.database["pptx_catalog"][index].get("talk_filename")
                 self.add(
-                    "blocking" if bound else "warning",
+                    "blocking" if bound and deck_unavailable else "warning",
                     ARTIFACT_DATALESS,
                     str(row["error"]),
-                    field=f"pptx_catalog[{index}].pptx_path",
-                    actual=row["cloud_artifacts"],
+                    field=f"pptx_catalog[{index}].{field}",
+                    actual=inventory,
                 )
                 continue
             if not row["needs_extraction"]:
@@ -469,6 +474,7 @@ class VaultPreflight:
             latest_attestations(self.database, source) if ledger_validated else {}
         )
         observations: dict[str, dict[str, object] | None] = {}
+        unavailable_decks = set(dataless_decks)
         ledger = self.database.get("pptx_attestations", []) if ledger_validated else []
         active_decision_ids = (
             {id(decision) for decision in active_attestations(self.database)}
@@ -519,7 +525,15 @@ class VaultPreflight:
             path = decision["pptx_path"]
             if id(decision) not in active_decision_ids:
                 continue
-            if dataless_decks and deck_locator_key(path, source) in dataless_decks:
+            key = deck_locator_key(path, source)
+            if key not in unavailable_decks:
+                try:
+                    observations[path] = observed_source_fingerprint(
+                        path, source, refuse_dataless=True
+                    )
+                except ArtifactDatalessError:
+                    unavailable_decks.add(key)
+            if key in unavailable_decks:
                 self.add(
                     "blocking",
                     ARTIFACT_DATALESS,
@@ -529,7 +543,6 @@ class VaultPreflight:
                     actual=path,
                 )
                 continue
-            observations[path] = observed_source_fingerprint(path, source)
             if observations[path] != decision["source_identity"]:
                 pointers = recorded_deck_pointers(
                     path,
@@ -599,17 +612,29 @@ class VaultPreflight:
             if not isinstance(pptx_path, str) or not isinstance(talk_filename, str):
                 refusal = "identity_assessment_incomplete"
             else:
-                if key in dataless_decks:
+                if key in unavailable_decks:
                     continue
                 # Observed here rather than read off the row: the row's own
                 # fingerprint is what a changed deck would have to update, so
                 # trusting it would compare the record against itself. The deck
                 # on disk is the only authority for which bytes exist now.
-                observed = (
-                    observations[pptx_path]
-                    if pptx_path in observations
-                    else observed_source_fingerprint(pptx_path, source)
-                )
+                try:
+                    observed = (
+                        observations[pptx_path]
+                        if pptx_path in observations
+                        else observed_source_fingerprint(
+                            pptx_path, source, refuse_dataless=True
+                        )
+                    )
+                except ArtifactDatalessError as exc:
+                    self.add(
+                        "blocking",
+                        ARTIFACT_DATALESS,
+                        str(exc),
+                        field=f"pptx_catalog[{index}].pptx_path",
+                        actual=pptx_path,
+                    )
+                    continue
                 if observed is None:
                     # Distinct from passing `None` down. `binding_refusal`
                     # reads `None` as "this caller has no observation", which

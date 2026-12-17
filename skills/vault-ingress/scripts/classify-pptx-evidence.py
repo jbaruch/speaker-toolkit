@@ -6,9 +6,9 @@ reproduces (`script-delegation` -> The Core Principle). For every
 `pptx_catalog` record this makes the two live observations the classifier
 requires — the deck's fingerprint under `config.pptx_source_dir`, and the
 extraction artifact's SHA-256 under the vault root — and reports the resulting
-class. Online-only decks report `dataless` with a `cloud_artifacts` inventory
-before content reads. Download them with the cloud provider and rerun the
-classifier to decide whether to extract.
+class. Online-only decks and extraction artifacts report `dataless` with a
+`cloud_artifacts` inventory. Download the listed files with the cloud provider
+and rerun the classifier to decide whether to extract.
 
 A persisted receipt is a hint, never authority: an unreadable deck or a
 deleted artifact reports `unverified`, not `current`.
