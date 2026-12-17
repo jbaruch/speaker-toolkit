@@ -33,9 +33,14 @@ Before any thumbnail work, confirm the inputs:
    mutation in Sub-step 10. Missing or invalid config stops this flow and invokes
    `Skill(skill: "vault-ingress")` at Step 1.
 
-Set `host_python` to the current host's explicit absolute interpreter path (not
-a PATH lookup). The sole interpreter-bootstrap exception is one stdlib-only
-owner read:
+When Generation chained here, `python_path` is already resolved: run the read
+below with `"{python_path}"` in place of `"{host_python}"`. Skip the repeat only
+when the report's `config.python_path` exactly equals that `python_path`;
+otherwise repeat the read under the newly configured path and require the same
+SHA-256.
+Otherwise set `host_python` to the current host's explicit absolute interpreter
+path (not a PATH lookup). The sole interpreter-bootstrap exception is one
+stdlib-only owner read:
 
 ```bash
 "{host_python}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" \

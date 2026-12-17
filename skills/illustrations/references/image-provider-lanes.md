@@ -21,10 +21,12 @@ They are not labelled as that snapshot or resized to pretend a size was served.
 Use the API lane for exact output requirements or lane-pinned cost comparisons;
 neither lane promises pixel-identical repeated generation.
 
-Example, for an outline that has already passed its render-before-bake gate:
+Example, for an outline that has already passed its render-before-bake gate,
+after the [Generation runtime preflight](generation.md#runtime-preflight) has
+resolved `python_path`:
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml --image-lane cli --allow-cli-native -v 2
 ```
 

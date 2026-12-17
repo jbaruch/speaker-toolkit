@@ -1,7 +1,20 @@
 # Deck Illustration Generation — Detail
 
-Reference for Step 4 (deck illustrations) and Step 6 (apply to deck) in
+Reference for Step 10 (deck illustrations) and Step 12 (apply to deck) in
 `SKILL.md`. First read [illustration-rules](illustration-rules.md) and [title-overlay-rules](title-overlay-rules.md) in full.
+
+## Runtime Preflight
+
+Set `host_python` to an absolute Python 3.10+ interpreter path and run the
+[shared runtime resolver](../../presentation-creator/references/runtime-and-context.md#resolve-the-runtime):
+
+```bash
+"{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --read-only --lane outline
+```
+
+On exit 0, use `python_path` from the JSON result for every toolkit Python
+command in Steps 10–13 and their references. On refusal, follow the shared runtime
+resolver's repair instructions before generating.
 
 ## Setup
 
@@ -46,7 +59,7 @@ Before generating, ensure:
 ## Slide Selection Modes
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml remaining
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml remaining
 ```
 
 `remaining` skips slides whose images already exist; `all` regenerates every
@@ -75,7 +88,7 @@ grid) — see [strategy.md](strategy.md) Sub-steps 3 and 5.
 slide's prompt across the cached `COMPARE_MODELS` roster.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --compare 2
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --compare 2
 ```
 
 Output lands in `illustrations/model-comparison/`. The roster, vendor aliases,
@@ -141,7 +154,7 @@ or misnamed photo.
 Re-render one slide as a new version, leaving the current image in place:
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml -v 2
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml -v 2
 ```
 
 Providers and lanes:
@@ -169,7 +182,7 @@ Run this review after generating deck illustrations and before applying them.
 It requires macOS and Swift.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/check-illustration-text.py" outline.yaml
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/check-illustration-text.py" outline.yaml
 ```
 
 The default inputs are the base illustrations next to the outline. To review
@@ -269,7 +282,7 @@ for the full policy.
 ## Apply to Deck
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
   deck.pptx illustrations/ outline.yaml \
   --out deck-with-titles.pptx \
   --scrim-color 100903 --scrim-alpha 47553   # omit for plain 45% black
@@ -314,7 +327,7 @@ bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/apply-backgroun
 
 macOS + Microsoft PowerPoint only; see [deck-editing-rules](../../presentation-builder/references/deck-editing-rules.md).
 
-If no scrim color is supplied, run `python3 "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
+If no scrim color is supplied, run `"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
 first to sample a deck-tuned color. For warm or cool styled decks, the
 sampled color reads as "deeper shadow in the same style" instead of a flat
 black film.
