@@ -381,6 +381,28 @@ def test_vault_path_through_a_file_is_refused_before_cleanup(tmp_path):
     assert staging.read_bytes() == b"keep"
 
 
+@pytest.mark.parametrize("redirected", ["slides-rebuild", "video"])
+def test_redirected_download_directory_is_refused(tmp_path, redirected):
+    vault = tmp_path / "vault"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / f"{OK_ID}.incomplete.mp4"
+    victim.write_bytes(b"keep")
+    if redirected == "slides-rebuild":
+        vault.mkdir()
+        (outside / OK_ID).mkdir()
+        (outside / OK_ID / f"{OK_ID}.incomplete.mp4").write_bytes(b"keep")
+        victim = outside / OK_ID / f"{OK_ID}.incomplete.mp4"
+        (vault / "slides-rebuild").symlink_to(outside, target_is_directory=True)
+    else:
+        (vault / "slides-rebuild").mkdir(parents=True)
+        (vault / "slides-rebuild" / OK_ID).symlink_to(outside, target_is_directory=True)
+    result = downloader.download_one(_fake_ytdlp(tmp_path, FAKE_OK), vault, OK_ID)
+    assert result["outcome"] == "fail"
+    assert "is a symlink" in str(result["reason"])
+    assert victim.read_bytes() == b"keep"
+
+
 def test_replaced_download_cannot_bypass_acquisition(tmp_path, monkeypatch):
     source = tmp_path / "source.mp4"
     _video_fixture(source)

@@ -250,6 +250,21 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
             "reason": f"cannot resolve the vault ({redact(str(exc))}) — check the vault path",
             "log": None,
         }
+    # Refuse a redirected download directory: a symlinked `slides-rebuild` or
+    # per-video directory would send cleanup, yt-dlp output and promotion
+    # outside the vault.
+    for directory in (target_dir.parent, target_dir):
+        if directory.is_symlink():
+            return {
+                "youtube_id": youtube_id,
+                "outcome": "fail",
+                "exit_code": None,
+                "reason": (
+                    f"{directory.relative_to(resolved_vault)} is a symlink; replace it "
+                    "with a real directory inside the vault and re-run"
+                ),
+                "log": None,
+            }
     target = target_dir / f"{youtube_id}.mp4"
     # Keep the download outside the resume path until verification succeeds.
     # The final `.mp4` suffix lets yt-dlp choose the container for the merge.
