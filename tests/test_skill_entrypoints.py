@@ -609,3 +609,9 @@ def test_creator_routes_existing_talk_goals_from_intake_to_guardrails() -> None:
     assert "`next-delivery.md`" in adapting
     assert "**applies**" in adapting and "**does not apply**" in adapting
     assert "{addressed | not addressed}" in guardrails
+    assert '"{database}"' in adapting
+    assert "{vault_root}/tracking-database.json" not in adapting
+    for status in ("active", "improving", "stalled", "regressed"):
+        assert f"`{status}`" in adapting
+    assert "required" in adapting
+    assert "before" in guardrails and "deck" in guardrails

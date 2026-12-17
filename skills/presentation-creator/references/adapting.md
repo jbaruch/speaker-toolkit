@@ -30,8 +30,11 @@ existing talk folder as the source and follow the skill's resume path.
 
    ```bash
    "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" \
-     "{vault_root}/tracking-database.json"
+     "{database}"
    ```
+
+   `{database}` is the `database` path that runtime resolution emitted, so the
+   goals come from the same database the rest of the task uses.
 
    On exit 0, read `database.improvement_goals` from the JSON report. An absent
    array in a usable legacy snapshot means there are no recorded goals. On
