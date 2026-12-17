@@ -84,6 +84,30 @@ def test_stitched_outputs(tmp_path, monkeypatch, codec, drift):
             st.stitch(clips, output)
 
 
+def test_stitch_refuses_output_folder_without_hard_links(tmp_path, monkeypatch):
+    clip = tmp_path / "a.mp4"
+    clip.touch()
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd[0])
+        return Mock(
+            stdout=json.dumps(
+                {"format": {"duration": 3}, "streams": [{"codec_name": "h264"}]}
+            )
+        )
+
+    def no_links(self, target):
+        raise OSError(45, "Operation not supported")
+
+    monkeypatch.setattr(st.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(st.subprocess, "run", run)
+    monkeypatch.setattr(st.Path, "hardlink_to", no_links)
+    with pytest.raises(ValueError, match="filesystem with hard links"):
+        st.stitch([clip], tmp_path / "talk.mp4")
+    assert "ffmpeg" not in calls
+
+
 @pytest.mark.parametrize("starts", [[0, 10, 22], [0, 9, 22], [1, 11, 22], [0, 10]])
 def test_chapters(starts):
     phrases = ["opening", "lesson", "recap"]

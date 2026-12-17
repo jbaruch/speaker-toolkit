@@ -54,6 +54,15 @@ def stitch(clips, output):
         if target.exists() or target.is_symlink():
             raise ValueError(f"Choose a fresh output path: {target}")
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        probe_file = Path(folder) / "link-probe"
+        probe_file.touch()
+        try:
+            (Path(folder) / "link-probe-copy").hardlink_to(probe_file)
+        except OSError as exc:
+            raise ValueError(
+                f"Choose an --output folder on a filesystem with hard links "
+                f"(APFS or ext4, not exFAT or FAT): {output.parent} ({exc})"
+            ) from exc
         staged = [Path(folder) / target.name for target in outputs]
         manifest = Path(folder) / "clips.ffconcat"
         manifest.write_text(
