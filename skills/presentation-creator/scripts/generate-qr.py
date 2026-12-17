@@ -575,6 +575,23 @@ def update_bitly_link(link_id, new_long_url, api_token):
     )
 
 
+def _rebrandly_default_domain(api_key):
+    """Confirm that the authenticated workspace exposes the default domain."""
+    try:
+        domains = _http_request(
+            "https://api.rebrandly.com/v1/domains?type=service&active=true",
+            headers={"apikey": api_key},
+        )
+    except (OSError, ValueError):
+        return None
+    # Rebrandly documents rebrand.ly as the domain used when domain is omitted.
+    if isinstance(domains, list):
+        for domain in domains:
+            if isinstance(domain, dict) and domain.get("fullName") == "rebrand.ly":
+                return domain["fullName"]
+    return None
+
+
 def create_rebrandly_link(long_url, api_key, domain=None, slashtag=None):
     """Create a new rebrand.ly short link.
 
@@ -1972,13 +1989,31 @@ def _publish(
     explicit_slides,
     overrides,
 ):
-    # Before any provider call, so refusing here leaves no short link behind.
+    # Before any provider write, so refusing here leaves no short link behind.
     prs = None
     prospective_url = args.short_url
     if not args.png_only:
         prs = open_deck(args.deck)
         if not prospective_url:
             prospective_url = _prospective_short_url(args, qr_config, tracking_db)
+        needs_default_domain = (
+            not prospective_url
+            and not args.dry_run
+            and qr_config.get("shortener") == "rebrandly"
+            and "rebrandly_domain" in qr_config
+        )
+        if needs_default_domain and (
+            api_key := secrets.get("rebrandly", {}).get("api_key")
+        ):
+            domain = _rebrandly_default_domain(api_key)
+            if domain:
+                prospective_url = _slug_short_url(domain, args.talk_slug)
+            elif overrides:
+                raise ValueError(
+                    "Deck preflight requires a predictable short URL. Configure the shortener "
+                    "and its domain, or supply the exact URL with --short-url."
+                )
+
         known_grids = qr_module_grids(
             tracked_qr_payloads(tracking_db, prospective_url, args.shownotes_url)
         )
@@ -2006,12 +2041,6 @@ def _publish(
                     file=sys.stderr,
                 )
             sys.exit(1)
-
-        if not prospective_url:
-            raise ValueError(
-                "Deck preflight requires a predictable short URL. Configure the shortener "
-                "and its domain, or supply the exact URL with --short-url."
-            )
 
     # Determine the URL to encode in the QR
     if args.short_url:

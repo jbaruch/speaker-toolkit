@@ -910,8 +910,10 @@ def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
     _place_qr(generate_qr, prs, 0, tmp_path, "https://actual.test/this-talk", left=1)
     requests = []
 
-    def create_link(*args, **kwargs):
-        requests.append((args, kwargs))
+    def create_link(url, *, method="GET", **kwargs):
+        requests.append(method)
+        if method == "GET":
+            raise OSError("lookup unavailable")
         return {
             "shortUrl": "actual.test/this-talk",
             "id": "link-id",
@@ -933,14 +935,108 @@ def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
     assert exc.value.code == 1
     err = capsys.readouterr().err
     if domain is None:
-        assert requests == []
+        assert requests == ["GET"]
         assert "Deck preflight requires a predictable short URL" in err
     else:
-        assert len(requests) == 1
+        assert requests == ["POST"]
         failure = json.loads(err)
         assert "slide 1 already has a tracked QR" in failure["message"]
         assert failure["error"] == "qr_publication_unfinalized"
     assert not (tmp_path / "this-talk-qr.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("lookup_succeeds", "existing_qr", "expected_methods"),
+    [
+        (True, False, ["GET", "POST"]),
+        (True, True, ["GET"]),
+        (False, True, ["GET", "POST"]),
+    ],
+)
+def test_direct_rebrandly_default_domain_without_rect(
+    generate_qr,
+    monkeypatch,
+    tmp_path,
+    capsys,
+    lookup_succeeds,
+    existing_qr,
+    expected_methods,
+):
+    prs = make_deck(1)
+    if existing_qr:
+        _place_qr(generate_qr, prs, 0, tmp_path, "https://rebrand.ly/this-talk", left=1)
+        _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=1)
+    methods = []
+
+    def request(url, *, method="GET", **kwargs):
+        methods.append(method)
+        if method == "GET":
+            assert (
+                url == "https://api.rebrandly.com/v1/domains?type=service&active=true"
+            )
+            assert kwargs["headers"] == {"apikey": "test"}
+            if not lookup_succeeds:
+                raise OSError("lookup unavailable")
+            return [{"fullName": "rebrand.ly"}]
+        assert "domain" not in kwargs["data"]
+        return {
+            "shortUrl": "rebrand.ly/this-talk",
+            "id": "link-id",
+            "slashtag": "this-talk",
+        }
+
+    monkeypatch.setattr(generate_qr, "_http_request", request)
+
+    def run():
+        return _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            direct=True,
+            qr_config={"shortener": "rebrandly", "rebrandly_domain": None},
+        )
+
+    if existing_qr:
+        with pytest.raises(SystemExit) as exc:
+            run()
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "would cover" in err
+        if not lookup_succeeds:
+            assert json.loads(err)["error"] == "qr_publication_unfinalized"
+        assert not (tmp_path / "this-talk-qr.png").exists()
+    else:
+        assert 1 in run()
+    assert methods == expected_methods
+
+
+@pytest.mark.parametrize(
+    ("config", "guidance"),
+    [
+        ({}, "no URL shortener configured"),
+        ({"shortener": "unsupported"}, "unknown shortener 'unsupported'"),
+    ],
+)
+def test_direct_deck_preserves_shortener_guidance(
+    generate_qr, monkeypatch, tmp_path, capsys, config, guidance
+):
+    request = Mock(side_effect=AssertionError("unexpected provider call"))
+    monkeypatch.setattr(generate_qr, "_http_request", request)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            make_deck(1),
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config=config,
+        )
+    assert exc.value.code == 1
+    assert guidance in capsys.readouterr().err
+    request.assert_not_called()
 
 
 def test_changed_provider_url_rechecks_collision_on_slide_without_override(
