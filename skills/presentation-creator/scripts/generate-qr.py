@@ -1319,8 +1319,9 @@ def _rects_match(first, second):
 def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
     """1-based target slides where InsertQR would hide or delete someone else's picture.
 
-    Checks the insertion bounds for an override, first tracked rect, or default
-    corner. A foreign QR that overlaps those bounds may be covered. InsertQR deletes every picture within
+    Checks the rotation-aware insertion bounds for an override, every tracked
+    replacement, or the default corner. An overlapping foreign QR may be
+    covered. InsertQR deletes every picture within
     QR_REMOVAL_TOL_POINTS of any tracked rect, so a picture this vault didn't issue
     at a tracked QR's geometry is deleted. Returns (covered, deleted).
     """
@@ -1350,15 +1351,21 @@ def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
                     f"--rect extends outside slide {idx + 1}. Keep the entire "
                     "QR inside the slide after rotation."
                 )
+            placements = [placement]
         elif tracked:
-            placement = _rotated_bounds(removal[0], tracked[0].rotation)
+            placements = [
+                _rotated_bounds(rect, shape.rotation)
+                for rect, shape in zip(removal, tracked)
+            ]
         else:
-            placement = corner
+            placements = [corner]
+        foreign_bounds = [
+            _rotated_bounds(_points_rect(shape), shape.rotation) for shape in foreign
+        ]
         if any(
-            _rects_overlap(
-                placement, _rotated_bounds(_points_rect(shape), shape.rotation)
-            )
-            for shape in foreign
+            _rects_overlap(placement, bounds)
+            for placement in placements
+            for bounds in foreign_bounds
         ):
             covered.append(idx + 1)
         tracked_elements = {id(shape._element) for shape in tracked}

@@ -1091,6 +1091,27 @@ def test_a_foreign_qr_overlapping_a_tracked_one_stops_before_any_provider_call(
     assert "would delete a picture" not in err
 
 
+def test_foreign_qr_overlapping_only_second_tracked_qr_stops_before_provider_call(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    second = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=5)
+    second.width = second.height = Inches(1.5)
+    second.rotation = 45
+    # Only the rotated bounds of the second replacement cross the 0.1-inch gap.
+    _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=6.6)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+
+    with pytest.raises(SystemExit) as exc_info:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, direct=True)
+
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "would cover a QR this vault didn't issue on slide(s) [1]" in err
+    assert "would delete a picture" not in err
+
+
 def test_a_picture_under_a_tracked_qr_stops_before_any_provider_call(
     generate_qr, monkeypatch, tmp_path, capsys
 ):
