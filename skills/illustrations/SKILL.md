@@ -342,7 +342,7 @@ manifest and requires at least one slide with `safe_zone`, a non-empty
 Poster-theatrical decks always hide layout graphics and reject `show` with exit 1.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
   deck.pptx illustrations/ outline.yaml
 ```
 

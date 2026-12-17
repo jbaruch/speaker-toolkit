@@ -12,8 +12,8 @@ Set `host_python` to an absolute Python 3.10+ interpreter path and run the
 "{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --read-only --lane outline
 ```
 
-On exit 0, use `python_path` from the JSON result for the generator in
-Steps 10 and 11 and their references. On refusal, follow the shared runtime
+On exit 0, use `python_path` from the JSON result for every toolkit Python
+command in Steps 10–13 and their references. On refusal, follow the shared runtime
 resolver's repair instructions before generating.
 
 ## Setup
@@ -182,7 +182,7 @@ Run this review after generating deck illustrations and before applying them.
 It requires macOS and Swift.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/check-illustration-text.py" outline.yaml
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/check-illustration-text.py" outline.yaml
 ```
 
 The default inputs are the base illustrations next to the outline. To review
@@ -282,7 +282,7 @@ for the full policy.
 ## Apply to Deck
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
   deck.pptx illustrations/ outline.yaml \
   --out deck-with-titles.pptx \
   --scrim-color 100903 --scrim-alpha 47553   # omit for plain 45% black
@@ -327,7 +327,7 @@ bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/apply-backgroun
 
 macOS + Microsoft PowerPoint only; see [deck-editing-rules](../../presentation-builder/references/deck-editing-rules.md).
 
-If no scrim color is supplied, run `python3 "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
+If no scrim color is supplied, run `"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
 first to sample a deck-tuned color. For warm or cool styled decks, the
 sampled color reads as "deeper shadow in the same style" instead of a flat
 black film.
