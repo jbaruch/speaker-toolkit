@@ -31,29 +31,37 @@ In an ACR install this skill's directory is named
 `{speaker_toolkit_root}/skills/<name>/` path and every relative link into
 another skill's `<name>/` as sibling `acr__jbaruch__speaker-toolkit__<name>/`.
 
-This skill runs on macOS. The ffmpeg steps need ffmpeg, pdftoppm, swift
+This skill runs on macOS. Step 4 uses ffprobe and converts recordings with
+ffmpeg when needed. The ffmpeg rendering steps need ffmpeg, pdftoppm, swift
 (Apple Vision) and the vault venv's mlx-whisper. Every script prints
 diagnostics on stderr, exits 2 on a usage error, and on a refusal prints
 `{"ok": false, "error"}` and exits 1; the error says what to change.
 
 ## Step 1 — Resolve the interpreter
 
+Set `host_python` to the absolute path of a Python 3.10+ interpreter and
+run the shared runtime resolver.
+
 ```bash
-python3 "{speaker_toolkit_root}/skills/screencast-recorder/scripts/resolve-interpreter.py" <vault_root>
+"{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --database "<vault_root>/tracking-database.json" --read-only --lane core --include-database
 ```
 
-Stdout: `{"ok": true, "python_path", "vault_root", "database"}`. Use
-`python_path` for every command below. On exit 1, repair through
-`Skill(skill: "vault-ingress")`. Proceed immediately to Step 2.
+On success, take `database` as `database_path`, along with `vault_root` and
+`python_path` from the JSON. Use `python_path` for toolkit commands below.
+
+On `host_interpreter_unsupported`, select a supported `host_python` and retry.
+On `database_generation_conflict` or `database_mismatch`, retry once after
+vault sync settles. For other refusals, read the
+[repair contract](../vault-ingress/references/runtime-repair.md) and invoke
+`Skill(skill: "vault-ingress")` with repair-only
+`runtime_repair: {reason_code, lane, database}`, using the refusal's
+`reason_code` and `database` and the lane passed to the resolver. Rerun after
+repair. If the retry refuses, report its error and finish.
 
 ## Step 2 — Read the talk
 
-```bash
-{python_path} "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" <database>
-```
-
-Find the talk the user named in `database.talks[]`. It must have `status`
-`processed`; otherwise finish here and tell the user to process it with
+Find the talk the user named in the resolver's `tracking_database.talks[]`.
+It must have `status` `processed`; otherwise finish here and tell the user to process it with
 `Skill(skill: "vault-ingress")` first. Note `filename`, `title`, `conference`,
 `video_url`, `shownotes_url`, `slides_local_path`, `pattern_observations`,
 `humor_postmortem` and `verbatim_examples`, the matching `qr_codes[]` entry
@@ -95,23 +103,41 @@ working folder (the folder that holds its deck build) when that folder is
 local. When it sits in a cloud-synced folder, or the record does not make it
 clear, ask the user for a local folder instead.
 
-Get the recording as an H.264/AAC MP4 in
-`<work_dir>` = `~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/`.
-Use the user's local recording as is when it already is one. Convert any other
-local recording:
+If neither a local recording nor `video_url` is available, ask the user for
+the recording and finish here. Use the local recording if available. Create
+`<work_dir>` at the absolute path obtained by expanding
+`~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/`. Without a
+local recording, rerun the Step 1 resolver against `<database_path>` with
+`--lane youtube-download-module`, dropping `--include-database`. Use the same refusal
+handling. Download `video_url` with the returned `python_path` at the highest
+resolution offered up to 2160p, with any video codec and the best audio.
 
 ```bash
-mkdir -p "<work_dir>"
-ffmpeg -i "<local recording>" -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k "<work_dir>/source.mp4"
+"{python_path}" -m yt_dlp --abort-on-unavailable-fragments --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
 ```
 
-Without a local recording, download `video_url`:
+Use the final path printed by yt-dlp after it exits successfully. If the
+download fails, report the error and finish. For HTTP 403, say the server
+rejected the download and the vault's pinned yt-dlp may need a reviewed
+pin update. Tell the user to rerun after updating to resume the partial
+download in the same work folder.
+
+Probe the local or downloaded recording.
 
 ```bash
-{python_path} -m yt_dlp -f "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]" --merge-output-format mp4 -o "<work_dir>/source.%(ext)s" <video_url>
+"{python_path}" "{speaker_toolkit_root}/skills/shorts-producer/scripts/probe-recording.py" "<recording>"
 ```
 
-With neither, ask the user for the recording and finish here.
+On refusal, report the error and finish here. If the JSON report says
+`passthrough: true`, hand off the original H.264/AAC MP4. Otherwise convert
+the recording and use `<work_dir>/talk-shorts.mp4` on success.
+
+```bash
+ffmpeg -y -i "<recording>" -map 0:V:0 -map 0:a:0 -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k "<work_dir>/talk-shorts.mp4"
+```
+
+Allow time for a full 4K transcode. If conversion fails, report the error and
+finish here.
 
 Invoke `Skill(skill: "talk-shorts")` with the recording, `conference` as the
 event name, `speaker.name`, the speaker's title (ask the user, offering one
@@ -127,17 +153,21 @@ ffmpeg; finish here and say so. Proceed immediately to Step 6.
 
 ## Step 6 — Get the recording
 
-Pick a local work folder, `~/Library/Caches/speaker-toolkit/shorts/<talk
-filename stem>/`, never a cloud-synced one. When the user has a local
-recording of the talk, use it. Otherwise download the best stream up to 2160p
-with the vault's yt-dlp:
+Set `<work_dir>` to the expanded absolute path of
+`~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/` and create it.
+If neither a local recording nor `video_url` is available, ask the user for a
+local recording and finish here. Use the local recording if supplied. Otherwise,
+follow Step 4's download preflight and download the highest resolution offered
+up to 2160p, with any video codec and the best audio.
 
 ```bash
-{python_path} -m yt_dlp -f "bv*[height<=2160]+ba/b[height<=2160]" --merge-output-format mkv -o "<work_dir>/source.%(ext)s" <video_url>
+"{python_path}" -m yt_dlp --abort-on-unavailable-fragments --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
 ```
 
-The face crop is cut from this file, so take the highest resolution offered.
-Proceed immediately to Step 7.
+Use the final path printed by yt-dlp after it exits successfully. On failure,
+follow Step 4’s download recovery guidance. Run Step 4’s recording probe on
+the local or downloaded file. On refusal, report the error and finish here.
+On success, use the recording directly and proceed to Step 7.
 
 ## Step 7 — Pick the takes
 
@@ -149,7 +179,8 @@ working folder (the folder that holds its deck build); ask the user where that
 is when the record does not make it clear. Its shape is the docstring of
 `{speaker_toolkit_root}/skills/shorts-producer/scripts/shorts_plan.py`. Fill
 the plan's top level and each clip's `id`, `title`, `hook`, `start`, `end` and
-`rationale` now. Use the [editorial pass](../presentation-creator/references/editorial-review.md)
+`rationale` now. Set `source` to the recording from Step 6. Use the
+[editorial pass](../presentation-creator/references/editorial-review.md)
 on the titles, hooks, and rationales. Ground each hook in the clip’s actual payoff.
 Set `qr_url` to the `qr_codes[]` `short_url`, else
 `shownotes_url`, else null. Proceed immediately to Step 8.
@@ -157,7 +188,7 @@ Set `qr_url` to the `qr_codes[]` `short_url`, else
 ## Step 8 — Prepare each clip
 
 ```bash
-{python_path} "{speaker_toolkit_root}/skills/shorts-producer/scripts/prepare-clip.py" --plan <plan.json> --clip <id>
+"{python_path}" "{speaker_toolkit_root}/skills/shorts-producer/scripts/prepare-clip.py" --plan "<plan.json>" --clip "<id>"
 ```
 
 Run it once per clip. Stdout names `words` (measured word timings in source
@@ -188,7 +219,7 @@ Proceed immediately to Step 10.
 ## Step 10 — Render each clip
 
 ```bash
-{python_path} "{speaker_toolkit_root}/skills/shorts-producer/scripts/render-short.py" --plan <plan.json> --clip <id>
+"{python_path}" "{speaker_toolkit_root}/skills/shorts-producer/scripts/render-short.py" --plan "<plan.json>" --clip "<id>"
 ```
 
 Stdout: `{"ok": true, "video", "srt", "txt", "duration", "caption_edits",
@@ -200,7 +231,7 @@ Proceed immediately to Step 11.
 ## Step 11 — Verify each clip
 
 ```bash
-{python_path} "{speaker_toolkit_root}/skills/shorts-producer/scripts/verify-short.py" --plan <plan.json> --clip <id>
+"{python_path}" "{speaker_toolkit_root}/skills/shorts-producer/scripts/verify-short.py" --plan "<plan.json>" --clip "<id>"
 ```
 
 Exit 0 means every check passed; exit 1 lists `failures`. Open `review` (six

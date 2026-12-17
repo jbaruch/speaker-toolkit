@@ -8,10 +8,13 @@ Pillow. Apple Vision and the word transcriber are the platform-bound layer
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import shlex
 import sys
 from pathlib import Path
 import subprocess
+from threading import Thread
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFont
@@ -24,8 +27,254 @@ plan_mod = _import_script(str(SCRIPTS / "shorts_plan.py"), "shorts_plan")
 render_mod = _import_script(str(SCRIPTS / "render-short.py"), "render_short")
 verify_mod = _import_script(str(SCRIPTS / "verify-short.py"), "verify_short")
 prepare_mod = _import_script(str(SCRIPTS / "prepare-clip.py"), "prepare_clip")
+probe_mod = _import_script(str(SCRIPTS / "probe-recording.py"), "probe_recording")
 
 WORDS = "this is a short test of the caption highlight in the render".split()
+
+
+def _download_command(step, tmp_path, formats):
+    skill = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    instructions = skill.split(f"## Step {step} — ", 1)[1].split("## Step ", 1)[0]
+    command = shlex.split(
+        next(line for line in instructions.splitlines() if " -m yt_dlp " in line)
+    )
+    info = tmp_path / "talk.json"
+    info.write_text(json.dumps({"id": "talk", "title": "Talk", "formats": formats}))
+    command[0] = sys.executable
+    command[command.index("-o") + 1] = str(tmp_path / "download.%(ext)s")
+    assert command.pop() == "<video_url>"
+    return [
+        *command,
+        "--ignore-config",
+        "--no-cache-dir",
+        "--load-info-json",
+        str(info),
+    ]
+
+
+def _format(name, video, audio, ext, **fields):
+    return dict(
+        format_id=name,
+        vcodec=video,
+        acodec=audio,
+        ext=ext,
+        url=f"https://example.invalid/{name}",
+        **fields,
+    )
+
+
+HD = _format("HD", "vp9", "none", "webm", height=1080, quality=8)
+UHD = _format("UHD", "vp9", "none", "webm", height=2160, quality=1)
+AV1 = _format("AV1", "av01", "none", "webm", height=2160)
+OVER_CAP = _format("8K", "vp9", "none", "webm", height=4320)
+COMBINED = _format("combined", "avc1", "mp4a", "mp4", height=2160, abr=64)
+OPUS = _format("audio-opus", "none", "opus", "webm", abr=200)
+AAC = _format("aac", "none", "mp4a", "m4a", abr=64)
+
+
+@pytest.mark.parametrize("step", [4, 6])
+@pytest.mark.parametrize(
+    ("formats", "expected"),
+    [
+        ([OVER_CAP, UHD, HD, OPUS, AAC], "UHD+audio-opus mkv"),
+        ([AV1, OPUS], "AV1+audio-opus mkv"),
+        ([COMBINED, OPUS, HD], "combined+audio-opus mkv"),
+        ([COMBINED], "combined mp4"),
+        ([UHD], "UHD webm"),
+    ],
+)
+def test_recording_download_formats(step, tmp_path, formats, expected):
+    command = _download_command(step, tmp_path, formats)
+    assert "--abort-on-unavailable-fragments" in command
+    result = subprocess.run(
+        [
+            *command,
+            "--simulate",
+            "--print",
+            "%(format_id)s %(ext)s",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert result.stdout.strip() == expected
+
+
+def _make_media(path, *options):
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", *options, "-t", "0.2", str(path)],
+        check=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("step", [4, 6])
+def test_recording_download_aborts_on_a_forbidden_fragment(step, tmp_path):
+    segment = tmp_path / "segment.ts"
+    _make_media(
+        segment,
+        "-f",
+        "lavfi",
+        "-i",
+        "color=s=32x32",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+    )
+    media = segment.read_bytes()
+    playlist = (
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+        b"#EXTINF:0.2,\nfirst.ts\n#EXTINF:0.2,\nforbidden.ts\n"
+        b"#EXTINF:0.2,\nlast.ts\n#EXT-X-ENDLIST\n"
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/forbidden.ts":
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(playlist if self.path == "/talk.m3u8" else media)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/talk.m3u8"
+            formats = [dict(COMBINED, protocol="m3u8_native", url=url)]
+            result = subprocess.run(
+                [
+                    *_download_command(step, tmp_path, formats),
+                    "--fragment-retries",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert result.returncode == 1
+    assert "HTTP Error 403" in result.stderr
+    assert not (tmp_path / "download.mp4").exists()
+
+
+def test_merger_keeps_only_separate_audio(tmp_path):
+    combined = tmp_path / "combined.mp4"
+    audio = tmp_path / "audio.webm"
+    _make_media(
+        combined,
+        "-f",
+        "lavfi",
+        "-i",
+        "color=s=32x32",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+    )
+    _make_media(audio, "-f", "lavfi", "-i", "sine", "-c:a", "libopus")
+    formats = [dict(COMBINED, url=combined.as_uri()), dict(OPUS, url=audio.as_uri())]
+    subprocess.run(
+        [*_download_command(4, tmp_path, formats), "--enable-file-urls"],
+        check=True,
+        timeout=30,
+    )
+    result = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "json",
+            str(tmp_path / "download.mkv"),
+        ]
+    )
+    assert sorted(s["codec_name"] for s in json.loads(result)["streams"]) == [
+        "h264",
+        "opus",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("ext", "video", "audio", "expected"),
+    [
+        ("mp4", "libx264", "aac", True),
+        ("mov", "libx264", "aac", False),
+        ("mkv", "libx264", "aac", False),
+        ("mp4", "mpeg4", "aac", False),
+        ("mp4", "libx264", "mp3", False),
+        ("mp4", "libx264", None, None),
+    ],
+)
+def test_recording_probe(tmp_path, ext, video, audio, expected):
+    recording = tmp_path / f"source.{ext}"
+    sound = ["-f", "lavfi", "-i", "sine", "-c:a", audio] if audio else []
+    _make_media(recording, "-f", "lavfi", "-i", "color=s=32x32", *sound, "-c:v", video)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "probe-recording.py"), str(recording)],
+        capture_output=True,
+        timeout=30,
+    )
+    report = json.loads(result.stdout)
+    if expected is None:
+        assert result.returncode == 1
+        assert not report["ok"]
+        assert "Supply a recording with the talk audio" in report["error"]
+    else:
+        assert result.returncode == 0
+        assert report == {"ok": True, "passthrough": expected}
+
+
+@pytest.mark.parametrize(
+    ("failure", "remedy"),
+    [
+        (FileNotFoundError(), "Install ffmpeg or restore ffprobe to PATH and rerun."),
+        (PermissionError(), "Check that ffprobe is executable."),
+        (
+            subprocess.TimeoutExpired("ffprobe", 60),
+            "source.mp4. Check that the file is readable and downloaded locally",
+        ),
+        (
+            subprocess.CalledProcessError(1, "ffprobe"),
+            "source.mp4. Supply a readable recording.",
+        ),
+        (None, "source.mp4. Supply a readable recording."),
+    ],
+    ids=["missing", "not-executable", "timeout", "nonzero-exit", "invalid-json"],
+)
+def test_recording_probe_failures_say_how_to_recover(
+    monkeypatch, capsys, failure, remedy
+):
+    def run(*args, **kwargs):
+        if failure is not None:
+            raise failure
+        return SimpleNamespace(stdout=b"invalid JSON")
+
+    monkeypatch.setattr(sys, "argv", ["probe-recording.py", "source.mp4"])
+    monkeypatch.setattr(probe_mod.subprocess, "run", run)
+    assert probe_mod.main() == 1
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["ok"] is False
+    assert remedy in report["error"]
+    assert captured.err.strip() == report["error"]
 
 
 @pytest.fixture(autouse=True)

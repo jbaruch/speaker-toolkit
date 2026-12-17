@@ -160,7 +160,10 @@ pinned. Generic audio/video acquisition uses `source-media`;
 its runtime and owner boundaries are documented in
 [Bounded Local-Media Acquisition](local-media-acquisition.md).
 The `youtube-download` lane also requires psutil and resolves `yt-dlp`
-from the configured interpreter before PATH. A missing optional lane is reported as degraded and must not erase a healthy
+from the configured interpreter before PATH. Shorts use the separate
+`youtube-download-module` lane, which requires psutil and records yt-dlp under
+`modules` after probing `"{python_path}" -m yt_dlp --version`.
+A missing optional lane is reported as degraded and must not erase a healthy
 transcript or alternate slide lane.
 Require a lane before using it, for example `--require-lanes core,pdf`. Remote
 Drive acquisition additionally needs the `gdown` module; captions need
