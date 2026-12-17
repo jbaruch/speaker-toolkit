@@ -895,3 +895,23 @@ def test_repair_registers_relative_video_from_parent(tmp_path):
     assert result.returncode == 0, result.stdout
     assert json.loads(result.stdout)["ok"] is True
     assert json.loads(database.read_text())["talks"][0]["video_local_path"] == locator
+
+
+def test_directory_locator_refusal_says_to_use_a_regular_file(
+    tmp_path, apply_source_repairs, capsys
+):
+    (tmp_path / "recordings" / "talk.mp4").mkdir(parents=True)
+    database = tmp_path / "tracking-database.json"
+    plan_path = tmp_path / "plan.json"
+    write_json(database, base_database())
+    plan = preserved_media_repair()
+    plan["repairs"][0]["set"]["video_local_path"] = "recordings/talk.mp4"
+    write_json(plan_path, plan)
+    before = database.read_bytes()
+
+    assert apply_source_repairs.main([str(database), str(plan_path)]) == 2
+
+    report = json.loads(capsys.readouterr().out)
+    assert "not_regular" in report["error"]
+    assert "regular video file" in report["error"]
+    assert database.read_bytes() == before

@@ -539,8 +539,21 @@ def validate_registered_video_locator(
                 "Run check-runtime.py --lanes core,source-video "
                 "--require-lanes core,source-video and repair the failed lane."
             ) from exc
+        remedy = {
+            "missing": "Place the recording at that vault-relative path, or "
+            "register the path where it already is.",
+            "not_regular": "Point the locator at a regular video file, not a "
+            "directory or special file.",
+            "io": "Check that the file is readable by this user (permissions, "
+            "hydrated if cloud-backed) and retry.",
+        }.get(
+            failure_kind or "",
+            "Retry; if it fails again, run check-runtime.py --lanes "
+            "core,source-video --require-lanes core,source-video and repair the "
+            "failed lane.",
+        )
         raise PatternEvidenceError(
-            f"{label}: {failure_kind or _video_failure_reason(exc)}"
+            f"{label}: {failure_kind or _video_failure_reason(exc)}. {remedy}"
         ) from exc
 
 
