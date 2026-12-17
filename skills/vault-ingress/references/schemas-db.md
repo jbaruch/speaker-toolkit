@@ -1589,9 +1589,9 @@ schema v3 authorizes only v3; schema v4 authorizes only archival v4; schema v5
 authorizes only v5; schema v6 authorizes only v6. Recover a live legacy lease and issue a new v7 generation;
 never mutate its claim to make a newer return appear compatible.
 
-For newly emitted work, `validate-returns.py` must report the processed talk's
-scoring-generation status as `current`; a valid but
-`legacy_unbaselineable` result is replay-only and must be repaired.
+New analyses must pass standalone return validation. The engine assigns their
+scoring generation after vault artifact admission. See
+[batch persistence](batch-persistence.md) for how to read both reports.
 
 ### Return schema v6 — the weighted aggregate
 

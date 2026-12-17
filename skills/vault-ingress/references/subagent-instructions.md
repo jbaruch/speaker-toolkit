@@ -749,7 +749,8 @@ Before returning, run the deterministic gate:
 
 Fix every reported error. Do not weaken a catalog ID, polarity, observability,
 evidence, confidence, score, or status error into a prose caveat.
-For newly emitted work, also require the validator report's matching
-`pattern_scoring_generations` entry to have `status: "current"` and an empty
-reasons array. `legacy_unbaselineable` is replay compatibility, not an accepted
-new-work outcome.
+For newly emitted analyses, expect `not_assessed_pre_admission` in the
+validator report's matching `pattern_scoring_generations` entry. If it reports
+`legacy_unbaselineable`, check that the return uses the schema required by the
+claim. The engine reports the final generation during
+[batch persistence](batch-persistence.md).
