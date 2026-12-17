@@ -936,6 +936,67 @@ def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
     assert not (tmp_path / "this-talk-qr.png").exists()
 
 
+def test_changed_provider_url_rechecks_collision_on_slide_without_override(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(2)
+    _place_qr(
+        generate_qr, prs, 1, tmp_path, "https://configured.test/this-talk", left=1
+    )
+    _place_qr(generate_qr, prs, 1, tmp_path, FOREIGN_QR_URL)
+    requests = []
+
+    def create_link(*args, **kwargs):
+        requests.append((args, kwargs))
+        return {
+            "shortUrl": "actual.test/this-talk",
+            "id": "link-id",
+            "slashtag": "this-talk",
+        }
+
+    monkeypatch.setattr(generate_qr, "_http_request", create_link)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            "--slides",
+            "1,2",
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config={"shortener": "rebrandly", "rebrandly_domain": "configured.test"},
+        )
+
+    assert exc.value.code == 1
+    assert len(requests) == 1
+    failure = json.loads(capsys.readouterr().err)
+    assert failure["error"] == "qr_publication_unfinalized"
+    assert "would cover a QR" in failure["message"]
+    assert "slide(s) [2]" in failure["message"]
+    assert failure["tracking_database_updated"] is False
+    assert [
+        (
+            effect["kind"],
+            effect["action"],
+            effect["provider"],
+            effect["link_id"],
+            effect["short_url"],
+        )
+        for effect in failure["effects"]
+    ] == [
+        (
+            "short_link",
+            "created",
+            "rebrandly",
+            "link-id",
+            "https://actual.test/this-talk",
+        )
+    ]
+    assert not (tmp_path / "this-talk-qr.png").exists()
+
+
 def test_mcp_dry_run_refuses_rect_for_uncatalogued_short_url(
     generate_qr, monkeypatch, tmp_path, capsys
 ):

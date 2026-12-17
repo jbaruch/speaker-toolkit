@@ -1416,6 +1416,22 @@ def qr_insertion_collisions(prs, slide_indices, grids, overrides=None):
     return covered, deleted
 
 
+def _qr_collision_messages(covered, deleted):
+    if covered:
+        yield (
+            "the new QR would cover a QR this vault didn't issue on slide(s) "
+            f"{covered}, such as an organizer's survey code. Pick other slides with "
+            "--slides, adjust new insertions with --rect, or move that QR, and re-run."
+        )
+    if deleted:
+        yield (
+            "replacing a tracked QR would delete a picture this vault "
+            f"didn't issue on slide(s) {deleted}: it sits at the tracked QR's "
+            "position and size. Move one of the two, or pick other slides with "
+            "--slides, and re-run."
+        )
+
+
 def open_deck(path):
     """The deck, opened read-only, or exit 1 naming how to repair it."""
     try:
@@ -1958,9 +1974,9 @@ def _publish(
 ):
     # Before any provider call, so refusing here leaves no short link behind.
     prs = None
+    prospective_url = args.short_url
     if not args.png_only:
         prs = open_deck(args.deck)
-        prospective_url = args.short_url
         if overrides and not prospective_url:
             prospective_url = _prospective_short_url(args, qr_config, tracking_db)
         known_grids = qr_module_grids(
@@ -1983,24 +1999,12 @@ def _publish(
         covered, deleted = qr_insertion_collisions(
             prs, preflight_indices, known_grids, overrides
         )
-        if covered:
-            print(
-                f"ERROR: the new QR would cover a QR this vault didn't issue on slide(s) "
-                f"{covered}, such as an organizer's survey code. Pick other slides with "
-                "--slides, adjust new insertions with --rect, or move that QR, and re-run. No QR PNG, deck, or "
-                "tracking-database change was made.",
-                file=sys.stderr,
-            )
-        if deleted:
-            print(
-                "ERROR: replacing a tracked QR would delete a picture this vault "
-                f"didn't issue on slide(s) {deleted}: it sits at the tracked QR's "
-                "position and size. Move one of the two, or pick other slides with "
-                "--slides, and re-run. No QR PNG, deck, or tracking-database change "
-                "was made.",
-                file=sys.stderr,
-            )
         if covered or deleted:
+            for message in _qr_collision_messages(covered, deleted):
+                print(
+                    f"ERROR: {message} No QR PNG, deck, or tracking-database change was made.",
+                    file=sys.stderr,
+                )
             sys.exit(1)
 
         if overrides and not prospective_url:
@@ -2104,7 +2108,7 @@ def _publish(
                 prs, qr_config, target_url_for_detection, grids
             )
         )
-        if overrides:
+        if prospective_url is not None and qr_url != prospective_url:
             try:
                 untargeted = sorted(
                     idx + 1 for idx in overrides.keys() - set(slide_indices)
@@ -2113,10 +2117,11 @@ def _publish(
                     raise ValueError(
                         f"--rect names untargeted slides {untargeted} after URL resolution"
                     )
-                for idx in overrides:
-                    tracked, _ = _split_qr_shapes(prs.slides[idx], grids)
-                    if tracked:
-                        raise ValueError(_tracked_rect_error(idx))
+                covered, deleted = qr_insertion_collisions(
+                    prs, slide_indices, grids, overrides
+                )
+                if covered or deleted:
+                    raise ValueError(" ".join(_qr_collision_messages(covered, deleted)))
             except ValueError as exc:
                 if effects_receipt.any_effects():
                     _emit_unfinalized_effects(effects_receipt, str(exc))
