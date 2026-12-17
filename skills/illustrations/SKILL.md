@@ -275,10 +275,13 @@ Proceed immediately to Step 10 if generation was also requested; otherwise finis
 
 ## Step 10 — Generate Deck Illustrations
 
+Before generating, resolve `python_path` in the
+[runtime preflight](references/generation.md#runtime-preflight).
+
 Batch-generate every missing slide illustration from the outline:
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml remaining
 ```
 
@@ -309,7 +312,7 @@ human-facing reveal); `--build` skips any non-final step whose `erase` prompt
 lacks a "Keep ..." clause.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml --build all
 ```
 

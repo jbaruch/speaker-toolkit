@@ -16,9 +16,29 @@ Usage:
     python3 generate-illustrations.py <outline.yaml> --edit 5 "Erase the label"
     python3 generate-illustrations.py <outline.yaml> --build 5
     python3 generate-illustrations.py <outline.yaml> --build all
+    python3 generate-illustrations.py <outline.yaml> --build 5 --steps 0,2,3
+    python3 generate-illustrations.py <outline.yaml> --shift-frames 5 0 up
     python3 generate-illustrations.py <outline.yaml> --fix 5 "Make the road wider"
     python3 generate-illustrations.py <outline.yaml> --fix 5 "..." --from illustrations/slide-05-v2.jpg
     python3 generate-illustrations.py <outline.yaml> -v 2 5 9
+
+Partial builds:
+    --build SLIDE --steps K[,K...] renders selected non-final steps highest
+    first. Each uses the next numbered frame on disk or from the same run.
+    An occupied selected index in any supported image extension refuses
+    before rendering. Move the existing frame aside or use --shift-frames.
+
+Frame shifts:
+    --shift-frames SLIDE FIRST up|down takes a current outline and shifts
+    existing frames for SLIDE from FIRST onward by one index. It changes
+    filenames under illustrations/builds/, preserving bytes and extensions.
+    The outline, notes, and manifests stay untouched. Exit 0 prints a JSON
+    object mapping old filenames to new filenames on stdout. Exit 2 reports
+    invalid arguments. Exit 1 reports input or filesystem failures on stderr.
+    Frame preflight refuses missing matches, duplicates, and occupied or
+    invalid destinations before renaming. Staging or publication errors trigger
+    an attempt to restore original names. If rollback or cleanup fails,
+    inspect the frame directory and any .shift files before retrying.
 
 Likeness references:
     A slide's `reference_images` photos go to the model as image inputs on
@@ -2591,7 +2611,9 @@ def build_frames(directory, slide):
         if match and path.suffix.lower() in _EXT_MIME_MAP and path.is_file():
             index = int(match[1])
             if index in frames:
-                sys.exit(f"Resolve duplicate frames {frames[index]} and {path} first.")
+                sys.exit(
+                    f"Move duplicate frames {frames[index]} or {path} aside first."
+                )
             frames[index] = path
     return frames
 
@@ -2599,7 +2621,7 @@ def build_frames(directory, slide):
 def shift_frames(directory, slide, first, direction):
     frames = build_frames(directory, slide)
     moves = {}
-    for index, source in frames.items():
+    for index, source in sorted(frames.items()):
         if index < first:
             continue
         target = index + direction
@@ -2640,6 +2662,7 @@ def shift_frames(directory, slide, first, direction):
         raise
     for temp, _ in moves.values():
         temp.unlink()
+    print(json.dumps({source.name: dest.name for source, (_, dest) in moves.items()}))
 
 
 def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
@@ -2711,7 +2734,6 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
 
         slide_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
         inputs = {}
-        frames = {}
         if selected_steps is not None:
             invalid = selected_steps.difference(s["step"] for s in edit_steps)
             if invalid:
@@ -2719,6 +2741,12 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                     f"Slide {num}: choose only non-final outline steps; invalid: {sorted(invalid)}"
                 )
             frames = build_frames(builds_dir, num)
+            occupied = [str(frames[k]) for k in sorted(selected_steps & frames.keys())]
+            if occupied:
+                sys.exit(
+                    f"Slide {num}: selected frames already exist: {', '.join(occupied)}. "
+                    "Move the frames aside or use --shift-frames before rendering."
+                )
             edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
             for step in edit_steps:
                 try:
@@ -2845,11 +2873,8 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             ext = mime_to_ext(result)
             filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
             filepath = os.path.join(builds_dir, filename)
-            with open(filepath, "wb") as f:
+            with open(filepath, "xb" if selected_steps is not None else "wb") as f:
                 f.write(image_bytes)
-            old = frames.get(step_num)
-            if old is not None and not old.samefile(filepath):
-                old.unlink()
             size_kb = len(image_bytes) / 1024
             print(f"OK ({size_kb:.0f} KB)")
 
@@ -3042,7 +3067,7 @@ def main():
     )
 
     if not os.path.isfile(args.outline):
-        print(f"ERROR: Outline file not found: {args.outline}")
+        print(f"ERROR: Outline file not found: {args.outline}", file=sys.stderr)
         sys.exit(1)
     try:
         outline_schema.require_current_outline(args.outline)

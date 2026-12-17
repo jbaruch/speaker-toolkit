@@ -1,6 +1,6 @@
 # Build Generation — Detail
 
-Reference for Step 5 (builds) and the build-insertion portion of Step 6
+Reference for Step 11 (builds) and the build-insertion portion of Step 12
 (apply to deck). Read [illustration-rules](illustration-rules.md) in full before builds.
 This file covers the script contract and deck insertion.
 
@@ -32,6 +32,9 @@ a build talk only on the speaker's explicit request.
 
 ## Run
 
+Use `python_path` from the Generation runtime preflight in
+[Step 10](../SKILL.md#step-10--generate-deck-illustrations).
+
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build 5     # one slide
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build all   # all builds
@@ -53,6 +56,17 @@ Shift the approved images and render the new opening frame:
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build 5 --steps 0
 ```
 
+`--shift-frames SLIDE FIRST up|down` is a standalone action on a current
+outline. It moves that slide's existing frames at index `FIRST` and above
+by one position in `illustrations/builds/`, preserving bytes and extensions.
+Exit 0 prints a JSON object mapping old filenames to new filenames on stdout.
+Exit 2 means invalid arguments. Exit 1 reports input or filesystem failures
+on stderr. Frame preflight refuses missing matches, duplicates, or occupied
+or invalid destinations before renaming. If staging or publication fails,
+the script attempts to restore the original names. If rollback or cleanup
+fails, inspect the frame directory and any `.shift` files before retrying.
+The command leaves the outline, notes, and manifests untouched.
+
 For an insertion at K, increment outline steps and script cues from K onward,
 shift the frames from K up, and render the new step with `--steps K`. Put
 the new frame’s narration after its own bare build cue in the slide’s script.
@@ -63,6 +77,9 @@ When a frame becomes the opening frame, place its narration before the first
 build cue. A comma-separated selection such as
 `--steps 0,2,3` edits only those steps, highest first. Each uses the next
 numbered frame, which must exist or be selected too. Omit the final full step.
+If any selected frame already exists in any supported image extension, the
+command exits nonzero before rendering. Move the frame aside or use
+`--shift-frames` to make room, then retry.
 Style exploration's `rendered.json` has no build-frame entries. After editing
 the script, regenerate the source `notes.json` from the outline. Its keys are
 zero-based slide positions in the unexpanded deck. The command writes each bare

@@ -3254,6 +3254,34 @@ def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, sel
     assert middle.read_bytes() == b"approved middle"
 
 
+@pytest.mark.parametrize("extension", [".png", ".webp"])
+def test_selected_build_refuses_occupied_index_before_rendering(
+    generate_illustrations, monkeypatch, tmp_path, extension
+):
+    gi = generate_illustrations
+    steps = [
+        {"step": k, "is_full": k == 2, "description": f"Erase {k}. Keep title."}
+        for k in range(3)
+    ]
+    calls = []
+    _stub_build_deps(gi, monkeypatch, tmp_path, _single_build_slide(steps), calls)
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    occupied = builds / f"slide-60-build-00{extension}"
+    full = builds / "slide-60-build-02.png"
+    occupied.write_bytes(b"approved")
+    full.write_bytes(b"full")
+
+    with pytest.raises(
+        SystemExit, match=r"Move the frames aside or use --shift-frames"
+    ):
+        gi.run_build("outline.yaml", "60", selected_steps={0, 1})
+
+    assert calls == []
+    assert set(builds.iterdir()) == {occupied, full}
+    assert occupied.read_bytes() == b"approved"
+
+
 def test_selected_build_preflights_mask_before_unmasked_render(
     generate_illustrations, tmp_path, monkeypatch, capsys
 ):
@@ -3294,9 +3322,8 @@ def test_selected_build_preflights_mask_before_unmasked_render(
     monkeypatch.setattr(gi, "render_cli", render)
     builds = tmp_path / "builds"
     builds.mkdir()
-    first = builds / "slide-60-build-01.png"
-    first.write_bytes(b"approved")
-    (builds / "slide-60-build-02.png").write_bytes(b"full")
+    full = builds / "slide-60-build-02.png"
+    full.write_bytes(b"full")
 
     with pytest.raises(SystemExit) as exc:
         gi.run_build(
@@ -3309,7 +3336,7 @@ def test_selected_build_preflights_mask_before_unmasked_render(
     assert exc.value.code == 1
     assert "cli_mask_not_supported" in capsys.readouterr().err
     assert calls == []
-    assert first.read_bytes() == b"approved"
+    assert set(builds.iterdir()) == {full}
 
 
 def test_overlapping_shifts_preserve_both_frames(
@@ -3335,7 +3362,7 @@ def test_overlapping_shifts_preserve_both_frames(
 
 
 def test_shift_approved_frames(
-    generate_illustrations, build_expansion_manifest, tmp_path, monkeypatch
+    generate_illustrations, build_expansion_manifest, tmp_path, monkeypatch, capsys
 ):
     gi = generate_illustrations
     outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
@@ -3381,7 +3408,9 @@ def test_shift_approved_frames(
         with pytest.raises(OSError, match="interrupted publication"):
             shift(0, "up")
     assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
+    assert capsys.readouterr().out == ""
     shift(0, "up")
+    assert json.loads(capsys.readouterr().out) == {a.name: b.name, second.name: c.name}
     assert not a.exists()
     assert (b.read_bytes(), c.read_bytes()) == (b"first", b"second")
     assert build_expansion_manifest.frames_for(builds, 60) == {1: b, 2: c}
