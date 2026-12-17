@@ -15,6 +15,9 @@ An id already carrying a complete, decode-verified video is skipped, so a large
 batch resumes rather than restarting. Non-empty but damaged files fail visibly;
 the owner can move them aside and retry. They are never silently overwritten.
 
+Only the current acquisition can be reverified in place. On a later run,
+discard the unverified stage before starting yt-dlp.
+
 Stdout: one JSON object.
 
     {"schema_version": 1, "ok": false,
@@ -58,7 +61,6 @@ from __future__ import annotations
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
@@ -66,7 +68,11 @@ import sys
 from failure_diagnostics import sanitized_frames
 from artifact_supervisor import FileGeneration, SupervisorError
 from ingress_contract import YOUTUBE_ID_RE
-from video_evidence import VideoEvidenceError, probe_video_artifact
+from video_evidence import (
+    VideoEvidenceError,
+    _changed_generation_fields,
+    probe_video_artifact,
+)
 from video_integrity import VideoIntegrityError, verify_video_integrity
 from ytdlp_runtime import YtDlpResolutionError, resolve_ytdlp
 
@@ -172,11 +178,19 @@ def failure_reason(output: str) -> str:
 def _verify_download(path: Path) -> dict[str, object]:
     try:
         receipt = verify_video_integrity(path)
-        if (
-            FileGeneration.from_stat(path.lstat()).to_dict()
-            != receipt["source_generation"]
-        ):
-            raise VideoIntegrityError("integrity_source_changed")
+        raw = receipt["source_generation"]
+        if not isinstance(raw, dict):
+            raise VideoIntegrityError("integrity_result_invalid")
+        expected = FileGeneration.from_dict(raw)
+        observed = FileGeneration.from_stat(path.lstat())
+        if observed != expected:
+            raise VideoIntegrityError(
+                "integrity_source_changed",
+                {
+                    "phase": "download_verified",
+                    "changed_fields": _changed_generation_fields(expected, observed),
+                },
+            )
         return receipt
     except (SupervisorError, VideoEvidenceError) as exc:
         raise VideoIntegrityError(exc.reason_code, exc.details) from exc
@@ -194,27 +208,71 @@ def _bind_promoted_integrity(path: Path, receipt: dict[str, object]) -> None:
         observed = FileGeneration.from_stat(path.lstat())
     except OSError as exc:
         raise VideoIntegrityError("integrity_source_changed") from exc
-    if replace(observed, ctime_ns=expected.ctime_ns) != expected:
-        raise VideoIntegrityError("integrity_source_changed")
+    if observed != expected and not observed.differs_only_in_change_time(expected):
+        raise VideoIntegrityError(
+            "integrity_source_changed",
+            {
+                "phase": "promotion",
+                "changed_fields": _changed_generation_fields(expected, observed),
+            },
+        )
     # A rename and an in-place write both change ctime. Re-probe the promoted
     # bytes so a same-size write with restored mtime cannot hide in that carve-out.
     try:
         probe = probe_video_artifact(path)
     except (VideoEvidenceError, SupervisorError) as exc:
         raise VideoIntegrityError(exc.reason_code, exc.details) from exc
-    if probe.generation != observed or probe.source_sha256 != receipt["source_sha256"]:
-        raise VideoIntegrityError("integrity_source_changed")
+    fields = _changed_generation_fields(observed, probe.generation)
+    if probe.source_sha256 != receipt["source_sha256"]:
+        fields.append("sha256")
+    if fields:
+        raise VideoIntegrityError(
+            "integrity_source_changed", {"phase": "promotion", "changed_fields": fields}
+        )
     receipt["source_generation"] = probe.generation.to_dict()
 
 
 def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, object]:
     """Download one video, returning its outcome rather than raising."""
-    target_dir = vault_root / "slides-rebuild" / youtube_id
+    # Validate the configured vault before inspecting or clearing staging files.
+    try:
+        # Ask the OS first: pathlib folds `file/..` lexically on some platforms,
+        # while stat() refuses to traverse a non-directory.
+        if not vault_root.is_dir():
+            raise NotADirectoryError(f"not a directory: {vault_root}")
+        resolved_vault = vault_root.resolve(strict=True)
+        target_dir = resolved_vault / "slides-rebuild" / youtube_id
+    except (OSError, RuntimeError) as exc:
+        return {
+            "youtube_id": youtube_id,
+            "outcome": "fail",
+            "exit_code": None,
+            "reason": f"cannot resolve the vault ({redact(str(exc))}) — check the vault path",
+            "log": None,
+        }
+    # Refuse a redirected download directory: a symlinked or junctioned
+    # `slides-rebuild` or per-video directory would send cleanup, yt-dlp output
+    # and promotion outside the vault. The resolve check catches Windows
+    # junctions and mount points, which is_symlink() does not report.
+    for directory in (target_dir.parent, target_dir):
+        if directory.is_symlink() or (
+            directory.exists()
+            and not directory.resolve().is_relative_to(resolved_vault)
+        ):
+            return {
+                "youtube_id": youtube_id,
+                "outcome": "fail",
+                "exit_code": None,
+                "reason": (
+                    f"{directory.relative_to(resolved_vault)} redirects outside the vault "
+                    "(symlink or junction); replace it with a real directory inside "
+                    "the vault and re-run"
+                ),
+                "log": None,
+            }
     target = target_dir / f"{youtube_id}.mp4"
-    # yt-dlp writes here and the file is promoted to `target` only once the run
-    # verifies, so nothing unverified can ever satisfy the resume check above —
-    # not even when the cleanup below cannot remove it. The `.mp4` suffix stays
-    # last so yt-dlp still picks the right container for the merge.
+    # Keep the download outside the resume path until verification succeeds.
+    # The final `.mp4` suffix lets yt-dlp choose the container for the merge.
     staging = target_dir / f"{youtube_id}.incomplete.mp4"
     log_path = target_dir / f"{youtube_id}.yt-dlp.log"
 
@@ -334,13 +392,17 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
         try:
             integrity = _verify_download(staging)
         except VideoIntegrityError as exc:
+            recovery = (
+                "use a smaller recording within the input limit"
+                if exc.code == "video_artifact_too_large"
+                else "check the runtime and source, then rerun this id to download again"
+            )
             return {
                 "youtube_id": youtube_id,
                 "outcome": "fail",
                 "exit_code": exit_code,
                 "reason_code": exc.code,
-                "reason": f"download failed integrity verification ({exc.code}) — "
-                "check the runtime and retry; unverified staging output was not promoted",
+                "reason": f"download failed integrity verification ({exc.code}) — {recovery}",
                 "integrity_details": exc.details,
                 **log_fields,
             }
@@ -370,6 +432,7 @@ def download_one(ytdlp: Path, vault_root: Path, youtube_id: str) -> dict[str, ob
                 "reason_code": exc.code,
                 "reason": "recording changed during promotion — inspect the target and "
                 "rerun verification before using it as evidence",
+                "integrity_details": exc.details,
                 **log_fields,
             }
         return {
