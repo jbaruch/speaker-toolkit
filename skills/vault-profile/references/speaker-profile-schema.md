@@ -565,8 +565,14 @@ v5 shape, pattern provenance, or slide-budget `pacing.adherence` lane.
       "notes": "speaker-specific thumbnail preferences"
     },
     "video_publishing": {
+      "schema_version": 1,
+      "self_recorded_host": "youtube",
+      "channel_id": "speaker-confirmed channel ID",
+      "token_path": "~/.config/youtube-upload/",
+      "title_template": "<Title> | <Event Year>",
+      "default_privacy_until_shownotes": "private",
       "enabled": true,
-      "embed_method": "youtube_embed|link_only|both",
+      "embed_method": "youtube_embed",
       "shownotes_video_section": "where/how video goes in shownotes",
       "video_description_template": "template with {conference} {year} {shownotes_url} placeholders"
     },
@@ -793,3 +799,17 @@ version acceptance follow [Schema Versioning](#schema-versioning); only
 | `infrastructure.template_layouts` | Builder | Layout map and selection logic |
 | `infrastructure.font_pair` | Builder | Font usage rules |
 | `publishing_process` | Publisher; selected shownotes, thumbnail, or export action | Export, shownotes, QR code, distribution steps, thumbnail preferences, video publishing |
+
+### Self-recorded publishing
+
+Within profile v5, vault-profile owns the independently versioned
+`publishing_process.video_publishing` block. On regeneration preserve the
+speaker's legacy `video_upload` prose and embed-only settings. Neither enables
+self-recording. Only vault-profile upgrades those settings to version 1 after
+the speaker supplies the channel ID and confirms the example defaults above.
+Copy the confirmed block from config, then run owner validation.
+Presentation-publisher reads the validated block and refers missing or
+unsupported recording settings to the owner. A token directory denotes its
+`token.json`; a file path selects the speaker's own filename. The title expands
+`<Title>` and `<Event Year>` (event name plus recording year). Description
+fields are `{title}`, `{conference}`, `{year}` and `{shownotes_url}`.
