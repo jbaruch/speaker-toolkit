@@ -64,7 +64,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from footer_stamp import FooterStampError, reserved_strip_pct
+from footer_stamp import FRAME_RE, FooterStampError, reserved_strip_pct
 from image_lane_contract import ImageLaneError
 from image_provider import (
     ImageProviderOptions,
@@ -2581,7 +2581,58 @@ def run_edit(outline_path, slide_num, edit_prompt, *, source=None, lane_options=
     )
 
 
-def run_build(outline_path, slide_arg, *, lane_options=None):
+def build_frames(directory, slide):
+    frames = {}
+    for path in Path(directory).glob(f"slide-{slide:02d}-build-*"):
+        match = FRAME_RE.fullmatch(path.name)
+        if match and path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file():
+            index = int(match[1])
+            if index in frames:
+                sys.exit(f"Resolve duplicate frames {frames[index]} and {path} first.")
+            frames[index] = path
+    return frames
+
+
+def shift_frames(directory, slide, first, direction):
+    frames = build_frames(directory, slide)
+    moves = {}
+    for index, source in frames.items():
+        if index < first:
+            continue
+        target = index + direction
+        dest = source.with_name(f"slide-{slide:02d}-build-{target:02d}{source.suffix}")
+        temp = source.with_suffix(source.suffix + ".shift")
+        if target < 0 or (target in frames and target < first):
+            sys.exit(f"Clear space at step {target} before shifting slide {slide}.")
+        if os.path.lexists(temp) or (
+            os.path.lexists(dest) and dest not in frames.values()
+        ):
+            sys.exit(f"Resolve the occupied destination for {source} before shifting.")
+        moves[source] = (temp, dest)
+    if not moves:
+        sys.exit(
+            f"No frames to shift for slide {slide} from step {first}. Check the indices."
+        )
+
+    staged = []
+    published = []
+    try:
+        for source, (temp, _) in moves.items():
+            source.rename(temp)
+            staged.append(source)
+        for source, (temp, dest) in moves.items():
+            temp.rename(dest)
+            published.append(source)
+    except OSError:
+        for source in published:
+            temp, dest = moves[source]
+            dest.rename(temp)
+        for source in staged:
+            moves[source][0].rename(source)
+        raise
+
+
+def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
     """Generate progressive-reveal build images using backwards-chaining."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
     model = outline["model"]
@@ -2613,7 +2664,11 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
     # from the baked model too, so this path must not bypass it.
     enforce_render_gate(outline_path)
 
-    total_steps = sum(s["builds"]["count"] for s in to_build)
+    total_steps = (
+        len(selected_steps)
+        if selected_steps is not None
+        else sum(s["builds"]["count"] for s in to_build)
+    )
     build_failed = False
     print(f"Model: {model}")
     print(f"Building {len(to_build)} slide(s), {total_steps} total build steps")
@@ -2627,7 +2682,7 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
 
         # The full slide image is the starting point
         full_image = find_base_image(output_dir, num)
-        if not full_image:
+        if not full_image and selected_steps is None:
             print(f"Slide {num}: SKIP — no base image found (generate it first)")
             continue
 
@@ -2643,6 +2698,25 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
         # Chain backwards: start from full, remove elements one at a time
         # Process steps in reverse order (excluding the final full step)
         edit_steps = [s for s in reversed(steps) if not s["is_full"]]
+
+        inputs = {}
+        frames = {}
+        if selected_steps is not None:
+            invalid = selected_steps.difference(s["step"] for s in edit_steps)
+            if invalid:
+                sys.exit(
+                    f"Slide {num}: choose only non-final outline steps; invalid: {sorted(invalid)}"
+                )
+            frames = build_frames(builds_dir, num)
+            edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
+            for k in selected_steps:
+                if k + 1 in selected_steps:
+                    continue
+                if k + 1 not in frames:
+                    sys.exit(
+                        f"Slide {num}: restore frame {k + 1} before rendering step {k}."
+                    )
+                inputs[k] = str(frames[k + 1])
 
         # Edit Prompt Safety component #3 (skills/illustrations/references/illustration-rules.md): every
         # erase step must carry an explicit "Keep ..." preservation list. Without
@@ -2676,7 +2750,11 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
             continue
 
         geometry_kwargs = {}
-        if edit_steps and model_family(resolve_model_id(model)) == "gemini":
+        if (
+            full_image
+            and edit_steps
+            and model_family(resolve_model_id(model)) == "gemini"
+        ):
             geometry = _read_base_geometry(full_image)
             if geometry is not None:
                 override = getattr(lane_options, "gemini_image_size", None)
@@ -2696,7 +2774,7 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
         # depending on the generating vendor.
         final_step = max(s["step"] for s in steps)
         final_build = steps[-1]
-        if final_build["is_full"]:
+        if selected_steps is None and full_image and final_build["is_full"]:
             dest = final_build_dest(builds_dir, num, final_step, full_image)
             shutil.copy2(full_image, dest)
             print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
@@ -2705,6 +2783,7 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
 
         for step in edit_steps:
             step_num = step["step"]
+            prev_image = inputs.get(step_num, prev_image)
             desc = step["description"]
             region = step.get("erase_region")
 
@@ -2745,6 +2824,9 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
             filepath = os.path.join(builds_dir, filename)
             with open(filepath, "wb") as f:
                 f.write(image_bytes)
+            old = frames.get(step_num)
+            if old is not None and not old.samefile(filepath):
+                old.unlink()
             size_kb = len(image_bytes) / 1024
             print(f"OK ({size_kb:.0f} KB)")
 
@@ -2888,6 +2970,17 @@ def main():
         help="Slide selection: 'all', 'remaining', or slide numbers (e.g., 2 5 9, 2-10)",
     )
 
+    parser.add_argument(
+        "--steps",
+        metavar="K[,K...]",
+        help="Render selected erase steps from their successor frames",
+    )
+    parser.add_argument(
+        "--shift-frames",
+        nargs=3,
+        metavar=("SLIDE", "FIRST", "up|down"),
+        help="Renumber existing frames starting at FIRST",
+    )
     add_image_lane_arguments(parser)
     add_gemini_image_size_argument(parser)
     args = parser.parse_args()
@@ -2898,6 +2991,27 @@ def main():
     ]
     if args.check_style_explore:
         actions.append("check_style_explore")
+    if args.steps is not None:
+        if (
+            actions != ["build"]
+            or not args.build.isdecimal()
+            or not re.fullmatch(r"[0-9]+(,[0-9]+)*", args.steps)
+        ):
+            parser.error(
+                "--steps requires --build SLIDE and comma-separated step numbers"
+            )
+    if args.shift_frames:
+        slide, first, direction = args.shift_frames
+        if (
+            actions
+            or args.slides
+            or not slide.isdecimal()
+            or not first.isdecimal()
+            or direction not in ("up", "down")
+        ):
+            parser.error(
+                "use --shift-frames SLIDE FIRST up|down as a standalone action"
+            )
     if args.source is not None and actions not in (["edit"], ["fix"]):
         parser.error("--from needs exactly one of --edit or --fix")
     lane_options = ImageProviderOptions(
@@ -2938,8 +3052,19 @@ def _dispatch(args, lane_options):
             source=args.source,
             lane_options=lane_options,
         )
+    elif args.shift_frames:
+        slide, first, direction = args.shift_frames
+        shift_frames(
+            Path(args.outline).absolute().parent / "illustrations" / "builds",
+            int(slide),
+            int(first),
+            1 if direction == "up" else -1,
+        )
     elif args.build:
-        run_build(args.outline, args.build, lane_options=lane_options)
+        selected = set(map(int, args.steps.split(","))) if args.steps else None
+        run_build(
+            args.outline, args.build, selected_steps=selected, lane_options=lane_options
+        )
     elif args.fix:
         run_fix(
             args.outline,

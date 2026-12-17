@@ -263,7 +263,8 @@ def test_run_build_with_keep_clause_runs_chain(
 
     gi.run_build("ignored.yaml", "60")  # no SystemExit
 
-    assert len(edit_calls) == 1  # the single erase step was edited
+    assert [Path(call[0]) for call in edit_calls] == [tmp_path / "slide-60.png"]
+    assert (tmp_path / "builds" / "slide-60-build-01.png").read_bytes() == b"img"
 
 
 def test_run_build_forwards_erase_region_to_edit(
@@ -3214,3 +3215,95 @@ def test_main_rejects_from_with_conflicting_actions(
 
     assert exc.value.code == 2
     assert called == []
+
+
+@pytest.mark.parametrize("selection", ["0,1,3", "1,8", "1,4", "1,2"])
+def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, selection):
+    gi = generate_illustrations
+    steps = [
+        {"step": k, "is_full": k == 4, "description": f"Erase {k}. Keep title."}
+        for k in range(5)
+    ]
+    calls = []
+    _stub_build_deps(gi, monkeypatch, tmp_path, _single_build_slide(steps), calls)
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    full = builds / "slide-60-build-04.jpg"
+    middle = builds / "slide-60-build-02.webp"
+    full.write_bytes(b"approved full")
+    middle.write_bytes(b"approved middle")
+    monkeypatch.setattr(
+        gi.sys, "argv", ["gen", str(outline), "--build", "60", "--steps", selection]
+    )
+    if selection != "0,1,3":
+        message = "restore frame 3" if selection == "1,2" else "choose only non-final"
+        with pytest.raises(SystemExit, match=message):
+            gi.main()
+        assert not calls
+        assert set(builds.iterdir()) == {full, middle}
+    else:
+        gi.main()
+        assert [(Path(call[0]), call[1]) for call in calls] == [
+            (full, "Erase 3. Keep title."),
+            (middle, "Erase 1. Keep title."),
+            (builds / "slide-60-build-01.png", "Erase 0. Keep title."),
+        ]
+        assert (builds / "slide-60-build-00.png").read_bytes() == b"x"
+    assert full.read_bytes() == b"approved full"
+    assert middle.read_bytes() == b"approved middle"
+
+
+def test_shift_approved_frames(
+    generate_illustrations, build_expansion_manifest, tmp_path, monkeypatch
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    builds = tmp_path / "illustrations" / "builds"
+    builds.mkdir(parents=True)
+    a, b, c = [builds / f"slide-60-build-{k:02}.png" for k in range(3)]
+
+    def shift(first, direction):
+        monkeypatch.setattr(
+            gi.sys,
+            "argv",
+            ["gen", str(outline), "--shift-frames", "60", str(first), direction],
+        )
+        gi.main()
+
+    with pytest.raises(SystemExit, match="No frames"):
+        shift(0, "up")
+    manifest = tmp_path / "style-explore" / "rendered.json"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text('{"outline_dir": "approved-talk"}', encoding="utf-8")
+    a.write_bytes(b"first")
+    b.write_bytes(b"second")
+    with pytest.raises(SystemExit, match="Clear space"):
+        shift(1, "down")
+    # At the first publication both originals must already be staged. Fail
+    # midway through publication to verify the approved files are recoverable.
+    rename = Path.rename
+    publications = []
+
+    def interrupted_rename(source, target):
+        if target in (b, c):
+            if not publications:
+                assert not a.exists() and not b.exists()
+            publications.append(target)
+            if len(publications) == 2:
+                raise OSError("interrupted publication")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupted_rename)
+        with pytest.raises(OSError, match="interrupted publication"):
+            shift(0, "up")
+    assert (a.read_bytes(), b.read_bytes()) == (b"first", b"second")
+    shift(0, "up")
+    assert not a.exists()
+    assert (b.read_bytes(), c.read_bytes()) == (b"first", b"second")
+    assert build_expansion_manifest.frames_for(builds, 60) == {1: b, 2: c}
+    assert manifest.read_text(encoding="utf-8") == '{"outline_dir": "approved-talk"}'
+    shift(1, "down")
+    assert (a.read_bytes(), b.read_bytes()) == (b"first", b"second")
+    assert set(builds.iterdir()) == {a, b}

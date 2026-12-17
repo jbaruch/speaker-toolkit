@@ -33,11 +33,26 @@ a build talk only on the speaker's explicit request.
 ## Run
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build 5     # one slide
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build all   # all builds
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build 5     # one slide
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build all   # all builds
 ```
 
-Output: `illustrations/builds/slide-NN-build-MM.jpg`.
+Frames land in `illustrations/builds/slide-NN-build-MM.<ext>`.
+
+To prepend an empty scene to slide 5, renumber its outline steps up one and
+add step 0 with an erase instruction that keeps the title. Then run:
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --shift-frames 5 0 up
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build 5 --steps 0
+```
+
+For an insertion at K, shift from K. For a removal, move the obsolete frame
+aside and shift from K+1 down. A comma-separated selection such as
+`--steps 0,2,3` edits only those steps, highest first. Each uses the next
+numbered frame, which must exist or be selected too. Omit the final full step.
+Style exploration's `rendered.json` has no build-frame entries. After rendering,
+regenerate any deck-expansion manifest and expanded notes as shown below.
 
 Lane options are shared with generation; see
 [image-provider-lanes.md](image-provider-lanes.md). Unmasked OpenAI edits can
@@ -127,7 +142,7 @@ structural slide insertion never uses python-pptx, per [deck-editing-rules](../.
 # 1. Emit the build-expansion manifest from the outline + generated frames, and
 #    the whole deck's notes keyed on the expanded deck. notes.json is keyed on
 #    the deck before expansion; each parent's note is split across its frames.
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/build-expansion-manifest.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/build-expansion-manifest.py" \
     outline.yaml illustrations/builds/ --out builds-manifest.json \
     --notes notes.json --notes-out notes-expanded.json
 
