@@ -786,9 +786,9 @@ def _qr_deck_run(
     if specs:
         return [generate_qr._format_qr_spec(slides) for _path, slides in jobs]
     return {
-        slide_number: rects
+        slide_number: [rect for rect, _rotation in replacements]
         for _path, slides in jobs
-        for slide_number, rects, *_placement in slides
+        for slide_number, replacements, *_placement in slides
     }
 
 
@@ -843,6 +843,33 @@ def test_rect_refuses_small_foreign_qr(generate_qr, monkeypatch, tmp_path, capsy
         _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:2,2,1.1,345")
     assert exc.value.code == 1
     assert "would cover a QR" in capsys.readouterr().err
+
+
+def test_mcp_dry_run_refuses_rect_for_uncatalogued_short_url(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, "https://jbaru.ch/this-talk", left=1)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr, monkeypatch, tmp_path, prs, "--dry-run", "--rect", "1:5,2,1.5"
+        )
+    assert exc.value.code == 1
+    assert "slide 1 already has a tracked QR" in capsys.readouterr().err
+
+
+def test_rerun_preserves_each_tracked_qr(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(1)
+    first = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    first.rotation = 345
+    second = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=6)
+    second.top = Inches(2)
+    second.width = second.height = Inches(1.5)
+    second.rotation = 30
+    assert _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, specs=True) == [
+        "1@345:72.00,360.00,144.00,144.00;1@30:432.00,144.00,108.00,108.00"
+    ]
 
 
 def test_rerun_inherits_tracked_rotation(generate_qr, monkeypatch, tmp_path):
@@ -1317,7 +1344,7 @@ def test_insert_qr_via_powerpoint_orchestration(generate_qr, monkeypatch):
     # job slides carry their existing-QR rects (points): slide 1 replaces in place,
     # slide 3 is a new placement; slide 5 likewise new.
     jobs = [
-        ("/q/a.png", [(1, [(100.0, 200.0, 144.0, 144.0)]), (3, [])]),
+        ("/q/a.png", [(1, [((100.0, 200.0, 144.0, 144.0), 0)]), (3, [])]),
         ("/q/b.png", [(5, [])]),
     ]
     generate_qr.insert_qr_via_powerpoint(deck, jobs, "/scripts")
@@ -1381,13 +1408,15 @@ def test_format_qr_spec_new_placement_and_replace(generate_qr):
     assert generate_qr._format_qr_spec([(5, [])]) == "5"
     # One rect → "num:L,T,W,H" (replace in place), 2-decimal points
     assert (
-        generate_qr._format_qr_spec([(12, [(450.0, 80.0, 200.16, 200.16)])])
+        generate_qr._format_qr_spec([(12, [((450.0, 80.0, 200.16, 200.16), 0)])])
         == "12:450.00,80.00,200.16,200.16"
     )
-    # Multiple slides + a duplicate-QR slide (two rects) → flattened, ";"-joined
+    # Multiple slides + a duplicate-QR slide (two rects) → one entry per picture
     assert (
-        generate_qr._format_qr_spec([(12, [(1, 2, 3, 4), (5, 6, 7, 8)]), (38, [])])
-        == "12:1.00,2.00,3.00,4.00,5.00,6.00,7.00,8.00;38"
+        generate_qr._format_qr_spec(
+            [(12, [((1, 2, 3, 4), 0), ((5, 6, 7, 8), 0)]), (38, [])]
+        )
+        == "12:1.00,2.00,3.00,4.00;12:5.00,6.00,7.00,8.00;38"
     )
 
 

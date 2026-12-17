@@ -1528,27 +1528,23 @@ def resolve_target_slide_indices(prs, config, shownotes_url, grids):
 def _format_qr_spec(slide_specs):
     """Encode per-slide insertion targets for the InsertQR macro.
 
-    Each entry is "<1-based num>", optionally followed by
-    ":<rL,rT,rW,rH>[,<rL,rT,rW,rH>...]" giving the rects (POINTS) of existing QR
-    pictures to remove on that slide. The macro deletes those shapes and places
-    the new QR at the FIRST rect (exact in-place replacement, preserving the
-    inherited size); with no rects it places a new QR bottom-right. Entries are
-    joined by ";". A placement override follows the slide number as
-    "@left,top,size,rotation" for new insertions only.
-    "@rotation" alone preserves the first removal rect's dimensions and tilt.
-    Detection is content-based (see find_qr_rects) because the VBA
-    writer can't run PIL — so the chosen geometry travels in this spec.
+    Emit one entry per picture, repeating the slide number for replacements.
+    Rectangles use points and rotations use clockwise degrees. A bare slide
+    number requests bottom-right placement.
     """
     parts = []
-    for num, rects, *placement in slide_specs:
-        target = str(num)
-        if placement and placement[0] is not None:
-            target += "@" + ",".join(f"{value:.15G}" for value in placement[0])
-        if rects:
-            flat = ",".join(f"{v:.2f}" for rect in rects for v in rect)
-            parts.append(f"{target}:{flat}")
+    for num, replacements, *placement in slide_specs:
+        if replacements:
+            for rect, rotation in replacements:
+                angle = f"@{rotation:.15G}" if rotation else ""
+                geometry = ",".join(f"{value:.2f}" for value in rect)
+                parts.append(f"{num}{angle}:{geometry}")
+        elif placement and placement[0] is not None:
+            parts.append(
+                f"{num}@" + ",".join(f"{value:.15G}" for value in placement[0])
+            )
         else:
-            parts.append(target)
+            parts.append(str(num))
     return ";".join(parts)
 
 
@@ -1562,7 +1558,7 @@ def insert_qr_via_powerpoint(deck_path, jobs, scripts_dir):
     slide has none). macOS + Microsoft PowerPoint only.
 
     jobs: list of (png_path, slide_specs) — one per QR color variant, where
-    slide_specs contains (1-based slide number, removal rects, optional placement).
+    slide_specs contains (1-based slide number, (rect, rotation) pairs, optional placement).
     Each variant is a separate InsertQR pass; the deck is threaded through
     uniquely-named intermediates (PowerPoint keys open decks by filename) and the
     final result is moved back to deck_path.
@@ -2058,14 +2054,13 @@ def _publish(
             )
         )
         print(f"Target slides: {[i + 1 for i in slide_indices]}")
-        qr_rects_by_idx = {}
-        placements = overrides.copy()
+        replacements_by_idx = {}
         for idx, slide in enumerate(prs.slides):
             tracked, foreign = _split_qr_shapes(slide, grids)
             if idx in slide_indices:
-                qr_rects_by_idx[idx] = [_points_rect(shape) for shape in tracked]
-                if tracked and tracked[0].rotation:
-                    placements[idx] = (tracked[0].rotation,)
+                replacements_by_idx[idx] = [
+                    (_points_rect(shape), shape.rotation) for shape in tracked
+                ]
             if foreign:
                 print(
                     f"WARNING: slide {idx + 1} keeps {len(foreign)} QR(s) that encode "
@@ -2103,7 +2098,7 @@ def _publish(
             qr_fg = choose_fg_color(qr_bg)
             slide_colors[idx] = (qr_bg, qr_fg)
             placement = (
-                "replace in place" if qr_rects_by_idx[idx] else "new (bottom-right)"
+                "replace in place" if replacements_by_idx[idx] else "new (bottom-right)"
             )
             if idx in overrides:
                 placement = f"--rect {overrides[idx]} (points, degrees)"
@@ -2145,7 +2140,7 @@ def _publish(
                     (
                         qr_path,
                         [
-                            (i + 1, qr_rects_by_idx[i], placements.get(i))
+                            (i + 1, replacements_by_idx[i], overrides.get(i))
                             for i in indices
                         ],
                     )

@@ -10,7 +10,7 @@
 #     basePath     deck to read (uniquely-named copy; base/out must not collide)
 #     outPath      where to write the COPY with the QR inserted
 #     qr.png       the (pre-generated, color-matched) QR PNG
-#     slidesSpec   ";"-joined per-slide entries "<num>[:<rL,rT,rW,rH>,...]" — the
+#     slidesSpec   ";"-joined picture entries "<num>[@rotation][:L,T,W,H]" — the
 #                  rects (points) of existing QRs to replace; see InsertQR. e.g.
 #                  "12:450.00,80.00,200.16,200.16;38"
 #

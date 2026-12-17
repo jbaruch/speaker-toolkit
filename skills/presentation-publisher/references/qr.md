@@ -25,11 +25,21 @@ this action explicitly. Follow the provider/domain choices below:
 **MCP path (preferred when Bitly or Rebrandly MCP server is installed):**
 - Bitly MCP: `npx @bitly/mcp` — covers link creation, update, QR, and analytics
 - Rebrandly MCP: see rebrandly.com MCP documentation
-- First run `generate-qr.py` with `--dry-run` and the same deck, `--slides` and
-  `--rect` arguments. It runs the placement and collision preflight without
-  provider calls or deck writes; stop on a nonzero exit.
-- Only then create or update the short link via MCP tools, and pass the resolved
-  URL to the real `generate-qr.py` run via `--short-url`
+- For an update, inspect the existing link read-only and use its exact short
+  URL. For creation, confirm the domain decision ([§8](qr-generation-rules.md#8-first-short-link--ask--save-the-custom-domain)) and use
+  `https://<domain>/<talk_slug>`. The confirmed slug is the Bitly custom
+  back-half or Rebrandly slashtag. Use `publishing_process.qr_code.bitly_domain`
+  (`null` means `bit.ly`) or `publishing_process.qr_code.rebrandly_domain`
+  (`null` means the provider default). Resolve any uncertain domain or URL
+  through a read-only MCP lookup. Stop if the exact slug URL cannot be known
+  before mutation.
+- Run `generate-qr.py` with `--dry-run --short-url SHORT_URL` using that exact
+  prospective URL and the same deck, `--talk-slug`, `--shownotes-url`, `--slides`
+  and `--rect` arguments as the real run. This identifies existing QRs even
+  without a catalog record. Stop on a nonzero exit.
+- Only after success, create or update that link via MCP. Verify the returned
+  URL matches the preflight URL before running the same command without
+  `--dry-run`. Stop on a mismatch.
 - `--shownotes-url` is ALWAYS required — it is the canonical redirect target the
   catalog records. Passing only the short URL would make the record claim the
   short link redirects to itself
