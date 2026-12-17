@@ -3,10 +3,14 @@
 
 The manifest is produced by `apply-illustrations-to-deck.py --backgrounds-out`:
 
-    {"backgrounds": {"<1-based slide #>": "/abs/image", ...}}
+    {"schema_version": 1, "layout_graphics": "hide"|"show",
+     "backgrounds": {"<1-based slide #>": "/abs/image", ...}}
 
+Legacy unversioned manifests default to ``show`` when the setting is absent.
+A leading ``layout_graphics=hide|show`` token is always emitted.
 The spec string consumed by the ApplyBackgrounds VBA macro is
-`<#>=<path>;<#>=<path>...`, sorted by slide number. Paths may not contain the
+`layout_graphics=hide|show;<#>=<path>;<#>=<path>...`, sorted by slide number.
+Paths may not contain the
 `;` or `=` delimiters. This deterministic conversion is split out of
 `apply-backgrounds.sh` so it can be unit-tested (the VBA side cannot run in CI).
 
@@ -20,18 +24,37 @@ from pathlib import Path
 
 
 def manifest_to_spec(manifest: object) -> str:
-    """Return the `#=path;#=path` spec for ApplyBackgrounds, sorted by slide #.
+    """Return the ApplyBackgrounds spec with a graphics token and sorted slides.
 
     Raises ValueError (with an actionable message) on any malformed input: a
     non-object manifest, a non-object `backgrounds`, an empty manifest, a
     non-integer slide key, a non-string path, or a path containing a `;`/`=`
-    delimiter (which would corrupt the spec the macro parses).
+    delimiter (which would corrupt the spec the macro parses), an unsupported
+    version, or an invalid graphics setting.
     """
     if not isinstance(manifest, dict):
         raise ValueError(
             "manifest must be a JSON object like "
             '{"backgrounds": {"<slide #>": "/abs/image", ...}}'
         )
+    if "schema_version" in manifest:
+        version = manifest["schema_version"]
+        if type(version) is not int or version != 1:
+            raise ValueError(
+                f"unsupported backgrounds manifest schema_version {version!r} "
+                "(expected integer 1 or an unversioned legacy manifest). "
+                "Regenerate it with apply-illustrations-to-deck.py --backgrounds-out "
+                "from the same toolkit release as this reader."
+            )
+        layout_graphics = manifest.get("layout_graphics")
+    else:
+        layout_graphics = manifest.get("layout_graphics", "show")
+    if layout_graphics not in ("hide", "show"):
+        raise ValueError(
+            "manifest 'layout_graphics' must be 'hide' or 'show', "
+            f"got {layout_graphics!r}"
+        )
+
     backgrounds = manifest.get("backgrounds", {})
     if not isinstance(backgrounds, dict):
         raise ValueError(
@@ -54,7 +77,7 @@ def manifest_to_spec(manifest: object) -> str:
                 pass
         raise ValueError(f"slide key {key!r} is not an integer")
 
-    tokens = []
+    tokens = [f"layout_graphics={layout_graphics}"]
     for key in sorted(backgrounds, key=slide_num):
         path = backgrounds[key]
         if not isinstance(path, str):

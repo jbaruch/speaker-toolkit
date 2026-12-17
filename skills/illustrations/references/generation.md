@@ -288,8 +288,21 @@ The script:
    `builds:` block.
 
 Then set the FULL-slide backgrounds via the real PowerPoint app, so each
-illustration becomes the slide BACKGROUND FILL (covered by the layout's
-halftone-dot overlay) and survives — a python-pptx round-trip would drop it.
+illustration becomes the slide BACKGROUND FILL and survives — a python-pptx
+round-trip would drop it. The template halftone stays hidden unless you pass
+`--layout-graphics show`. This requires a standard deck with at least one slide
+with `safe_zone`, a non-empty `image_prompt`, and no builds.
+
+`apply-illustrations-to-deck.py` owns and writes the backgrounds manifest.
+Version 1 contains the integer `schema_version: 1`, explicit
+`layout_graphics` (`hide` by default or `show`), and a `backgrounds` object
+mapping 1-based slide numbers to absolute image paths.
+`backgrounds-manifest-to-spec.py` reads version 1 and legacy unversioned
+manifests. Legacy manifests with no `layout_graphics` keep the layout graphics
+visible. An explicit setting is honored on either version. The reader exits 1
+for any other schema version. Regenerate the manifest with
+`apply-illustrations-to-deck.py --backgrounds-out` from the reader's toolkit release.
+
 Run this as the FINAL write of the build, AFTER speaker notes are injected:
 
 ```bash

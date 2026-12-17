@@ -9,7 +9,9 @@ Read the template path from `speaker-profile.json → infrastructure.template_pp
 The deck is built by the real PowerPoint app from a flat op sequence: `BuildDeck`
 opens a uniquely-named COPY of the template (for its custom layouts + masters),
 deletes the template's demo slides, then creates every slide from the ops and
-saves the output. You emit the ops while walking the outline (Walk the Outline below), then
+saves the output. Each new slide has no transition (`ppEffectNone`, including
+the master the template faded through black) and does not show layout graphics
+(halftone texture, slide number, footer, date). You emit the ops while walking the outline (Walk the Outline below), then
 validate and build:
 
 ```bash
@@ -55,7 +57,10 @@ For FULL and IMG+TXT slides, emit only the slide structure (layout, `TITLE`,
 `FOOTER`) and **omit the `IMAGE` op** — the slide is left without a picture
 shape. The illustrations skill fills it in the post-build apply pass: FULL slides
 get a slide BACKGROUND FILL (set by the PowerPoint `apply-backgrounds.sh` pass,
-so the layout's halftone-dot overlay covers them); IMG+TXT slides get a
+which a python-pptx save would drop). Layout graphics stay hidden unless
+`apply-illustrations-to-deck.py` was run with `--layout-graphics show`, which
+writes `layout_graphics` on the backgrounds manifest. Poster-theatrical decks
+always hide those graphics. IMG+TXT slides get a
 left-column picture shape via `apply-illustrations-to-deck.py`.
 
 When `outline.yaml`'s `style_anchor.composition` is `poster-theatrical`, also
@@ -87,7 +92,7 @@ order:
    ```
 
    Expansion replaces each parent slide with its build frames as full-bleed
-   slides and renumbers every later slide, so notes, backgrounds, and QR key on
+   slides. Each frame has no transition and hidden layout graphics. It renumbers every later slide, so notes, backgrounds, and QR key on
    the POST-expansion deck. `notes-expanded.json` is already keyed that way:
    each parent's note is split at its `[BUILD NN]` cue lines, one segment per
    frame (per `skills/illustrations/references/builds.md`), and every other note
