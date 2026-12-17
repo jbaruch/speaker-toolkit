@@ -35,6 +35,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", type=Path)
     args = parser.parse_args()
+    unreadable = (
+        f"ffprobe could not read {args.recording}. Supply a readable recording."
+    )
     try:
         result = subprocess.run(
             [
@@ -45,19 +48,39 @@ def main() -> int:
                 "format=format_name:format_tags=major_brand:stream=codec_type,codec_name:stream_disposition=attached_pic",
                 "-of",
                 "json",
-                str(args.recording.resolve()),
+                str(args.recording.absolute()),
             ],
             stdout=subprocess.PIPE,
             check=True,
             timeout=60,
         )
         allowed = passthrough(json.loads(result.stdout))
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}))
-        print(str(exc), file=sys.stderr)
-        return 1
-    print(json.dumps({"ok": True, "passthrough": allowed}))
-    return 0
+    except FileNotFoundError:
+        error = "ffprobe is missing. Install ffmpeg (ffprobe) and rerun."
+    except subprocess.TimeoutExpired:
+        error = (
+            f"ffprobe timed out reading {args.recording}. Check that the file is "
+            "readable and downloaded locally, then rerun."
+        )
+    except OSError as exc:
+        error = f"Could not run ffprobe ({exc}). Check that ffprobe is executable."
+    except (
+        subprocess.CalledProcessError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        error = unreadable
+    except ValueError as exc:
+        error = str(exc)
+    else:
+        print(json.dumps({"ok": True, "passthrough": allowed}))
+        return 0
+    print(json.dumps({"ok": False, "error": error}))
+    print(error, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

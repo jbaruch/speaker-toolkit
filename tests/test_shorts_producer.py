@@ -8,11 +8,13 @@ Pillow. Apple Vision and the word transcriber are the platform-bound layer
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import shlex
 import sys
 from pathlib import Path
 import subprocess
+from threading import Thread
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFont
@@ -25,6 +27,7 @@ plan_mod = _import_script(str(SCRIPTS / "shorts_plan.py"), "shorts_plan")
 render_mod = _import_script(str(SCRIPTS / "render-short.py"), "render_short")
 verify_mod = _import_script(str(SCRIPTS / "verify-short.py"), "verify_short")
 prepare_mod = _import_script(str(SCRIPTS / "prepare-clip.py"), "prepare_clip")
+probe_mod = _import_script(str(SCRIPTS / "probe-recording.py"), "probe_recording")
 
 WORDS = "this is a short test of the caption highlight in the render".split()
 
@@ -81,9 +84,11 @@ AAC = _format("aac", "none", "mp4a", "m4a", abr=64)
     ],
 )
 def test_recording_download_formats(step, tmp_path, formats, expected):
+    command = _download_command(step, tmp_path, formats)
+    assert "--abort-on-unavailable-fragments" in command
     result = subprocess.run(
         [
-            *_download_command(step, tmp_path, formats),
+            *command,
             "--simulate",
             "--print",
             "%(format_id)s %(ext)s",
@@ -102,6 +107,66 @@ def _make_media(path, *options):
         check=True,
         timeout=30,
     )
+
+
+@pytest.mark.parametrize("step", [4, 6])
+def test_recording_download_aborts_on_a_forbidden_fragment(step, tmp_path):
+    segment = tmp_path / "segment.ts"
+    _make_media(
+        segment,
+        "-f",
+        "lavfi",
+        "-i",
+        "color=s=32x32",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+    )
+    media = segment.read_bytes()
+    playlist = (
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+        b"#EXTINF:0.2,\nfirst.ts\n#EXTINF:0.2,\nforbidden.ts\n"
+        b"#EXTINF:0.2,\nlast.ts\n#EXT-X-ENDLIST\n"
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/forbidden.ts":
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(playlist if self.path == "/talk.m3u8" else media)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/talk.m3u8"
+            formats = [dict(COMBINED, protocol="m3u8_native", url=url)]
+            result = subprocess.run(
+                [
+                    *_download_command(step, tmp_path, formats),
+                    "--fragment-retries",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert result.returncode == 1
+    assert "HTTP Error 403" in result.stderr
+    assert not (tmp_path / "download.mp4").exists()
 
 
 def test_merger_keeps_only_separate_audio(tmp_path):
@@ -175,6 +240,41 @@ def test_recording_probe(tmp_path, ext, video, audio, expected):
     else:
         assert result.returncode == 0
         assert report == {"ok": True, "passthrough": expected}
+
+
+@pytest.mark.parametrize(
+    ("failure", "remedy"),
+    [
+        (FileNotFoundError(), "Install ffmpeg (ffprobe) and rerun."),
+        (PermissionError(), "Check that ffprobe is executable."),
+        (
+            subprocess.TimeoutExpired("ffprobe", 60),
+            "source.mp4. Check that the file is readable and downloaded locally",
+        ),
+        (
+            subprocess.CalledProcessError(1, "ffprobe"),
+            "source.mp4. Supply a readable recording.",
+        ),
+        (None, "source.mp4. Supply a readable recording."),
+    ],
+    ids=["missing", "not-executable", "timeout", "nonzero-exit", "invalid-json"],
+)
+def test_recording_probe_failures_say_how_to_recover(
+    monkeypatch, capsys, failure, remedy
+):
+    def run(*args, **kwargs):
+        if failure is not None:
+            raise failure
+        return SimpleNamespace(stdout=b"invalid JSON")
+
+    monkeypatch.setattr(sys, "argv", ["probe-recording.py", "source.mp4"])
+    monkeypatch.setattr(probe_mod.subprocess, "run", run)
+    assert probe_mod.main() == 1
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["ok"] is False
+    assert remedy in report["error"]
+    assert captured.err.strip() == report["error"]
 
 
 @pytest.fixture(autouse=True)

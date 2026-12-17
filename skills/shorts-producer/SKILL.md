@@ -39,31 +39,29 @@ diagnostics on stderr, exits 2 on a usage error, and on a refusal prints
 
 ## Step 1 — Resolve the interpreter
 
-Set `host_python` to the host's explicit absolute Python 3 interpreter path.
-Use it only to run the vault owner's bootstrap read.
+Set `host_python` to the absolute path of a Python 3.10+ interpreter and
+run the shared runtime resolver.
 
 ```bash
-"{host_python}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" "<vault_root>/tracking-database.json"
+"{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --database "<vault_root>/tracking-database.json" --read-only --lane source-video --include-database
 ```
 
-From the successful JSON report, take the absolute `database_path`, its
-parent as `vault_root`, the `sha256`, and `python_path` from the absolute path in
-`database.config.python_path`. Immediately repeat the read with that interpreter.
+On success, take `database` as `database_path`, along with `vault_root` and
+`python_path` from the JSON. Use `python_path` for toolkit commands below.
 
-```bash
-"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" "<database_path>"
-```
-
-Require the same database path and SHA-256. If the generation changed,
-restart Step 1. If either read fails or the configured interpreter is missing,
-relative or unusable, report the error and direct the user to vault-ingress
-Step 1 for repair. Use the verified second report in Step 2 and `python_path`
-for every toolkit command below.
+On `host_interpreter_unsupported`, select a supported `host_python` and retry.
+On `database_generation_conflict` or `database_mismatch`, retry once after
+vault sync settles. For other refusals, read the
+[repair contract](../vault-ingress/references/runtime-repair.md) and invoke
+`Skill(skill: "vault-ingress")` with repair-only
+`runtime_repair: {reason_code, lane, database}`, using the refusal's
+`reason_code` and `database` and the lane passed to the resolver. Rerun after
+repair. If the retry refuses, report its error and finish.
 
 ## Step 2 — Read the talk
 
-Find the talk the user named in `database.talks[]`. It must have `status`
-`processed`; otherwise finish here and tell the user to process it with
+Find the talk the user named in the resolver's `tracking_database.talks[]`.
+It must have `status` `processed`; otherwise finish here and tell the user to process it with
 `Skill(skill: "vault-ingress")` first. Note `filename`, `title`, `conference`,
 `video_url`, `shownotes_url`, `slides_local_path`, `pattern_observations`,
 `humor_postmortem` and `verbatim_examples`, the matching `qr_codes[]` entry
@@ -109,21 +107,20 @@ If neither a local recording nor `video_url` is available, ask the user for
 the recording and finish here. Use the local recording if available. Create
 `<work_dir>` at the absolute path obtained by expanding
 `~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/`. Without a
-local recording, download `video_url` at the highest resolution offered up
-to 2160p, with any video codec and the best audio.
+local recording, rerun the Step 1 resolver against `<database_path>` with
+`--lane youtube-download`, dropping `--include-database`. Use the same refusal
+handling. Download `video_url` with the returned `python_path` at the highest
+resolution offered up to 2160p, with any video codec and the best audio.
 
 ```bash
-"{python_path}" -m yt_dlp --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
+"{python_path}" -m yt_dlp --abort-on-unavailable-fragments --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
 ```
 
 Use the final path printed by yt-dlp after it exits successfully. If the
-download stops with HTTP 403, invoke the vault-ingress
-[runtime repair](../vault-ingress/references/runtime-repair.md) with
-`reason_code=runtime_lane_unavailable`, lane `youtube-download`, and
-`database` set to the verified absolute database path. Install the toolkit
-requirements into the configured interpreter to restore the yt-dlp version
-pinned in the toolkit's `pyproject.toml`. After repair, retry once in the same
-work folder to resume the download. Report a remaining failure and finish here.
+download fails, report the error and finish. For HTTP 403, say the server
+rejected the download and the vault's pinned yt-dlp may need a reviewed
+pin update. Tell the user to rerun after updating to resume the partial
+download in the same work folder.
 
 Probe the local or downloaded recording.
 
@@ -159,12 +156,12 @@ ffmpeg; finish here and say so. Proceed immediately to Step 6.
 Set `<work_dir>` to the expanded absolute path of
 `~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/` and create it.
 If neither a local recording nor `video_url` is available, ask the user for a
-local recording and finish here. Use the local recording if supplied. Otherwise
-download the highest resolution offered up to 2160p, with any video codec and
-the best audio. The face crop is cut from this file.
+local recording and finish here. Use the local recording if supplied. Otherwise,
+follow Step 4's download preflight and download the highest resolution offered
+up to 2160p, with any video codec and the best audio.
 
 ```bash
-"{python_path}" -m yt_dlp --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
+"{python_path}" -m yt_dlp --abort-on-unavailable-fragments --format-sort-force -S "height:2160" -f "bv*[height<=2160]+ba/b[height<=2160]/bv[height<=2160]" --audio-multistreams --postprocessor-args "Merger+ffmpeg_o:-map -0:a?" --merge-output-format "mp4/mkv" --print after_move:filepath --progress -o "<work_dir>/download.%(ext)s" "<video_url>"
 ```
 
 Use the final path printed by yt-dlp after it exits successfully. On failure,

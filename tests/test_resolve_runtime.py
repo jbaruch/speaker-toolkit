@@ -116,6 +116,17 @@ def test_the_documented_symlinked_locator_resolves_the_configured_interpreter(
     assert len(payload["database_sha256"]) == 64
 
 
+def test_source_video_can_return_the_verified_tracking_database(tmp_path):
+    database = _database(tmp_path, python_path=sys.executable)
+    code, payload, stderr = _resolve(
+        database, "--read-only", "--lane", "source-video", "--include-database"
+    )
+    assert code == 0, stderr
+    assert payload["lane"] == "source-video"
+    assert payload["database"] == str(database)
+    assert payload["tracking_database"] == json.loads(database.read_text())
+
+
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_an_absent_or_blank_python_path_is_refused(tmp_path, value):
     vault = tmp_path / "vault"
