@@ -21,7 +21,7 @@ locator. A handoff without `database` names no target: report that and finish.
 | `owner_read_failed`, `runtime_probe_failed`, `vault_root_invalid`, `resolver_failed` | none: report the resolver's `error` to the speaker; it carries the owner's remedy when `owner_code` is present |
 
 Confirm an interpreter repair with the lane the handoff names. For shorts,
-`core` checks the interpreter used to read the vault and `youtube-download`
+`core` checks the interpreter used to read the vault and `youtube-download-module`
 checks the interpreter's `python -m yt_dlp` invocation.
 
 ```bash

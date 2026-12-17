@@ -340,7 +340,7 @@ def test_download_requires_option_and_cleanup_precedes_admission(
         "core",
         "source-media",
         "speech-calibration",
-        "youtube-download-console",
+        "youtube-download",
     )
 
 

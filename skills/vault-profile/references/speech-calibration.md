@@ -25,7 +25,7 @@ selected cohort. Repeat `--demo-mode` for explicitly confirmed catalog mode IDs.
 `--as-of` accepts an explicit timezone-aware observation timestamp for replay.
 
 The script requires `core,source-media,speech-calibration` for `--run`, plus
-`youtube-download-console` when enabled. `check-runtime.py` owns the lane requirements.
+`youtube-download` when enabled. `check-runtime.py` owns the lane requirements.
 Missing configured runtime is a global refusal, never a fallback interpreter or
 automatic installation. Global model/dependency and scratch-cleanup failures
 abort without a candidate; source-specific acquisition failures remain exclusions.

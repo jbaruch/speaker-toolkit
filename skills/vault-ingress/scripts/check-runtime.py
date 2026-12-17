@@ -60,11 +60,11 @@ LANE_REQUIREMENTS: dict[str, dict[str, dict[str, str]]] = {
         },
         "commands": {},
     },
-    "youtube-download": {
+    "youtube-download-module": {
         "modules": {"yt-dlp": "yt_dlp", "psutil": "psutil"},
         "commands": {},
     },
-    "youtube-download-console": {
+    "youtube-download": {
         "modules": {"psutil": "psutil"},
         "commands": {"yt-dlp": "yt-dlp"},
     },

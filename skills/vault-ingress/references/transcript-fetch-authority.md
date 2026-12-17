@@ -131,7 +131,7 @@ Run against a talk whose caption track is disabled, on Apple Silicon with the
 `whisper` extra installed. First require the configured runtime:
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" --lanes core,whisper,youtube-download-console --require-lanes core,whisper,youtube-download-console
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" --lanes core,whisper,youtube-download --require-lanes core,whisper,youtube-download
 ```
 
 1. `"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" {youtube_id} --out /tmp/{youtube_id}.txt --method whisper --existing-source unknown`

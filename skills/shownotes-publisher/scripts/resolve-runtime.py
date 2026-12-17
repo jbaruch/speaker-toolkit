@@ -396,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--lane",
-        choices=("core", "outline", "source-video", "youtube-download"),
+        choices=("core", "outline", "source-video", "youtube-download-module"),
         default=REQUIRED_LANE,
         help="Require the selected toolkit runtime lane",
     )

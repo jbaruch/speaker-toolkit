@@ -108,7 +108,7 @@ the recording and finish here. Use the local recording if available. Create
 `<work_dir>` at the absolute path obtained by expanding
 `~/Library/Caches/speaker-toolkit/shorts/<talk filename stem>/`. Without a
 local recording, rerun the Step 1 resolver against `<database_path>` with
-`--lane youtube-download`, dropping `--include-database`. Use the same refusal
+`--lane youtube-download-module`, dropping `--include-database`. Use the same refusal
 handling. Download `video_url` with the returned `python_path` at the highest
 resolution offered up to 2160p, with any video codec and the best audio.
 

@@ -408,11 +408,11 @@ def test_lane_requirements_match_the_configured_interpreter_contract() -> None:
     }
     assert requirements["google-drive"]["modules"] == {"gdown": "gdown"}
     assert requirements["captions"]["commands"] == {}
-    assert requirements["youtube-download"] == {
+    assert requirements["youtube-download-module"] == {
         "modules": {"yt-dlp": "yt_dlp", "psutil": "psutil"},
         "commands": {},
     }
-    assert requirements["youtube-download-console"] == {
+    assert requirements["youtube-download"] == {
         "modules": {"psutil": "psutil"},
         "commands": {"yt-dlp": "yt-dlp"},
     }
@@ -537,18 +537,16 @@ def test_ytdlp_module_and_console_lanes_check_their_own_entry_points(
 
     monkeypatch.setattr(check_runtime, "_probe_module", probe)
     report = check_runtime.build_report(
-        ("youtube-download-console",), ("youtube-download",)
+        ("youtube-download",), ("youtube-download-module",)
     )
     assert report["ok"] is module_available
-    assert report["lanes"]["youtube-download"]["modules"] == {
+    assert report["lanes"]["youtube-download-module"]["modules"] == {
         "yt-dlp": module_available,
         "psutil": True,
     }
-    assert report["lanes"]["youtube-download-console"]["available"] is (
-        not module_available
-    )
+    assert report["lanes"]["youtube-download"]["available"] is (not module_available)
     assert report["blocking_lanes"] == (
-        [] if module_available else ["youtube-download"]
+        [] if module_available else ["youtube-download-module"]
     )
 
 
@@ -561,13 +559,13 @@ def test_unresolvable_ytdlp_degrades_the_download_lane(monkeypatch) -> None:
     )
     monkeypatch.setattr(check_runtime, "resolve_ytdlp", missing)
 
-    report = check_runtime.build_report(("youtube-download-console",), ("core",))
-    lane = report["lanes"]["youtube-download-console"]
+    report = check_runtime.build_report(("youtube-download",), ("core",))
+    lane = report["lanes"]["youtube-download"]
 
     assert lane["available"] is False
     assert lane["missing_commands"] == ["yt-dlp"]
     assert lane["command_failures"] == {"yt-dlp": {"reason": "ytdlp_not_found"}}
-    assert report["degraded_lanes"] == ["youtube-download-console"]
+    assert report["degraded_lanes"] == ["youtube-download"]
 
 
 # A probe that never answered is not a missing module (#444).

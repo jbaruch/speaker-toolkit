@@ -154,16 +154,15 @@ boundary and the persisted-evidence freshness check map that trusted root to
 storage while still rejecting every descendant symlink/reparse redirect. Trusted-root bindings retain the directory
 object's stable identity and policy attributes, not mutable child-content size or
 timestamps; PDF and PPTX leaf generations remain exact. The checker emits report
-schema v3. It checks module and command availability. `pyproject.toml` owns the
-version pins. Generic audio/video acquisition uses `source-media`;
+schema v3. It checks that each module imports and each command resolves, not
+which version is installed; `pyproject.toml` is the only place versions are
+pinned. Generic audio/video acquisition uses `source-media`;
 its runtime and owner boundaries are documented in
 [Bounded Local-Media Acquisition](local-media-acquisition.md).
-Use `youtube-download` for callers that run `"{python_path}" -m yt_dlp`.
-The lane requires psutil and a successful `"{python_path}" -m yt_dlp --version`
-run. The v3 report records yt-dlp under
-`modules`. Audio acquisition through the console script uses
-`youtube-download-console`, which requires psutil and records yt-dlp under
-`commands` using the acquisition owner's executable resolution.
+The `youtube-download` lane also requires psutil and resolves `yt-dlp`
+from the configured interpreter before PATH. Shorts use the separate
+`youtube-download-module` lane, which requires psutil and records yt-dlp under
+`modules` after probing `"{python_path}" -m yt_dlp --version`.
 A missing optional lane is reported as degraded and must not erase a healthy
 transcript or alternate slide lane.
 Require a lane before using it, for example `--require-lanes core,pdf`. Remote
@@ -174,7 +173,7 @@ and filelock, plus `ffmpeg` and `ffprobe`; local Whisper needs `mlx-whisper`, ps
 markdown-authored deck needs that deck's own tool, one lane per flavor (see
 [markdown-decks.md](markdown-decks.md)).
 Inspect those with the checker's `google-drive`, `captions`,
-`youtube-download-console`, `pdf-render`, `video`, `whisper`, and `markdown-deck-*`
+`youtube-download`, `pdf-render`, `video`, `whisper`, and `markdown-deck-*`
 lanes as selected talks
 require; use `source-video` for evidence over an already-preserved recording and
 `video` for frame extraction. Each lane is independent: a failed optional
