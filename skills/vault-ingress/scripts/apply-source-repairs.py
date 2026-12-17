@@ -38,6 +38,7 @@ from ingress_contract import (
     LOCAL_ARTIFACT_FIELDS,
     REMOTE_ACQUISITION_FIELDS,
 )
+from pattern_evidence import PatternEvidenceError, validate_registered_video_locator
 from pptx_catalog_assessment import pptx_identity_inputs_fingerprint
 from pptx_talk_identity import clear_pptx_identity_assessments
 from tracking_database import (
@@ -375,6 +376,18 @@ def execute(
         raise SourceRepairError(str(exc)) from exc
     plan, _ = load_object(plan_path, "repair plan")
     repairs = validate_plan(plan)
+    for repair in repairs:
+        set_values = repair.get("set", {})
+        for field in ("video_local_path", "video_path"):
+            if field in set_values:
+                try:
+                    validate_registered_video_locator(
+                        database_snapshot.path.parent,
+                        set_values[field],
+                        label=f"{repair['filename']}.{field}",
+                    )
+                except PatternEvidenceError as exc:
+                    raise SourceRepairError(str(exc)) from exc
     cleared_decks: list[str] = []
     repaired, changes = build_repaired_database(
         database, repairs, cleared_decks=cleared_decks

@@ -50,6 +50,7 @@ from artifact_supervisor import (
     WorkerRequest,
     WorkerResult,
     _PipeDrainer,
+    _load_psutil,
     isolate_protocol_output,
     read_worker_request,
     run_authenticated_worker,
@@ -715,6 +716,23 @@ def _run_bounded_metadata_worker(
     if (trusted_root is None) != (receipt.root_generation is None):
         raise _failure("video_probe_malformed_result")
     return receipt
+
+
+def validate_video_locator_metadata(artifact: Path, *, trusted_root: Path) -> None:
+    """Check descendant links without requiring the recording to be present."""
+    # Check before launch so cleanup cannot mask a missing monitor dependency.
+    try:
+        _load_psutil()
+    except SupervisorError as exc:
+        raise _failure("video_dependency_unavailable", details=exc.details) from exc
+    try:
+        _run_bounded_metadata_worker(
+            artifact, trusted_root=trusted_root, deadline_monotonic=None
+        )
+    except VideoEvidenceError as exc:
+        # Missing recordings remain the responsibility of the availability probe.
+        if exc.details.get("failure_kind") != "missing":
+            raise
 
 
 def _probe_generation_singleflight(

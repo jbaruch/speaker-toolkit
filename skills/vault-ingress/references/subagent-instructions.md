@@ -196,7 +196,9 @@ text.
   IDs and builds YouTube URLs, and no script here acquires from another
   provider. Do not hand-place a file to work around that — a talk published
   elsewhere takes the pre-registered lane instead. Register the recording on
-  the talk as `video_local_path` and set `slide_source` from the deck you
+  the talk as `video_local_path` using the
+  [vault-relative registration workflow](bootstrap-and-preflight.md).
+  Set `slide_source` from the deck you
   actually have (`pdf`, `both`, or `pptx`). The bounded video owner validates
   that recording and reports `source_video_artifact_missing` /
   `_unavailable` / `_unreadable` against it, so the check stays a script's,

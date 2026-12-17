@@ -74,6 +74,7 @@ from video_evidence import (
     VideoArtifactProbe,
     VideoEvidenceAssessment,
     VideoEvidenceError,
+    validate_video_locator_metadata,
     validate_video_source_receipt,
     video_source_receipt_lineage_drift,
 )
@@ -492,6 +493,11 @@ def _resolve_local_video_artifact(
     suffixes: frozenset[str] = _VIDEO_SUFFIXES,
 ) -> Path:
     """Resolve one video locator lexically; the bounded probe owns leaf I/O."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise PatternEvidenceError(f"{label} must be valid UTF-8") from exc
     return _resolve_local_bounded_artifact(
         trusted_root,
         value,
@@ -499,6 +505,56 @@ def _resolve_local_video_artifact(
         label=label,
         canonicalize_root=True,
     )
+
+
+def validate_registered_video_locator(
+    vault_root: str | Path, value: object, *, label: str
+) -> None:
+    """Validate an owner-declared locator without opening the recording."""
+    locator_remedy = (
+        "Place a copy of the recording (e.g. 720p) under the vault's "
+        "recordings/ directory and register the vault-relative path."
+    )
+    try:
+        candidate = _resolve_local_video_artifact(vault_root, value, label=label)
+    except PatternEvidenceError as exc:
+        raise PatternEvidenceError(f"{exc}. {locator_remedy}") from exc
+    try:
+        validate_video_locator_metadata(
+            candidate, trusted_root=_canonical_video_root(vault_root)
+        )
+    except VideoEvidenceError as exc:
+        failure_kind = exc.details.get("failure_kind")
+        if exc.reason_code == "video_artifact_unavailable" and failure_kind in (
+            "root_escape",
+            "symlink_or_reparse",
+        ):
+            raise PatternEvidenceError(
+                f"{label}: {failure_kind}. {locator_remedy}"
+            ) from exc
+        if exc.reason_code == "video_dependency_unavailable":
+            dependency = exc.details.get("dependency")
+            raise PatternEvidenceError(
+                f"{label}: {_video_failure_reason(exc)} ({dependency}). "
+                "Run check-runtime.py --lanes core,source-video "
+                "--require-lanes core,source-video and repair the failed lane."
+            ) from exc
+        remedy = {
+            "missing": "Place the recording at that vault-relative path, or "
+            "register the path where it already is.",
+            "not_regular": "Point the locator at a regular video file, not a "
+            "directory or special file.",
+            "io": "Check that the file is readable by this user (permissions, "
+            "hydrated if cloud-backed) and retry.",
+        }.get(
+            failure_kind if isinstance(failure_kind, str) else "",
+            "Retry; if it fails again, run check-runtime.py --lanes "
+            "core,source-video --require-lanes core,source-video and repair the "
+            "failed lane.",
+        )
+        raise PatternEvidenceError(
+            f"{label}: {failure_kind or _video_failure_reason(exc)}. {remedy}"
+        ) from exc
 
 
 def _sha256_file(path: Path, *, refuse_dataless: bool = False) -> str:

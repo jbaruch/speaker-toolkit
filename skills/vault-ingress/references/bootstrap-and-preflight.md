@@ -516,7 +516,18 @@ If shownotes reported a source conflict for a selected talk, add
 `--candidates-from "{scan_report_path}"` to that same command.
 
 Only after that human review, write a source-repair plan containing supported
-facts and exact old-value preconditions, then dry-run it before applying:
+facts and exact old-value preconditions. If any repair in the plan sets
+`video_local_path` or `video_path`, require both runtime lanes before dry-run
+and apply, including when the current database has no local video locator:
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" \
+  --lanes core,source-video --require-lanes core,source-video
+```
+
+Repair any failed required lane before running the source repair. If the repair
+reports `video_dependency_unavailable`, use the runtime check to identify and
+restore the missing dependency. Then dry-run the plan before applying:
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" \
@@ -524,6 +535,14 @@ facts and exact old-value preconditions, then dry-run it before applying:
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" \
   {vault_root}/tracking-database.json source-repair-plan.json --apply
 ```
+
+To register a local recording, place a copy (for example, at 720p with the
+original timeline) under the vault's `recordings/` directory. Set
+`video_local_path` to the vault-relative path in the source-repair plan. Repair
+and preflight also accept absolute `video_local_path` and `video_path` locators
+within the vault. Both forms must stay within the vault and avoid symlinks below
+its root. Repair refuses invalid locators, and preflight reports them as
+blocking findings for the affected talks.
 
 The apply command validates the whole plan before mutation, refuses active queue
 claims, writes a byte-for-byte backup under `{vault_root}/.backups/`, and replaces

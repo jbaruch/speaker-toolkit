@@ -78,6 +78,7 @@ from pattern_evidence import (
     PatternEvidenceError,
     assess_talk_artifact_capabilities,
     resolve_video_extraction_source,
+    validate_registered_video_locator,
     validate_transcript_path,
     validate_transcript_quality_for_owner,
 )
@@ -1312,6 +1313,21 @@ class VaultPreflight:
 
     def _validate_artifacts(self, index: int) -> None:
         talk = self.talks[index]
+        for field in ("video_local_path", "video_path"):
+            locator = talk.get(field)
+            if locator is None or locator == "":
+                continue
+            try:
+                validate_registered_video_locator(self.vault_root, locator, label=field)
+            except PatternEvidenceError as exc:
+                self.talk_add(
+                    index,
+                    "blocking",
+                    "local_video_locator_invalid",
+                    str(exc),
+                    field=field,
+                    actual=locator,
+                )
         if not self._needs_artifact_checks(talk):
             return
 

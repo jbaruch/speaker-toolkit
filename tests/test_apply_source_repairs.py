@@ -1,13 +1,21 @@
 """Tests for guarded, auditable vault source repairs."""
 
 import hashlib
+import importlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from conftest import CURRENT_ROOT_SCHEMA_VERSION as CURRENT_ROOT
 from conftest import current_tracking_config
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "skills/vault-ingress/scripts/apply-source-repairs.py"
+)
 
 
 def write_json(path, value):
@@ -733,3 +741,177 @@ def test_the_documented_speaker_correction_requeue_applies(
     assert repaired["talks"][0]["status"] == "needs-reprocessing"
     assert repaired["talks"][0]["reprocess_reason"] == "speaker_correction"
     assert changes
+
+
+@pytest.mark.parametrize("field", ["video_local_path", "video_path"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "absolute",
+        "parent-escape",
+        "symlink-escape",
+        "absolute-inside",
+        "internal-link",
+        "absolute-internal-link",
+        "surrogate",
+    ],
+)
+@pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
+def test_repair_video_locator(tmp_path, field, kind, apply, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    recording = tmp_path / "talk.mp4"
+    recording.write_bytes(b"recording")
+    database_path = vault / "tracking-database.json"
+    plan_path = vault / "plan.json"
+    write_json(database_path, base_database())
+    plan = preserved_media_repair()
+    repair = plan["repairs"][0]
+    repair["expect"][field] = repair["expect"].pop("video_local_path")
+    repair["set"].pop("video_local_path")
+    inside = vault / "inside.mp4"
+    inside.write_bytes(b"recording")
+    locators = {
+        "absolute-inside": str(inside),
+        "internal-link": "link.mp4",
+        "absolute-internal-link": str(vault / "link.mp4"),
+        "surrogate": "\ud800.mp4",
+        "absolute": str(recording),
+        "parent-escape": "../talk.mp4",
+        "symlink-escape": "link.mp4",
+    }
+    database_arg = str(database_path)
+    if kind in {"internal-link", "absolute-internal-link"}:
+        (vault / "link.mp4").symlink_to(inside)
+    if kind == "symlink-escape":
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        database_arg = "~/vault/tracking-database.json"
+        (vault / "link.mp4").symlink_to(recording)
+    repair["set"][field] = locators[kind]
+    write_json(plan_path, plan)
+    before = database_path.read_bytes()
+
+    command = [
+        sys.executable,
+        str(SCRIPT),
+        database_arg,
+        str(plan_path),
+    ]
+    if apply:
+        command.append("--apply")
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+
+    if kind == "absolute-inside":
+        assert result.returncode == 0, result.stdout
+        report = json.loads(result.stdout)
+        assert report["ok"] is True
+        assert report["database_written"] is apply
+        if apply:
+            assert json.loads(database_path.read_text())["talks"][0][field] == str(
+                inside
+            )
+        else:
+            assert database_path.read_bytes() == before
+            assert not (vault / ".backups").exists()
+        return
+
+    assert result.returncode == 2
+    report = json.loads(result.stdout)
+    assert report["ok"] is False
+    assert f"talk.md.{field}" in report["error"]
+    if kind == "surrogate":
+        assert "UTF-8" in report["error"]
+    if kind in {"symlink-escape", "internal-link", "absolute-internal-link"}:
+        assert "symlink_or_reparse" in report["error"]
+    assert "recordings/" in report["error"]
+    assert "vault-relative path" in report["error"]
+    assert database_path.read_bytes() == before
+    assert not (vault / ".backups").exists()
+
+
+@pytest.mark.parametrize("apply", [True, False], ids=["apply", "dry-run"])
+def test_first_video_registration_reports_missing_dependency(
+    tmp_path, apply_source_repairs, monkeypatch, capsys, apply
+):
+    artifact_supervisor = importlib.import_module("artifact_supervisor")
+    monkeypatch.setattr(artifact_supervisor, "psutil", None)
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    (recordings / "talk.mp4").write_bytes(b"recording")
+    database = tmp_path / "tracking-database.json"
+    plan_path = tmp_path / "plan.json"
+    write_json(database, base_database())
+    plan = preserved_media_repair()
+    plan["repairs"][0]["set"]["video_local_path"] = "recordings/talk.mp4"
+    write_json(plan_path, plan)
+    before = database.read_bytes()
+    args = [str(database), str(plan_path)]
+    if apply:
+        args.append("--apply")
+
+    assert apply_source_repairs.main(args) == 2
+
+    output = capsys.readouterr()
+    report = json.loads(output.out)
+    assert report["ok"] is False
+    assert "video_dependency_unavailable" in report["error"]
+    assert "recordings/" not in report["error"]
+    assert "psutil" in report["error"]
+    assert "--require-lanes core,source-video" in report["error"]
+    assert report["error"] in output.err
+    assert database.read_bytes() == before
+    assert not (tmp_path / ".backups").exists()
+
+
+def test_repair_registers_relative_video_from_parent(tmp_path):
+    vault = tmp_path / "vault"
+    recordings = vault / "recordings"
+    recordings.mkdir(parents=True)
+    (recordings / "talk.mp4").write_bytes(b"recording")
+    database = vault / "tracking-database.json"
+    write_json(database, base_database())
+    plan = preserved_media_repair()
+    locator = "recordings/talk.mp4"
+    plan["repairs"][0]["set"]["video_local_path"] = locator
+    write_json(vault / "plan.json", plan)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "../vault/tracking-database.json",
+            "plan.json",
+            "--apply",
+        ],
+        cwd=vault,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stdout
+    assert json.loads(result.stdout)["ok"] is True
+    assert json.loads(database.read_text())["talks"][0]["video_local_path"] == locator
+
+
+def test_directory_locator_refusal_says_to_use_a_regular_file(
+    tmp_path, apply_source_repairs, capsys
+):
+    (tmp_path / "recordings" / "talk.mp4").mkdir(parents=True)
+    database = tmp_path / "tracking-database.json"
+    plan_path = tmp_path / "plan.json"
+    write_json(database, base_database())
+    plan = preserved_media_repair()
+    plan["repairs"][0]["set"]["video_local_path"] = "recordings/talk.mp4"
+    write_json(plan_path, plan)
+    before = database.read_bytes()
+
+    assert apply_source_repairs.main([str(database), str(plan_path)]) == 2
+
+    report = json.loads(capsys.readouterr().out)
+    assert "not_regular" in report["error"]
+    assert "regular video file" in report["error"]
+    assert database.read_bytes() == before
