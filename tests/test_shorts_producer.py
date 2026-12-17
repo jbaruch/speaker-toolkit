@@ -9,6 +9,7 @@ Pillow. Apple Vision and the word transcriber are the platform-bound layer
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 import subprocess
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFont
 import pytest
+from yt_dlp import YoutubeDL
 
 from conftest import _import_script
 
@@ -26,6 +28,46 @@ verify_mod = _import_script(str(SCRIPTS / "verify-short.py"), "verify_short")
 prepare_mod = _import_script(str(SCRIPTS / "prepare-clip.py"), "prepare_clip")
 
 WORDS = "this is a short test of the caption highlight in the render".split()
+
+
+@pytest.mark.parametrize("step", [4, 6])
+def test_recording_download_selects_4k_and_best_audio(step):
+    skill = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+    instructions = skill.split(f"## Step {step} — ", 1)[1].split("## Step ", 1)[0]
+    command = shlex.split(
+        next(line for line in instructions.splitlines() if " -m yt_dlp " in line)
+    )
+    formats = [
+        {"format_id": "aac", "ext": "m4a", "vcodec": "none", "acodec": "mp4a"},
+        {"format_id": "opus", "ext": "webm", "vcodec": "none", "acodec": "opus"},
+        {
+            "format_id": "avc",
+            "ext": "mp4",
+            "vcodec": "avc1",
+            "acodec": "none",
+            "height": 1080,
+        },
+        {
+            "format_id": "vp9",
+            "ext": "webm",
+            "vcodec": "vp9",
+            "acodec": "none",
+            "height": 2160,
+        },
+        {
+            "format_id": "8k",
+            "ext": "webm",
+            "vcodec": "vp9",
+            "acodec": "none",
+            "height": 4320,
+        },
+    ]
+    with YoutubeDL({"merge_output_format": "mkv"}) as downloader:
+        select = downloader.build_format_selector(command[command.index("-f") + 1])
+        selected = list(
+            select({"formats": [dict(media, protocol="https") for media in formats]})
+        )
+    assert [media["format_id"] for media in selected] == ["vp9+opus"]
 
 
 @pytest.fixture(autouse=True)
