@@ -16,6 +16,7 @@ import math
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -32,8 +33,16 @@ from ingress_contract import (
     talk_source_identity,
     video_extraction_version_admits_token,
 )
-from artifact_metadata import canonicalize_trusted_artifact_locator
-from cloud_artifacts import unavailable_cloud_artifacts
+from artifact_metadata import (
+    canonicalize_trusted_artifact_locator,
+    artifact_content_read,
+)
+from cloud_artifacts import (
+    ArtifactDatalessError,
+    CLOUD_PLACEHOLDER_REASONS,
+    cloud_artifacts,
+    unavailable_cloud_artifacts,
+)
 from pdf_evidence import PdfArtifactProbe, PdfEvidenceError, probe_pdf_artifact
 from transcript_quality import validate_transcript
 from transcript_timing import (
@@ -492,10 +501,13 @@ def _resolve_local_video_artifact(
     )
 
 
-def _sha256_file(path: Path) -> str:
+def _sha256_file(path: Path, *, refuse_dataless: bool = False) -> str:
     digest = hashlib.sha256()
     try:
-        with path.open("rb") as stream:
+        with (
+            artifact_content_read(path, refuse_dataless=refuse_dataless),
+            path.open("rb") as stream,
+        ):
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
     except OSError as exc:
@@ -503,12 +515,15 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _capture_transcript_bundle(path: Path) -> _TranscriptBundleSnapshot:
+def _capture_transcript_bundle(
+    path: Path, *, refuse_dataless: bool = False
+) -> _TranscriptBundleSnapshot:
     """Read one best-effort content snapshot of transcript bundle paths."""
 
     def optional_bytes(artifact: Path) -> bytes | None:
         try:
-            return artifact.read_bytes()
+            with artifact_content_read(artifact, refuse_dataless=refuse_dataless):
+                return artifact.read_bytes()
         except FileNotFoundError:
             return None
         except OSError as exc:
@@ -801,7 +816,7 @@ def _declared_audio_locator(
 
 
 def _declared_audio_probe(
-    vault_root: str | Path, locator: object
+    vault_root: str | Path, locator: object, *, refuse_dataless: bool = False
 ) -> tuple[MediaArtifactProbe | None, str]:
     """Probe the owner-declared local audio; it binds transcript receipts only."""
     if not _nonempty(locator):
@@ -822,6 +837,8 @@ def _declared_audio_probe(
     try:
         probe = probe_local_media(path, trusted_root=_canonical_video_root(vault_root))
     except LocalMediaError as exc:
+        if refuse_dataless and exc.reason_code == "media_cloud_placeholder_unavailable":
+            raise ArtifactDatalessError(path) from exc
         return None, (
             f"declared local audio is unusable ({exc.reason_code}); restore the "
             "declared file, repair the source-media runtime lane, or re-declare it "
@@ -850,6 +867,8 @@ def _transcript_media(
     vault_root: str | Path,
     video_probe: VideoArtifactProbe | None,
     audio_locator: object,
+    *,
+    refuse_dataless: bool = False,
 ) -> _TranscriptMedia:
     """Every owner-bound local medium a transcript or timing receipt may bind (#485).
 
@@ -861,7 +880,9 @@ def _transcript_media(
     probes: list[VideoArtifactProbe | MediaArtifactProbe] = []
     if video_probe is not None:
         probes.append(video_probe)
-    audio_probe, audio_reason = _declared_audio_probe(vault_root, audio_locator)
+    audio_probe, audio_reason = _declared_audio_probe(
+        vault_root, audio_locator, refuse_dataless=refuse_dataless
+    )
     if audio_probe is not None:
         probes.append(audio_probe)
     return _TranscriptMedia(
@@ -901,6 +922,8 @@ def _probe_video_manifest_artifacts(
     vault_root: str | Path,
     manifest: Mapping[str, object],
     identity: SourceIdentity,
+    *,
+    refuse_dataless: bool = False,
 ) -> dict[str, tuple[PdfArtifactProbe, Path]]:
     """Bound every current manifest PDF before any part can be persisted."""
     artifacts = manifest.get("artifacts")
@@ -960,10 +983,15 @@ def _probe_video_manifest_artifacts(
             artifact.get("path"),
             label=f"video_extraction {scope} artifact",
         )
-        artifact_probe = probe_pdf_artifact(
-            artifact_path,
-            trusted_root=artifact_root,
-        )
+        try:
+            artifact_probe = probe_pdf_artifact(
+                artifact_path,
+                trusted_root=artifact_root,
+            )
+        except PdfEvidenceError as exc:
+            if refuse_dataless and exc.reason_code in CLOUD_PLACEHOLDER_REASONS:
+                raise ArtifactDatalessError(artifact_path) from exc
+            raise
         if artifact_probe.page_count != count:
             raise PatternEvidenceError(
                 f"video_extraction {scope} artifact page count is not verified"
@@ -980,6 +1008,7 @@ def _trusted_video_slide_probe(
     artifact_probes: Mapping[str, tuple[PdfArtifactProbe, Path]] | None = None,
     source_video_probe: VideoArtifactProbe | None = None,
     video_evidence_assessment: VideoEvidenceAssessment | None = None,
+    refuse_dataless: bool = False,
 ) -> tuple[PdfArtifactProbe | None, str, Path | None]:
     structured = owner.get("structured_data")
     manifest = (
@@ -999,6 +1028,7 @@ def _trusted_video_slide_probe(
                 vault_root,
                 manifest,
                 identity,
+                refuse_dataless=refuse_dataless,
             )
         except PatternEvidenceError as exc:
             return None, str(exc), None
@@ -1375,6 +1405,7 @@ def _validate_transcript_quality_for_owner(
     *,
     trusted_local_media: Sequence[_LocalMedium] = (),
     local_media_note: str | None = None,
+    refuse_dataless: bool = False,
 ) -> tuple[bool, str, str, bool]:
     """Apply a hash-current acquisition receipt in current owner context.
 
@@ -1382,7 +1413,7 @@ def _validate_transcript_quality_for_owner(
     entry whose digest it names, and its duration is checked against that one.
     """
     receipt, receipt_reason = load_verified_quality_receipt(
-        transcript_path, transcript_text
+        transcript_path, transcript_text, refuse_dataless=refuse_dataless
     )
     if not isinstance(receipt, Mapping):
         return (
@@ -1582,6 +1613,7 @@ def _load_verified_transcript_snapshot(
     local_media: Sequence[_LocalMedium],
     local_media_note: str | None = None,
     derive_youtube_source: bool = False,
+    refuse_dataless: bool = False,
 ) -> _VerifiedTranscriptSnapshot:
     """Load text and both receipts from one stable bundle generation.
 
@@ -1596,13 +1628,18 @@ def _load_verified_transcript_snapshot(
     retry against the new generation, or reject the transcript lane.
     """
 
+    capture = (
+        partial(_capture_transcript_bundle, refuse_dataless=True)
+        if refuse_dataless
+        else _capture_transcript_bundle
+    )
     unstable_reason = (
         "transcript bundle changed during evidence snapshot; retry after "
         "acquisition or cloud sync completes"
     )
     for _attempt in range(TRANSCRIPT_BUNDLE_SNAPSHOT_ATTEMPTS):
         try:
-            before = _capture_transcript_bundle(transcript_path)
+            before = capture(transcript_path)
         except PatternEvidenceError as exc:
             unstable_reason = str(exc)
             continue
@@ -1610,7 +1647,7 @@ def _load_verified_transcript_snapshot(
         transcript_bytes = before.transcript_bytes
         if transcript_bytes is None:
             try:
-                after = _capture_transcript_bundle(transcript_path)
+                after = capture(transcript_path)
             except PatternEvidenceError as exc:
                 unstable_reason = str(exc)
                 continue
@@ -1629,7 +1666,7 @@ def _load_verified_transcript_snapshot(
             transcript_text = transcript_bytes.decode("utf-8")
         except UnicodeDecodeError:
             try:
-                after = _capture_transcript_bundle(transcript_path)
+                after = capture(transcript_path)
             except PatternEvidenceError as snapshot_exc:
                 unstable_reason = str(snapshot_exc)
                 continue
@@ -1657,6 +1694,7 @@ def _load_verified_transcript_snapshot(
             talk,
             trusted_local_media=local_media,
             local_media_note=local_media_note,
+            refuse_dataless=refuse_dataless,
         )
         provenance_reason = "timing provenance was not inspected"
         timed_segments: list[dict[str, object]] = []
@@ -1668,6 +1706,7 @@ def _load_verified_transcript_snapshot(
                 transcript_path,
                 owner_video_id=owner_video_id,
                 owner_duration_seconds=owner_duration_seconds,
+                refuse_dataless=refuse_dataless,
             )
             if derived_source is not None:
                 attempt_owner_source = derived_source
@@ -1677,7 +1716,10 @@ def _load_verified_transcript_snapshot(
             # receipt can be refreshed alone, so it never decides which medium
             # timing binds. Read only once quality passed.
             named = _medium_named(
-                local_media, verified_timing_local_media_sha256(transcript_path)
+                local_media,
+                verified_timing_local_media_sha256(
+                    transcript_path, refuse_dataless=refuse_dataless
+                ),
             )
             owner_media_sha256 = (
                 named.sha256
@@ -1694,6 +1736,7 @@ def _load_verified_transcript_snapshot(
                 owner_video_id=owner_video_id,
                 owner_media_sha256=owner_media_sha256,
                 owner_duration_seconds=timing_duration,
+                refuse_dataless=refuse_dataless,
             )
             timed_segments, timing_reason = load_verified_segments(
                 transcript_path,
@@ -1702,10 +1745,11 @@ def _load_verified_transcript_snapshot(
                 owner_video_id=owner_video_id,
                 owner_media_sha256=owner_media_sha256,
                 owner_duration_seconds=timing_duration,
+                refuse_dataless=refuse_dataless,
             )
 
         try:
-            after = _capture_transcript_bundle(transcript_path)
+            after = capture(transcript_path)
         except PatternEvidenceError as exc:
             unstable_reason = str(exc)
             continue
@@ -1752,6 +1796,7 @@ def build_evidence_context(
     source_roots: Mapping[str, object] | None = None,
     *,
     video_evidence_assessment: VideoEvidenceAssessment | None = None,
+    refuse_dataless: bool = False,
 ) -> dict[str, object]:
     """Resolve preclaim sources plus identity-derived current-run artifacts."""
     selected_video_assessment = _selected_video_assessment(video_evidence_assessment)
@@ -1800,6 +1845,7 @@ def build_evidence_context(
         vault_root,
         predeclared_video_probe,
         _declared_audio_locator(source_roots, talk),
+        refuse_dataless=refuse_dataless,
     )
     # Provider timing is checked against the provider duration, falling back
     # only to the identity-bound predeclared video, never to declared audio; a
@@ -1821,6 +1867,7 @@ def build_evidence_context(
             local_media=transcript_media.media,
             local_media_note=transcript_media.audio_reason,
             derive_youtube_source=canonical_transcript_source is None,
+            refuse_dataless=refuse_dataless,
         )
         if verified_transcript.derived_source is not None:
             canonical_transcript_source = verified_transcript.derived_source
@@ -2020,6 +2067,7 @@ def build_evidence_context(
                         bound_identity,
                         source_video_probe=predeclared_video_probe,
                         video_evidence_assessment=selected_video_assessment,
+                        refuse_dataless=refuse_dataless,
                     )
                 )
             except PdfEvidenceError as exc:
@@ -4352,11 +4400,13 @@ def assess_persisted_pattern_evidence_freshness(
     vault_root: str | Path,
     source_roots: Mapping[str, object] | None = None,
     video_evidence_assessment: VideoEvidenceAssessment | None = None,
+    refuse_dataless: bool = False,
 ) -> tuple[str, ...]:
     """Return stable reason codes for any persisted evidence drift.
 
     Empty means fresh. The function is pure/read-only and root-aware so cohort,
     profile, queue, and renderer consumers share one definition of current.
+    With refuse_dataless, materialization failures escape as ArtifactDatalessError.
     """
     observations = talk.get("pattern_observations")
     if not isinstance(observations, Mapping):
@@ -4368,6 +4418,9 @@ def assess_persisted_pattern_evidence_freshness(
     }:
         return ("evidence_schema_unverified",)
 
+    hash_file = (
+        partial(_sha256_file, refuse_dataless=True) if refuse_dataless else _sha256_file
+    )
     reasons: set[str] = set()
     if evidence_schema_version == PATTERN_EVIDENCE_SCHEMA_VERSION:
         reasons.update(_v5_projection_freshness_reasons(talk, observations))
@@ -4382,10 +4435,14 @@ def assess_persisted_pattern_evidence_freshness(
             talk,
             source_roots=source_roots,
             video_evidence_assessment=selected_video_assessment,
+            refuse_dataless=refuse_dataless,
         )
     except PatternEvidenceError:
         if evidence_schema_version == PATTERN_EVIDENCE_SCHEMA_VERSION:
             reasons.add("source_role_context_unavailable")
+    if refuse_dataless and (offline := cloud_artifacts(current_context)):
+        artifact = offline[0]
+        raise ArtifactDatalessError(artifact["artifact_path"] or artifact["source"])
 
     def identity_root(
         kind: object,
@@ -4469,6 +4526,16 @@ def assess_persisted_pattern_evidence_freshness(
             if timing
             else "artifact"
         )
+        if timing or quality:
+            # Only the verified transcript snapshot binds receipts to this
+            # transcript and, for timing, to the current acquisition source.
+            verified = current_context.get(f"{prefix}_identity")
+            persisted = {
+                key: owner.get(key)
+                for key in (f"{prefix}_root", f"{prefix}_path", f"{prefix}_sha256")
+            }
+            if verified != persisted:
+                reasons.add(f"{label}:{prefix}_context_drift")
         raw_path = owner.get(f"{prefix}_path")
         digest = owner.get(f"{prefix}_sha256")
         root = identity_root(
@@ -4536,7 +4603,7 @@ def assess_persisted_pattern_evidence_freshness(
             return resolved
         else:
             try:
-                current_digest = _sha256_file(resolved)
+                current_digest = hash_file(resolved)
             except PatternEvidenceError:
                 reasons.add(f"{label}:{prefix}_unreadable")
                 return None

@@ -21,6 +21,18 @@ CLOUD_PLACEHOLDER_REASONS = frozenset(
 ARTIFACT_DATALESS = "artifact_dataless"
 
 
+class ArtifactDatalessError(RuntimeError):
+    """An evidence read requires materializing an online-only artifact."""
+
+    reason_code = ARTIFACT_DATALESS
+
+    def __init__(self, path: object) -> None:
+        super().__init__(
+            f"{path}: evidence is online-only. Hydrate the file with your cloud "
+            "provider or open it from a materializing shell, then retry."
+        )
+
+
 def unavailable_cloud_artifacts(sources: object) -> list[dict[str, Any]]:
     """Retain only closed placeholder failures, including unknown-size facts."""
     if not isinstance(sources, Mapping):

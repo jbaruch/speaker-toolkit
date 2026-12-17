@@ -5,10 +5,12 @@ network or reads subagent returns.
 """
 
 import copy
+import errno
 import hashlib
 import importlib
 import importlib.util
 import json
+from types import SimpleNamespace
 from typing import Any
 import os
 import shutil
@@ -25,7 +27,8 @@ from pptx import Presentation
 from pptx.util import Inches
 from pypdf import PdfWriter
 
-from conftest import CURRENT_ROOT_SCHEMA_VERSION, current_tracking_config
+from conftest import CURRENT_ROOT_SCHEMA_VERSION, SCRIPTS_VP, current_tracking_config
+from test_validate_profile import _set_projection
 
 
 SCRIPT = (
@@ -1423,6 +1426,234 @@ def test_normalize_preserves_ordered_generation_reasons(tmp_path, return_validat
         "pattern_scoring_generation:catalog_fingerprint_mismatch+"
         "scoring_schema_version_mismatch"
     )
+
+
+@pytest.fixture
+def stale_evidence_candidate(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(SCRIPTS_VP)
+    filename = "reinvent-2026-dark-factory.md"
+    talk = _scored_talk(
+        "3Ff3XxV4KSE",
+        filename=filename,
+        fingerprint=return_validation.load_catalog().fingerprint,
+        scoring_schema=return_validation.PATTERN_SCORING_SCHEMA_VERSION,
+        score=0,
+    )
+    talk.update(reprocess_generation=1, _queue_claim=_completed_claim())
+    path = _write_db(tmp_path, [talk])
+    database = _read_db(path)
+    for suffix in (".txt", ".quality.json"):
+        original = f"transcripts/reinvent-2026-dark-factory{suffix}"
+        target = f"transcripts/3Ff3XxV4KSE{suffix}"
+        (tmp_path / original).rename(tmp_path / target)
+        database = json.loads(json.dumps(database).replace(original, target))
+    talk = database["talks"][0]
+    observations = talk["pattern_observations"]
+    inspection = observations["source_inspection"][0]
+    inspection.update(
+        absence_capability_complete=True,
+        absence_capability_reason="authorized_transcript",
+    )
+    _set_projection(talk, "transcript")
+    for assessment in observations["applicability_assessments"]:
+        assessment["evidence_citations"] = [
+            {
+                **{
+                    key: value
+                    for key, value in inspection.items()
+                    if "artifact_" in key
+                },
+                "source": "transcript",
+                "channel": "transcript",
+                "quote": "synthetic evidence synthetic evidence",
+                "line_start": 1,
+                "line_end": 1,
+            }
+        ]
+    path.write_text(json.dumps(database), encoding="utf-8")
+    return path, filename, tmp_path / "transcripts/3Ff3XxV4KSE.quality.json"
+
+
+@pytest.mark.parametrize("command", ["normalize", "load-vault"])
+@pytest.mark.parametrize(
+    "failure", ["offline_flag", "deadlock", "receipt_deadlock", "permission"]
+)
+def test_evidence_read_failure_contract(
+    stale_evidence_candidate,
+    queue_state,
+    load_vault,
+    monkeypatch,
+    capsys,
+    command,
+    failure,
+):
+    path, _, quality = stale_evidence_candidate
+    (path.parent / "rhetoric-style-summary.md").write_text("# Summary")
+    before = path.read_bytes()
+    original_stat = Path.stat
+    original_open = Path.open
+    original_read_text = Path.read_text
+
+    def stat(self, *args, **kwargs):
+        result = original_stat(self, *args, **kwargs)
+        if self == quality and failure == "offline_flag":
+            attributes = {
+                key: getattr(result, key)
+                for key in dir(result)
+                if key.startswith("st_")
+            }
+            attributes["st_file_attributes"] = 0x1000
+            return SimpleNamespace(**attributes)
+        return result
+
+    def open_file(self, *args, **kwargs):
+        if self == quality and failure in {"deadlock", "permission"}:
+            code = errno.EDEADLK if failure == "deadlock" else errno.EACCES
+            raise OSError(code, os.strerror(code))
+        return original_open(self, *args, **kwargs)
+
+    def read_text(self, *args, **kwargs):
+        if self == quality and failure == "receipt_deadlock":
+            raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK))
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    if command == "normalize":
+        exit_code = queue_state.main([str(path), "normalize", "--intake"])
+    else:
+        exit_code = load_vault.main(["load-vault.py", str(path.parent), "--as-of", NOW])
+    result = capsys.readouterr()
+
+    if failure == "permission":
+        assert exit_code == 0, result.err
+        payload = json.loads(result.out)
+        changes = payload[
+            "normalizations" if command == "normalize" else "pattern_scoring_exclusions"
+        ]
+        assert changes[0]["reason_codes"] == ["persisted_evidence_stale"]
+        assert any(
+            "quality_artifact_unreadable" in detail
+            for detail in changes[0]["evidence_freshness_details"]
+        )
+        if command == "normalize":
+            assert _read_db(path)["talks"][0]["status"] == "needs-reprocessing"
+        else:
+            assert path.read_bytes() == before
+        return
+
+    assert exit_code == (2 if command == "normalize" else 1)
+    if command == "normalize":
+        assert json.loads(result.out)["reason_code"] == "artifact_dataless"
+    else:
+        assert result.out == ""
+        assert "artifact_dataless" in result.err
+    assert "materializing shell" in result.err
+    assert quality.name in result.err
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "case,reason_code",
+    [
+        ("reverified", None),
+        ("partial", None),
+        ("claimless_partial", "persisted_evidence_not_reverified"),
+        ("copied_quality", "persisted_evidence_not_reverified"),
+        ("redirected_quality", "persisted_evidence_not_reverified"),
+        ("verified_timing", None),
+        ("changed_vtt", "persisted_evidence_not_reverified"),
+        ("digest_mismatch", "persisted_evidence_not_reverified"),
+        ("different_reason", "not_persisted_evidence_stale_requeue"),
+        ("different_generation", "persisted_evidence_not_reverified"),
+    ],
+)
+def test_restore_persisted_evidence(stale_evidence_candidate, case, reason_code):
+    path, filename, quality = stale_evidence_candidate
+    database = _read_db(path)
+    original = database["talks"][0]
+    vtt = quality.with_suffix("").with_suffix(".vtt")
+    if case in {"partial", "claimless_partial"}:
+        original["status"] = "processed_partial"
+        if case == "partial":
+            original["_queue_claim"] = _completed_claim("processed_partial")
+        else:
+            del original["_queue_claim"]
+    if case in {"verified_timing", "changed_vtt"}:
+        timing = importlib.import_module("transcript_timing")
+        original["transcript_source"] = "manual"
+        transcript = path.parent / original["transcript_path"]
+        text = transcript.read_text()
+        vtt.write_text(f"WEBVTT\n\n00:00:00.000 --> 00:00:04.000\n{text}")
+        receipt = timing.write_timing_receipt(
+            transcript,
+            text,
+            [{"text": text, "start": 0, "end": 4}],
+            source="vtt",
+            provenance=timing.vtt_timing_provenance(
+                transcript, vtt, hashlib.sha256(vtt.read_bytes()).hexdigest(), 4
+            ),
+        )
+        identity = dict(
+            timing_artifact_path=receipt.relative_to(path.parent).as_posix(),
+            timing_artifact_root="vault",
+            timing_artifact_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest(),
+        )
+        observations = original["pattern_observations"]
+        observations["source_inspection"][0].update(identity)
+        for assessment in observations["applicability_assessments"]:
+            assessment["evidence_citations"][0].update(identity)
+    path.write_text(json.dumps(database))
+    original_quality = quality.read_bytes()
+    quality.write_bytes(original_quality + b"\n")
+    requeue = _run(path, "normalize", "--intake")
+    assert requeue.returncode == 0, requeue.stderr
+    database = _read_db(path)
+    talk = database["talks"][0]
+    assert talk["status"] == "needs-reprocessing"
+    talk["evidence_freshness_details"] = [
+        "source_inspection[0]:quality_artifact_unreadable",
+        "source_inspection[0]:coverage_unverifiable:PatternEvidenceError",
+        "source_inspection[0]:transcript_quality_context_drift",
+    ]
+    if case == "different_reason":
+        talk["reprocess_reason"] = "source_added"
+    if case == "different_generation":
+        talk["pattern_catalog_fingerprint"] = "0" * 64
+    if case == "changed_vtt":
+        vtt.write_text("WEBVTT\n")
+    if case in {"copied_quality", "redirected_quality"}:
+        duplicate = quality.with_name("copy.quality.json")
+        duplicate.write_bytes(original_quality)
+        database = json.loads(
+            json.dumps(database).replace(quality.name, duplicate.name)
+        )
+    if case not in {"digest_mismatch", "redirected_quality"}:
+        quality.write_bytes(original_quality)
+    path.write_text(json.dumps(database), encoding="utf-8")
+    before = path.read_bytes()
+    args = ("restore-evidence", "--filename", filename)
+
+    preview = _run(path, *args, "--dry-run")
+    assert path.read_bytes() == before
+    assert not (path.parent / ".backups").exists()
+    result = _run(path, *args)
+    if reason_code:
+        for refusal in (preview, result):
+            assert refusal.returncode == 2, refusal.stderr
+            assert json.loads(refusal.stdout)["reason_code"] == reason_code
+        assert path.read_bytes() == before
+        assert not (path.parent / ".backups").exists()
+    else:
+        assert preview.returncode == 0, preview.stderr
+        assert json.loads(preview.stdout)["database_written"] is False
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["database_written"] is True
+        assert Path(report["backup_path"]).read_bytes() == before
+        assert _read_db(path)["talks"][0] == original
 
 
 @pytest.mark.parametrize("drift", ["missing", "digest_mismatch"])

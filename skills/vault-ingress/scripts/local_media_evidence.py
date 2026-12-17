@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -422,6 +423,8 @@ def _private_snapshot(
             | getattr(os, "O_BINARY", 0),
         )
     except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise LocalMediaError("media_cloud_placeholder_unavailable") from exc
         raise LocalMediaError("media_artifact_unavailable") from exc
     try:
         _require_descriptor(descriptor, expected)
@@ -430,7 +433,17 @@ def _private_snapshot(
         copied = 0
         with snapshot.open("xb") as output:
             os.chmod(snapshot, 0o600)
-            while chunk := os.read(descriptor, MEDIA_DIGEST_CHUNK_BYTES):
+            while True:
+                try:
+                    chunk = os.read(descriptor, MEDIA_DIGEST_CHUNK_BYTES)
+                except OSError as exc:
+                    if exc.errno == errno.EDEADLK:
+                        raise LocalMediaError(
+                            "media_cloud_placeholder_unavailable"
+                        ) from exc
+                    raise
+                if not chunk:
+                    break
                 copied += len(chunk)
                 if copied > expected.size:
                     refuse("media_generation_changed")

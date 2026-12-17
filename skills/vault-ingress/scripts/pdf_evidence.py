@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import contextlib
+import errno
 import hashlib
 import logging
 import math
@@ -98,6 +99,7 @@ _CAPTURE_FAILURE_KINDS: Final = frozenset(
 _CHILD_FAILURE_REASONS: Final = frozenset(
     {
         "pdf_artifact_unavailable",
+        "pdf_cloud_placeholder_unavailable",
         "pdf_dependency_unavailable",
         "pdf_invalid_container",
         "pdf_no_pages",
@@ -108,6 +110,7 @@ _CHILD_FAILURE_REASONS: Final = frozenset(
 )
 _CHILD_FAILURE_DETAIL_KEYS: Final = {
     "pdf_artifact_unavailable": frozenset({"exception_type"}),
+    "pdf_cloud_placeholder_unavailable": frozenset(),
     "pdf_dependency_unavailable": frozenset({"exception_type"}),
     "pdf_invalid_container": frozenset(),
     "pdf_no_pages": frozenset(),
@@ -117,7 +120,6 @@ _CHILD_FAILURE_DETAIL_KEYS: Final = {
 }
 _STABLE_ARTIFACT_FAILURES: Final = frozenset(
     {
-        "pdf_cloud_placeholder_unavailable",
         "pdf_invalid_container",
         "pdf_no_pages",
         "pdf_page_limit",
@@ -652,6 +654,8 @@ def _copy_and_hash_source(
     try:
         source_descriptor = os.open(artifact, _source_open_flags())
     except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise _failure("pdf_cloud_placeholder_unavailable") from exc
         raise _failure(
             "pdf_artifact_unavailable",
             details={"exception_type": type(exc).__name__},
@@ -686,6 +690,8 @@ def _copy_and_hash_source(
             try:
                 chunk = os.read(source_descriptor, PDF_COPY_CHUNK_BYTES)
             except OSError as exc:
+                if exc.errno == errno.EDEADLK:
+                    raise _failure("pdf_cloud_placeholder_unavailable") from exc
                 raise _failure(
                     "pdf_artifact_unavailable",
                     details={"exception_type": type(exc).__name__},

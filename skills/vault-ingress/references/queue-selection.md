@@ -63,6 +63,24 @@ without `--intake`.
   successful normalization with no new drift leaves the DB bytes unchanged.
   Completed claims remain immutable evidence on the requeued talk and move to
   history normally when a later claim is created.
+- If normalization exits 2 with `reason_code: artifact_dataless`, hydrate
+  the named file with your provider or open it from a materializing shell before
+  retrying. The whole normalization
+  leaves the database unchanged. `load-vault.py` also refuses with
+  `artifact_dataless` on stderr and emits no profile input.
+- To undo a stale-evidence requeue after the evidence becomes readable, run
+  `"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/queue-state.py" "{vault_root}/tracking-database.json" restore-evidence --filename <talk.md> --dry-run`.
+  The owner re-verifies the stored result against
+  the current scoring generation and its persisted evidence, including digests.
+  Remove `--dry-run` to write the verified restoration. The command restores
+  the completed claim's `processed` or `processed_partial` result,
+  clears the stale reason and any stored freshness details, and keeps the
+  existing generation and claim. Without a completed claim the prior result
+  cannot be verified, so restoration is refused. A successful write reports the exact-input
+  backup path. An ineligible record returns
+  `not_persisted_evidence_stale_requeue`. A result that fails verification returns
+  `persisted_evidence_not_reverified` with details, or `artifact_dataless` if
+  evidence needs hydration. Refusals and previews leave the database unchanged.
 - Claim each exact batch through `queue-state.py ... claim --run-id <stable-run>
   --batch-id <stable-batch> --now <timezone-aware-ISO>`. The command selects
   `pending`, `needs-reprocessing`, and retryable download failures, writes an

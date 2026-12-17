@@ -24,6 +24,24 @@ def media():
     )
 
 
+def test_snapshot_read_deadlock_reports_cloud_placeholder(media, tmp_path, monkeypatch):
+    artifact = tmp_path / "online.wav"
+    artifact.write_bytes(b"fixture")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def blocked_read(_descriptor, _size):
+        raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK))
+
+    monkeypatch.setattr(os, "read", blocked_read)
+    generation = media.FileGeneration.from_stat(artifact.stat())
+    with pytest.raises(
+        media.LocalMediaError, match="media_cloud_placeholder_unavailable"
+    ):
+        with media._private_snapshot(artifact, generation, workspace):
+            pytest.fail("online-only source reached the parser")
+
+
 def _audio(path, codec):
     result = subprocess.run(
         [
