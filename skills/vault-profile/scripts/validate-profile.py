@@ -35,6 +35,7 @@ import json
 import pathlib
 import sys
 from collections.abc import Mapping
+from string import Formatter
 from typing import Any
 
 
@@ -384,6 +385,12 @@ def _validate_catalog_history_storage(profile: Mapping[object, object]) -> list[
     return errors
 
 
+class _VideoDescriptionFormatter(Formatter):
+    def get_field(self, field_name, args, kwargs):
+        # Admit named fields only, including fields inside a format spec.
+        return kwargs[field_name], field_name
+
+
 def _validate_video_config(profile: Mapping[object, object]) -> list[str]:
     publishing = profile.get("publishing_process")
     if not isinstance(publishing, Mapping) or "video_publishing" not in publishing:
@@ -423,6 +430,21 @@ def _validate_video_config(profile: Mapping[object, object]) -> list[str]:
         value = video.get(key)
         if not isinstance(value, str) or not value.strip():
             errors.append(f"video_publishing.{key} requires a nonempty string")
+    template = video.get("video_description_template")
+    if isinstance(template, str) and template.strip():
+        try:
+            _VideoDescriptionFormatter().format(
+                template,
+                title="Talk Title",
+                conference="Conference",
+                year="2026",
+                shownotes_url="https://example.com/talk/",
+            )
+        except (KeyError, ValueError):
+            errors.append(
+                "video_publishing.video_description_template must format with "
+                "the string fields title, conference, year and shownotes_url"
+            )
     return errors
 
 

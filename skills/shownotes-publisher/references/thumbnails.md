@@ -15,6 +15,9 @@ Do not set `thumbnail_url:` in frontmatter; see
 The thumbnail has two phases: a deck slide before the video exists, and the
 generated YouTube thumbnail once it does. Decide explicitly:
 
+- **The recording owner supplies an approved `thumbnail_source`:** use that
+  actual absolute path with the placement script. The same image was selected
+  for YouTube. Skip generation even when this run adds the `**Video:**` line.
 - **This run adds the `**Video:**` line** (Step 5's URL-lands update): generate
   the YouTube thumbnail through the source-only handoff below and place it over
   the existing image. It replaces the pre-video slide.

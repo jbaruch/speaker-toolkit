@@ -4525,8 +4525,7 @@ def _declared_audio(vault: Path, name: str = "talk.mp3", frequency: int = 440) -
             "300",
             "-ac",
             "1",
-            "-b:a",
-            "16k",
+            *(["-b:a", "16k"] if audio.suffix == ".mp3" else []),
             "-y",
             str(audio),
         ],
@@ -4538,10 +4537,12 @@ def _declared_audio(vault: Path, name: str = "talk.mp3", frequency: int = 440) -
     return audio
 
 
-def _audio_bound_transcript(vault: Path, audio: Path) -> tuple[Path, Any]:
+def _audio_bound_transcript(
+    vault: Path, audio: Path, *, name: str = "talk"
+) -> tuple[Path, Any]:
     local_media_evidence = importlib.import_module("local_media_evidence")
     probe = local_media_evidence.probe_local_media(audio, trusted_root=vault)
-    transcript, _ = _write_transcript(vault, timed=False)
+    transcript, _ = _write_transcript(vault, name=name)
     text = transcript.read_text(encoding="utf-8")
     transcript_timing.write_quality_receipt(
         transcript,
@@ -4591,6 +4592,47 @@ def test_declared_local_audio_binds_its_local_media_quality_receipt(
     assert "transcript" not in undeclared["verified_evidence_sources"]
     # Audio binds transcript and timing receipts only.
     assert "delivery_video" not in declared["verified_evidence_sources"]
+
+
+def test_self_recorded_evidence_survives_public_identity_transition(tmp_path: Path):
+    vault = tmp_path / "vault"
+    audio = _declared_audio(vault, name="talk.wav")
+    transcript, _ = _audio_bound_transcript(vault, audio, name=SYNTHETIC_VIDEO_ID)
+    proxy = vault / "recordings/talk-720p.mp4"
+    proxy.write_bytes(b"synthetic camera proxy")
+    talk = {
+        **_audio_talk(vault, transcript),
+        "transcript_source": "whisper",
+        "video_local_path": proxy.relative_to(vault).as_posix(),
+    }
+    roots = _audio_roots(audio.relative_to(vault).as_posix())
+
+    def verified(record, source_roots=None):
+        return set(
+            pattern_evidence.build_evidence_context(
+                vault,
+                record,
+                source_roots=source_roots,
+                video_evidence_assessment=_TestVideoAssessment(),
+            )["verified_evidence_sources"]
+        )
+
+    assert verified(talk) == {"delivery_video"}
+    assert verified(talk, roots) == {"delivery_video", "transcript"}
+    public = dict(
+        talk,
+        video_url=f"https://youtu.be/{SYNTHETIC_VIDEO_ID}",
+        youtube_id=SYNTHETIC_VIDEO_ID,
+    )
+    assert verified(public, roots) == {"transcript"}
+
+    downloaded = (
+        vault / "slides-rebuild" / SYNTHETIC_VIDEO_ID / f"{SYNTHETIC_VIDEO_ID}.mp4"
+    )
+    downloaded.parent.mkdir(parents=True)
+    downloaded.write_bytes(b"synthetic YouTube rendition")
+    public["video_local_path"] = downloaded.relative_to(vault).as_posix()
+    assert verified(public, roots) == {"delivery_video", "transcript"}
 
 
 def test_declared_audio_whose_bytes_changed_no_longer_binds(tmp_path: Path) -> None:

@@ -269,9 +269,10 @@ line; add it when the real URL lands.
    blank line before the `A presentation at...` paragraph)
 3. Continue through Steps 6–10, including the talk skill and validation
 
-For a self-recorded upload, stage the Video line and skill refresh in a PR.
-Hold merge and auto-merge until the recording owner publishes this ID to public
-and verifies playback per [recording.md](../presentation-publisher/references/recording.md).
+For self-recorded uploads, stage the Video line and skill refresh in a PR.
+Pass the approved `thumbnail_source` to Step 6. Hold merge and auto-merge
+until the owner publishes, verifies playback and registers the public
+recording per [recording.md](../presentation-publisher/references/recording.md).
 
 Never commit `<!-- TODO -->` HTML comments — inline comments after
 a link line are captured by the parser's value group and pollute

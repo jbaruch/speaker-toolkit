@@ -11,6 +11,7 @@ import json
 import mimetypes
 import re
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -18,6 +19,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API = "https://www.googleapis.com/youtube/v3/"
 MEDIA = "https://www.googleapis.com/upload/youtube/v3/"
+TOKEN_URI = "https://oauth2.googleapis.com/token"
+MAX_FAILURES = 10
+TRANSPORT_ERRORS = (URLError, ConnectionError, TimeoutError, http.client.HTTPException)
 CHUNK = 8 * 1024 * 1024
 CONSENT = "Complete Google authorized-user consent for YouTube outside the toolkit and configure token_path with the resulting token JSON."
 
@@ -38,6 +42,54 @@ def exchange(request):
         return response.headers, json.loads(response.read() or b"{}")
 
 
+def retry_delay(failures, headers=None):
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    if retry_after:
+        try:
+            return max(0, int(retry_after))
+        except ValueError:
+            try:
+                return max(
+                    0, parsedate_to_datetime(retry_after).timestamp() - time.time()
+                )
+            except (ValueError, OverflowError):
+                pass
+    return min(2 ** (max(failures, 1) - 1), 32)
+
+
+def retry_transient(operation):
+    for failures in range(1, MAX_FAILURES + 1):
+        headers = None
+        try:
+            return operation()
+        except HTTPError as exc:
+            if not (exc.code == 429 or 500 <= exc.code < 600):
+                raise
+            headers = exc.headers
+        except TRANSPORT_ERRORS:
+            pass
+        if failures < MAX_FAILURES:
+            time.sleep(retry_delay(failures, headers))
+    raise ValueError("Network request stopped after 10 consecutive failures")
+
+
+def checked_token(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
+        raise ValueError(CONSENT)
+    return token
+
+
+def safe_exchange(request):
+    try:
+        return exchange(request)
+    except TRANSPORT_ERRORS:
+        raise
+    except (ValueError, OSError) as exc:
+        raise ValueError(
+            "Invalid request or response from the Google endpoint"
+        ) from exc
+
+
 class Client:
     def __init__(self, path):
         path = Path(path).expanduser()
@@ -52,10 +104,12 @@ class Client:
                 expires_at = dt.datetime.fromisoformat(expiry.replace("Z", "+00:00"))
                 if expires_at.tzinfo is None:
                     expires_at = expires_at.replace(tzinfo=dt.timezone.utc)
-            if not self.token or (expires_at and expires_at.timestamp() <= time.time()):
-                self.refresh()
+            if self.token is not None:
+                self.token = checked_token(self.token)
         except (OSError, ValueError, AttributeError) as exc:
             raise ValueError(CONSENT) from exc
+        if self.token is None or (expires_at and expires_at.timestamp() <= time.time()):
+            self.refresh()
 
     def refresh(self):
         try:
@@ -63,18 +117,23 @@ class Client:
                 k: self.credentials[k]
                 for k in ("client_id", "client_secret", "refresh_token")
             }
-            uri = self.credentials["token_uri"]
+            uri = self.credentials.get("token_uri", TOKEN_URI)
             if urlsplit(uri).scheme != "https":
                 raise ValueError(CONSENT)
-            _, data = exchange(
-                Request(
-                    uri, data=urlencode(dict(form, grant_type="refresh_token")).encode()
-                )
+            request = Request(
+                uri, data=urlencode(dict(form, grant_type="refresh_token")).encode()
             )
-            self.token = data["access_token"]
-            if not self.token:
-                raise ValueError(CONSENT)
-        except (KeyError, OSError, ValueError, http.client.HTTPException) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(CONSENT) from exc
+        try:
+            _, data = retry_transient(lambda: safe_exchange(request))
+        except HTTPError as exc:
+            if exc.code in (400, 401, 403):
+                raise ValueError(CONSENT) from exc
+            raise
+        try:
+            self.token = checked_token(data["access_token"])
+        except (KeyError, TypeError) as exc:
             raise ValueError(CONSENT) from exc
 
     def call(self, method, url, data=None, **headers):
@@ -82,7 +141,7 @@ class Client:
         for attempt in range(2):
             request.add_header("Authorization", f"Bearer {self.token}")
             try:
-                return exchange(request)
+                return safe_exchange(request)
             except HTTPError as exc:
                 if exc.code != 401:
                     raise
@@ -93,7 +152,9 @@ class Client:
 
 
 def guard(client, expected):
-    _, result = client.call("GET", API + "channels?part=id&mine=true")
+    _, result = retry_transient(
+        lambda: client.call("GET", API + "channels?part=id&mine=true")
+    )
     if not expected or [item["id"] for item in result["items"]] != [expected]:
         raise ValueError(
             "Channel mismatch: check channel_id and the account used for consent"
@@ -113,6 +174,7 @@ def upload(client, path, metadata):
     probe = False
     with path.open("rb") as video:
         while True:
+            retry_headers = None
             try:
                 if not session:
                     headers, _ = client.call(
@@ -163,23 +225,21 @@ def upload(client, path, metadata):
                         failures = 0
                     elif not probe:
                         raise ValueError("YouTube acknowledged no upload progress")
+                    if exc.headers.get("Retry-After"):
+                        time.sleep(retry_delay(failures, exc.headers))
                     offset, probe = end, False
                     continue
-                if not 500 <= exc.code < 600:
+                if not (exc.code == 429 or 500 <= exc.code < 600):
                     raise
-            except (
-                URLError,
-                ConnectionError,
-                TimeoutError,
-                http.client.IncompleteRead,
-            ):
+                retry_headers = exc.headers
+            except TRANSPORT_ERRORS:
                 pass  # Reconcile server offset before retransmitting any bytes.
             failures += 1
-            if failures >= 10:
+            if failures >= MAX_FAILURES:
                 raise ValueError(
                     "Upload stopped after 10 consecutive failures; inspect YouTube Studio before retrying"
                 )
-            time.sleep(min(2 ** (failures - 1), 32))
+            time.sleep(retry_delay(failures, retry_headers))
             probe = bool(session)
 
 
@@ -197,8 +257,8 @@ def chapters(timing, markers):
         segment = next((s for s in remaining if phrase in s["text"].casefold()), None)
         if segment is None:
             raise ValueError(f"Could not match {title} in sequence")
-        start = int(segment.get("start_seconds", segment.get("start")))
-        if (not lines and start != 0) or start - previous < 10:
+        start = int(segment.get("start_seconds", segment.get("start"))) if lines else 0
+        if start - previous < 10:
             raise ValueError(
                 "Chapters must begin at 00:00 and be at least ten seconds apart"
             )
@@ -268,17 +328,15 @@ def run(args):
             + "thumbnails/set?"
             + urlencode({"videoId": args.id, "uploadType": "media"})
         )
-        return client.call(
-            "POST",
-            url,
-            args.image.read_bytes(),
-            **{
-                "Content-Type": mimetypes.guess_type(args.image.name)[0]
-                or "application/octet-stream"
-            },
+        image = args.image.read_bytes()
+        content_type = (
+            mimetypes.guess_type(args.image.name)[0] or "application/octet-stream"
+        )
+        return retry_transient(
+            lambda: client.call("POST", url, image, **{"Content-Type": content_type})
         )[1]
     url = API + "videos?" + urlencode({"id": args.id, "part": "snippet,status"})
-    items = client.call("GET", url)[1]["items"]
+    items = retry_transient(lambda: client.call("GET", url))[1]["items"]
     if len(items) != 1:
         raise ValueError("Video unavailable; check the ID and channel")
     if args.command == "show":
@@ -286,15 +344,34 @@ def run(args):
     snippet = {
         k: v
         for k, v in items[0]["snippet"].items()
-        if k in ("title", "categoryId", "tags", "defaultLanguage")
+        if k
+        in ("title", "categoryId", "tags", "defaultLanguage", "defaultAudioLanguage")
     }
     snippet["description"] = args.description.read_text(encoding="utf-8")
-    body = dict(id=args.id, snippet=snippet, status={"privacyStatus": args.privacy})
-    return client.call(
-        "PUT",
-        API + "videos?part=snippet,status",
-        json.dumps(body).encode(),
-        **{"Content-Type": "application/json"},
+    status = {
+        k: v
+        for k, v in items[0]["status"].items()
+        if k
+        in (
+            "embeddable",
+            "license",
+            "publicStatsViewable",
+            "selfDeclaredMadeForKids",
+            "containsSyntheticMedia",
+        )
+    }
+    status["privacyStatus"] = args.privacy
+    # YouTube only accepts a publication schedule on a private video.
+    if args.privacy == "private" and "publishAt" in items[0]["status"]:
+        status["publishAt"] = items[0]["status"]["publishAt"]
+    body = dict(id=args.id, snippet=snippet, status=status)
+    return retry_transient(
+        lambda: client.call(
+            "PUT",
+            API + "videos?part=snippet,status",
+            json.dumps(body).encode(),
+            **{"Content-Type": "application/json"},
+        )
     )[1]
 
 
@@ -330,7 +407,9 @@ def main():
             1,
             f"YouTube returned HTTP {exc.code}; check channel access, quota and request metadata\n",
         )
-    except (ValueError, KeyError, OSError, http.client.HTTPException) as exc:
+    except TRANSPORT_ERRORS:
+        parser.exit(1, "Google network request failed; check connectivity and retry\n")
+    except (ValueError, KeyError, OSError) as exc:
         parser.exit(1, f"{exc}\n")
 
 

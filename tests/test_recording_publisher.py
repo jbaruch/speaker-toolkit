@@ -74,10 +74,10 @@ def test_chapters(starts):
     ]
     segments[0]["text"] += " recap"
     markers = [{"title": p.title(), "phrase": p} for p in phrases[: len(starts)]]
-    if starts == [0, 10, 22]:
+    if starts in ([0, 10, 22], [1, 11, 22]):
         assert (
             yt.chapters({"segments": segments}, markers)
-            == "00:00 Opening\n00:10 Lesson\n00:22 Recap"
+            == f"00:00 Opening\n00:{starts[1]:02} Lesson\n00:22 Recap"
         )
     else:
         with pytest.raises(ValueError):
@@ -150,8 +150,9 @@ def test_reconcile_and_bound_retries(tmp_path, monkeypatch):
     monkeypatch.setattr(yt.time, "sleep", sleep)
     headers = Message()
     headers["Range"] = "bytes=0-2"
+    headers["Retry-After"] = "90"
     resume = HTTPError("url", 308, "resume", headers, None)
-    transient = HTTPError("url", 503, "busy", headers, None)
+    transient = HTTPError("url", 503, "busy", Message(), None)
     client.call.side_effect = [
         ({"Location": yt.MEDIA + "session"}, {}),
         *([transient] * 9),
@@ -162,34 +163,34 @@ def test_reconcile_and_bound_retries(tmp_path, monkeypatch):
         yt.upload(client, video, {})
     assert client.call.call_args_list[2].kwargs["Content-Range"] == "bytes */6"
     assert client.call.call_args_list[11].args[2] == b"def"
-    assert sleep.call_count == 18
+    assert sleep.call_count == 19
+    assert sleep.call_args_list[9].args == (90,)
 
 
-def test_refresh_expired_user_token(tmp_path, monkeypatch):
+@pytest.mark.parametrize("token_uri", [None, "https://oauth.example/token"])
+def test_refresh_expired_user_token(tmp_path, monkeypatch, token_uri):
     path = tmp_path / "token.json"
-    path.write_text(
-        json.dumps(
-            dict(
-                token="old",
-                refresh_token="refresh",
-                client_secret="secret",
-                client_id="client",
-                token_uri="https://oauth.example/token",
-                expiry="2000-01-01T00:00:00Z",
-            )
-        )
+    credentials = dict(
+        token="old",
+        refresh_token="refresh",
+        client_secret="secret",
+        client_id="client",
+        expiry="2000-01-01T00:00:00Z",
     )
+    if token_uri is not None:
+        credentials["token_uri"] = token_uri
+    path.write_text(json.dumps(credentials))
     exchange = Mock(side_effect=[({}, {"access_token": "fresh"}), ({}, {"items": []})])
     monkeypatch.setattr(yt, "exchange", exchange)
     client = yt.Client(path)
     client.call("GET", yt.API + "channels")
     request, api = [call.args[0] for call in exchange.call_args_list]
-    assert request.full_url == "https://oauth.example/token"
+    assert request.full_url == (token_uri or "https://oauth2.googleapis.com/token")
     assert parse_qs(request.data.decode())["refresh_token"] == ["refresh"]
     assert api.get_header("Authorization") == "Bearer fresh"
 
 
-@pytest.mark.parametrize("command", ["set-thumb", "publish", "show"])
+@pytest.mark.parametrize("command", ["set-thumb", "publish", "keep-private", "show"])
 def test_post_upload_commands(tmp_path, monkeypatch, command):
     client = Mock()
     monkeypatch.setattr(yt, "Client", lambda _: client)
@@ -209,13 +210,38 @@ def test_post_upload_commands(tmp_path, monkeypatch, command):
             },
         },
     )
-    args = argparse.Namespace(command=command, profile="profile", id="video")
+    args = argparse.Namespace(
+        command="publish" if command == "keep-private" else command,
+        profile="profile",
+        id="video",
+    )
     channels = ({}, {"items": [{"id": "speaker"}]})
-    snippet = dict(title="Original", categoryId="28", tags=["one"], description="Old")
+    snippet = dict(
+        title="Original",
+        categoryId="28",
+        tags=["one"],
+        description="Old",
+        defaultAudioLanguage="fr",
+        defaultLanguage="en",
+    )
+    writable_status = dict(
+        embeddable=True,
+        license="creativeCommon",
+        publicStatsViewable=True,
+        selfDeclaredMadeForKids=False,
+        containsSyntheticMedia=True,
+    )
+    scheduled = "2027-01-01T00:00:00Z"
     current = {
         "id": "video",
         "snippet": snippet,
-        "status": {"privacyStatus": "private"},
+        "status": dict(
+            writable_status,
+            privacyStatus="private",
+            uploadStatus="processed",
+            madeForKids=False,
+            publishAt=scheduled,
+        ),
     }
     videos = ({}, {"items": [current]})
     if command == "show":
@@ -235,18 +261,189 @@ def test_post_upload_commands(tmp_path, monkeypatch, command):
         )
         assert client.call.call_args.kwargs["Content-Type"] == "image/png"
     else:
-        args.privacy = "public"
+        args.privacy = "private" if command == "keep-private" else "public"
         args.description = tmp_path / "description.txt"
         args.description.write_text("Reviewed chapters")
         client.call.side_effect = [channels, videos, ({}, {"id": "video"})]
         yt.run(args)
         body = json.loads(client.call.call_args.args[2])
+        expected_status = dict(writable_status, privacyStatus=args.privacy)
+        if command == "keep-private":
+            expected_status["publishAt"] = scheduled
         assert body == {
             "id": "video",
             "snippet": dict(snippet, description="Reviewed chapters"),
-            "status": {"privacyStatus": "public"},
+            "status": expected_status,
         }
     assert client.call.call_args_list[0].args == (
         "GET",
         yt.API + "channels?part=id&mine=true",
     )
+
+
+def test_transient_channel_check_and_mid_upload_refresh(tmp_path, monkeypatch):
+    token_path = tmp_path / "token.json"
+    token_path.write_text(
+        json.dumps(
+            dict(
+                token="old",
+                client_id="client",
+                client_secret="secret",
+                refresh_token="refresh",
+                token_uri="https://oauth.example/token",
+            )
+        )
+    )
+    video = tmp_path / "video"
+    video.write_bytes(b"abcdef")
+    session = yt.MEDIA + "session"
+    busy = HTTPError("url", 503, "busy", Message(), None)
+    unauthorized = HTTPError("url", 401, "expired", Message(), None)
+    exchange = Mock(
+        side_effect=[
+            busy,
+            ({}, {"items": [{"id": "speaker"}]}),
+            ({"Location": session}, {}),
+            unauthorized,
+            busy,
+            ({}, {"access_token": "fresh"}),
+            ({}, {"id": "uploaded"}),
+        ]
+    )
+    sleep = Mock()
+    monkeypatch.setattr(yt, "exchange", exchange)
+    monkeypatch.setattr(yt.time, "sleep", sleep)
+    client = yt.Client(token_path)
+
+    yt.guard(client, "speaker")
+    assert yt.upload(client, video, {}) == {"id": "uploaded"}
+    first_put, final_put = (exchange.call_args_list[i].args[0] for i in (3, 6))
+    assert first_put.full_url == final_put.full_url == session
+    assert final_put.data == b"abcdef"
+    assert final_put.get_header("Authorization") == "Bearer fresh"
+    assert [call.args for call in sleep.call_args_list] == [(1,), (1,)]
+
+
+@pytest.mark.parametrize("credential_source", ["file", "refresh", "transport"])
+def test_cli_does_not_print_bearer_values(monkeypatch, capsys, credential_source):
+    secret = "sensitive-example-token"
+    credentials = dict(
+        token=secret,
+        client_id="client",
+        client_secret="secret",
+        refresh_token="refresh",
+        token_uri="https://oauth.example/token",
+    )
+    if credential_source == "file":
+        credentials["token"] += "\n"
+    elif credential_source == "refresh":
+        del credentials["token"]
+
+    def exchange(request):
+        if request.full_url == credentials["token_uri"]:
+            return {}, {"access_token": secret + "\n"}
+        raise ValueError(f"Invalid header: {request.get_header('Authorization')}")
+
+    profile = {
+        "schema_version": 5,
+        "publishing_process": {
+            "video_publishing": {
+                "schema_version": 1,
+                "enabled": True,
+                "self_recorded_host": "youtube",
+                "default_privacy_until_shownotes": "private",
+                "token_path": "credentials",
+            }
+        },
+    }
+    monkeypatch.setattr(
+        yt, "read_json", lambda path: profile if path == "profile" else credentials
+    )
+    monkeypatch.setattr(yt, "exchange", Mock(side_effect=exchange))
+    monkeypatch.setattr(
+        "sys.argv", ["youtube-publish.py", "show", "--profile", "profile", "id"]
+    )
+    with pytest.raises(SystemExit) as result:
+        yt.main()
+    assert result.value.code == 1
+    stderr = capsys.readouterr().err
+    assert secret not in stderr
+    if credential_source == "transport":
+        assert "Invalid request or response" in stderr
+    else:
+        assert yt.CONSENT in stderr
+    assert yt.exchange.call_count == (0 if credential_source == "file" else 1)
+
+
+SKILLS = SCRIPTS.parents[1]
+RECORDING = SKILLS / "presentation-publisher/references/recording.md"
+
+
+def test_recording_workflow_registers_audio_before_claim():
+    doc = RECORDING.read_text()
+    transcript = doc.index(
+        'fetch-transcript.py" "{id}" --audio "{vault_root}/{audio_local_path}"'
+    )
+    preflight = doc.index('preflight-vault.py"')
+    assert (
+        doc.index("--require-lanes core,source-video,source-media,whisper") < transcript
+    )
+    assert transcript < doc.index('apply-source-repairs.py"') < preflight
+    assert doc.index("declare_local_audio") < preflight
+    assert doc.index('mutate-tracking-database.py"', transcript) < preflight
+    assert doc.index("transcript_path`, `transcripts/{id}.txt") < preflight
+
+
+def test_recording_workflow_binds_public_video_before_shownotes_merge():
+    doc = RECORDING.read_text()
+    public = doc.index("--privacy public")
+    download = doc.index('batch-download-videos.py"')
+    assert public < download < doc.index("`slides-rebuild/{id}/{id}.mp4`")
+    assert doc.index("In one repair set `video_url`", download) < doc.index(
+        "Only then release the shownotes merge", download
+    )
+
+
+def test_recording_workflow_uses_one_approved_thumbnail():
+    doc = RECORDING.read_text()
+    assert doc.index("upload --profile") < doc.index("`thumbnail_scope: source_only`")
+    assert doc.index("`thumbnail_scope: source_only`") < doc.index(
+        "set-thumb --profile"
+    )
+    assert 'set-thumb --profile "{profile}" "{id}" "{thumbnail_source}"' in doc
+    assert "approved `thumbnail_source` to stage the Video line" in doc
+    placement = (SKILLS / "shownotes-publisher/references/thumbnails.md").read_text()
+    assert placement.index("supplies an approved `thumbnail_source`") < placement.index(
+        "This run adds the"
+    )
+    illustrations = (SKILLS / "illustrations/references/thumbnails.md").read_text()
+    assert "self-recorded presentation-publisher workflow" in illustrations
+
+
+def test_video_publishing_survives_profile_regeneration():
+    schema = (SKILLS / "vault-profile/references/speaker-profile-schema.md").read_text()
+    migration = schema.split("**Migration:**", 1)[1].split("**Generation reset:**", 1)[
+        0
+    ]
+    for setting in (
+        "infrastructure.template_layouts[].use_for",
+        "publishing_process.video_publishing",
+        "publishing_process.video_upload",
+    ):
+        assert setting in migration
+    assert "only value" not in migration
+
+
+def test_recording_quota_accounts_for_expected_volume_and_existing_load():
+    doc = RECORDING.read_text()
+    quota = doc.split("Expect a few talks per month.", 1)[1]
+    for text in (
+        "100 uploads/day",
+        "105 units per talk",
+        "10,000 shared units/day",
+        "measured",
+        "Quotas page",
+        "Subtract usage",
+        "remaining",
+    ):
+        assert text in quota

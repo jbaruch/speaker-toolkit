@@ -1787,6 +1787,12 @@ def test_a_qr_code_object_or_no_qr_code_at_all_validates(
         ("self_recorded_host", "vimeo"),
         ("token_path", None),
         ("title_template", 5),
+        ("video_description_template", "{unknown}"),
+        ("video_description_template", "{title:d}"),
+        ("video_description_template", "{title"),
+        ("video_description_template", "{title.__class__}"),
+        ("video_description_template", "{title:{unknown}}"),
+        ("video_description_template", "{}"),
     ],
 )
 def test_self_recorded_profile_contract(validate_profile, tmp_path, capsys, key, value):
@@ -1800,7 +1806,7 @@ def test_self_recorded_profile_contract(validate_profile, tmp_path, capsys, key,
         default_privacy_until_shownotes="private",
         self_recorded_host="youtube",
         embed_method="both",
-        video_description_template="{title}",
+        video_description_template="{{Talk}} {title} at {conference} {year} {shownotes_url}",
     )
     profile["publishing_process"] = {
         "video_publishing": video,

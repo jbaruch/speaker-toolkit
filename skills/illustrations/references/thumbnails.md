@@ -5,12 +5,15 @@ Reference for Step 13 (thumbnail) in `SKILL.md`. First read
 
 ## Requested Scope
 
-A shownotes-publisher generation handoff supplies `thumbnail_scope: source_only`.
+Shownotes-publisher and the self-recorded presentation-publisher workflow
+request `thumbnail_scope: source_only` when they own downstream placement.
 Run the read-only preflight and Sub-steps 1–8, retaining their speaker-selection
 and approval gates. Return the approved source's actual absolute path as
 `thumbnail_source` to the caller. Do not invoke shownotes-publisher or run
 Sub-steps 9–10 in this scope; the caller already owns placement and publication.
-It needs no YouTube URL and may run before delivery.
+Shownotes can request this scope before delivery without a YouTube URL.
+The self-recorded workflow supplies the private upload’s real URL and uses
+the approved image for both YouTube and shownotes.
 
 Other thumbnail requests retain the full workflow below. On return from an
 authorized shownotes handoff, reuse any approved `thumbnail_source` it returns
