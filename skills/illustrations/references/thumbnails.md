@@ -34,7 +34,10 @@ Before any thumbnail work, confirm the inputs:
    `Skill(skill: "vault-ingress")` at Step 1.
 
 When Generation chained here, `python_path` is already resolved: run the read
-below with `"{python_path}"` in place of `"{host_python}"` and skip the repeat.
+below with `"{python_path}"` in place of `"{host_python}"`. Skip the repeat only
+when the report's `config.python_path` exactly equals that `python_path`;
+otherwise repeat the read under the newly configured path and require the same
+SHA-256.
 Otherwise set `host_python` to the current host's explicit absolute interpreter
 path (not a PATH lookup). The sole interpreter-bootstrap exception is one
 stdlib-only owner read:
