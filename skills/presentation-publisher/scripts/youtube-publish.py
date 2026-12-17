@@ -259,12 +259,22 @@ def chapters(timing, markers):
         segment = next((s for s in remaining if phrase in s["text"].casefold()), None)
         if segment is None:
             raise ValueError(f"Could not match {title} in sequence")
-        start = int(segment.get("start_seconds", segment.get("start"))) if lines else 0
+        segment_start = segment.get("start_seconds", segment.get("start"))
+        if segment_start is None:
+            raise ValueError(
+                f"Segment matched for {title} needs start_seconds or start"
+            )
+        start = int(segment_start) if lines else 0
         if start - previous < 10:
             raise ValueError(
                 "Chapters must begin at 00:00 and be at least ten seconds apart"
             )
-        lines.append(f"{start // 60:02}:{start % 60:02} {title}")
+        hours, remainder = divmod(start, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        timestamp = f"{minutes:02}:{seconds:02}"
+        if hours:
+            timestamp = f"{hours}:{timestamp}"
+        lines.append(f"{timestamp} {title}")
         previous = start
     last = segments[-1]
     end = last.get("end_seconds", last.get("end"))

@@ -75,5 +75,6 @@ Finish here when that single action returns; do not run other publishing steps.
 ## Step 6 — Publish a Recording
 
 For self-recorded talks, follow [recording.md](references/recording.md) from
-camera clips through verified public playback and shownotes merge. Return the
-local recording paths, video URL and shownotes result. Finish here.
+camera clips through verified public playback, shownotes merge and the
+handoff to vault ingress. Return the local recording paths, video URL,
+shownotes result and ingress outcome. Finish here.
