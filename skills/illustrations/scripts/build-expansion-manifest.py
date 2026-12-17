@@ -153,7 +153,7 @@ def _require_usable_frames(specs: list[dict], builds_dir: Path) -> None:
     """
     for spec in specs:
         parent, steps = spec["parent"], spec["steps"]
-        found = frames_for(builds_dir, parent)
+        found = frames_for(builds_dir, parent, steps)
         missing = [s for s in steps if s not in found]
         if missing:
             raise SystemExit(
@@ -220,7 +220,7 @@ def build_manifest(
     builds = []
     for spec in specs:
         parent, steps = spec["parent"], spec["steps"]
-        found = frames_for(builds_dir, parent)
+        found = frames_for(builds_dir, parent, steps)
         position = positions[parent]
         try:
             frame_notes, warnings = split_note(

@@ -99,9 +99,7 @@ def deck_stamp_set(
         declared = {build.step for build in slide.builds}
         if declared:
             images.extend(
-                path
-                for step, path in build_frames(builds_dir, slide.n).items()
-                if step in declared
+                path for path in build_frames(builds_dir, slide.n, declared).values()
             )
     return sorted(images)
 

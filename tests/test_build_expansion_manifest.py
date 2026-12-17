@@ -620,3 +620,17 @@ def test_manifest_ignores_backup_and_refuses_duplicate_frame(
     frame.with_suffix(".png").write_bytes(frame.read_bytes())
     with pytest.raises(SystemExit, match="duplicate frames"):
         build_expansion_manifest.build_manifest(outline, builds)
+
+
+def test_manifest_ignores_duplicate_frames_outside_declared_steps(
+    build_expansion_manifest, tmp_path
+):
+    slides = [s for s in DEFAULT_SLIDES if s["n"] == 7]
+    outline = _make_outline(tmp_path, slides)
+    builds = tmp_path / "builds"
+    _make_frames(builds, 7, 4)
+    stale = builds / "slide-07-build-09.jpg"
+    stale.write_bytes((builds / "slide-07-build-00.jpg").read_bytes())
+    stale.with_suffix(".png").write_bytes(stale.read_bytes())
+    manifest = build_expansion_manifest.build_manifest(outline, builds)
+    assert str(stale) not in manifest["builds"][0]["frames"]
