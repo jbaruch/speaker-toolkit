@@ -3339,26 +3339,14 @@ def test_selected_build_preflights_mask_before_unmasked_render(
     assert set(builds.iterdir()) == {full}
 
 
-def test_overlapping_shifts_preserve_both_frames(
-    generate_illustrations, tmp_path, monkeypatch
-):
-    gi = generate_illustrations
-    a, b, c = [tmp_path / f"slide-60-build-{k:02}.png" for k in range(3)]
-    a.write_bytes(b"first")
-    c.write_bytes(b"last")
-    rename = Path.rename
-
-    def stage_then_shift(source, target):
-        result = rename(source, target)
-        if source == c:
-            gi.shift_frames(tmp_path, 60, 0, 1)
-        return result
-
-    monkeypatch.setattr(Path, "rename", stage_then_shift)
-    with pytest.raises(FileExistsError):
-        gi.shift_frames(tmp_path, 60, 2, -1)
-    assert set(tmp_path.iterdir()) == {b, c}
-    assert (b.read_bytes(), c.read_bytes()) == (b"first", b"last")
+def test_existing_shift_lock_refuses_before_preflight(generate_illustrations, tmp_path):
+    lock = tmp_path / ".slide-60-shift.lock"
+    lock.touch()
+    with pytest.raises(
+        SystemExit, match=r"\.slide-60-shift\.lock.*only if no shift is running"
+    ):
+        generate_illustrations.shift_frames(tmp_path, 60, 0, 1)
+    assert set(tmp_path.iterdir()) == {lock}
 
 
 def test_shift_approved_frames(
@@ -3389,25 +3377,31 @@ def test_shift_approved_frames(
     second.write_bytes(b"second")
     with pytest.raises(SystemExit, match="Clear space"):
         shift(1, "down")
+
     # At the first publication both originals must already be staged. Fail
     # midway through publication to verify the approved files are recoverable.
-    link = os.link
+    def unsupported_link(*args):
+        pytest.fail("Frame shifts must work without hard links")
+
+    monkeypatch.setattr(os, "link", unsupported_link)
+    rename = Path.rename
     publications = []
 
-    def interrupted_link(source, target):
+    def interrupted_rename(source, target):
         if target in (b, c):
             if not publications:
                 assert not a.exists() and not second.exists()
             publications.append(target)
             if len(publications) == 2:
                 raise OSError("interrupted publication")
-        return link(source, target)
+        return rename(source, target)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "link", interrupted_link)
+        patch.setattr(Path, "rename", interrupted_rename)
         with pytest.raises(OSError, match="interrupted publication"):
             shift(0, "up")
     assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
+    assert set(builds.iterdir()) == {a, second}
     assert capsys.readouterr().out == ""
     shift(0, "up")
     assert json.loads(capsys.readouterr().out) == {a.name: b.name, second.name: c.name}

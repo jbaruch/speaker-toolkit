@@ -61,7 +61,10 @@ outline. It moves that slide's existing frames at index `FIRST` and above
 by one position in `illustrations/builds/`, preserving bytes and extensions.
 Exit 0 prints a JSON object mapping old filenames to new filenames on stdout.
 Exit 2 means invalid arguments. Exit 1 reports input or filesystem failures
-on stderr. Frame preflight refuses missing matches, duplicates, or occupied
+on stderr. Each shift holds an exclusive `.slide-NN-shift.lock` in the builds
+directory from before preflight through any rollback. If the lock exists,
+the command exits 1 immediately. Delete it only if no shift is running for
+that slide. Frame preflight refuses missing matches, duplicates, or occupied
 or invalid destinations before renaming. If staging or publication fails,
 the script attempts to restore the original names. If rollback or cleanup
 fails, inspect the frame directory and any `.shift` files before retrying.
@@ -86,7 +89,12 @@ zero-based slide positions in the unexpanded deck. The command writes each bare
 build cue as a separate `[BUILD NN]` line in that slide's note.
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/notes-map.py" outline.yaml > notes.json
+(
+  notes_tmp=$(mktemp ./notes.json.XXXXXX) || exit 1
+  trap 'rm -f "$notes_tmp"' EXIT
+  "{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/notes-map.py" outline.yaml > "$notes_tmp" &&
+    mv "$notes_tmp" notes.json
+)
 ```
 
 Once the frames and source notes match the revised outline, run

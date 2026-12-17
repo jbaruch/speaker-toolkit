@@ -35,6 +35,8 @@ Frame shifts:
     The outline, notes, and manifests stay untouched. Exit 0 prints a JSON
     object mapping old filenames to new filenames on stdout. Exit 2 reports
     invalid arguments. Exit 1 reports input or filesystem failures on stderr.
+    A per-slide .slide-NN-shift.lock guards preflight and renames. An existing
+    lock causes exit 1. Delete it only if no shift is running for that slide.
     Frame preflight refuses missing matches, duplicates, and occupied or
     invalid destinations before renaming. Staging or publication errors trigger
     an attempt to restore original names. If rollback or cleanup fails,
@@ -2619,6 +2621,23 @@ def build_frames(directory, slide):
 
 
 def shift_frames(directory, slide, first, direction):
+    lock = Path(directory) / f".slide-{slide:02d}-shift.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        sys.exit(
+            f"Shift lock {lock} exists. Delete it only if no shift is running for this slide."
+        )
+    except FileNotFoundError:
+        sys.exit(f"No frames to shift for slide {slide} in {directory}.")
+    try:
+        os.close(fd)
+        _shift_locked_frames(directory, slide, first, direction)
+    finally:
+        lock.unlink()
+
+
+def _shift_locked_frames(directory, slide, first, direction):
     frames = build_frames(directory, slide)
     moves = {}
     for index, source in sorted(frames.items()):
@@ -2645,23 +2664,16 @@ def shift_frames(directory, slide, first, direction):
         for source, (temp, _) in moves.items():
             source.rename(temp)
             staged.append(source)
-        # Keep staged originals until every destination is claimed. link()
-        # refuses an intervening publication even after both shifts preflight.
         for source, (temp, dest) in moves.items():
-            os.link(temp, dest)
+            temp.rename(dest)
             published.append(source)
     except OSError:
         for source in published:
             temp, dest = moves[source]
-            if dest.exists() and temp.samefile(dest):
-                dest.unlink()
+            dest.rename(temp)
         for source in staged:
-            temp = moves[source][0]
-            os.link(temp, source)
-            temp.unlink()
+            moves[source][0].rename(source)
         raise
-    for temp, _ in moves.values():
-        temp.unlink()
     print(json.dumps({source.name: dest.name for source, (_, dest) in moves.items()}))
 
 
