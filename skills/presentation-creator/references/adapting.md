@@ -41,11 +41,7 @@ existing talk folder as the source and follow the skill's resume path.
    exit 2, surface the reader's diagnostic and resolve the read failure before
    completing the checklist.
 
-2. Read `next-delivery.md` in the source talk folder if it exists. Use its
-   notes, slide references, and evidence to inform checklist items and
-   applicability. Leave the source file and tracking database untouched.
-
-3. List every ongoing goal by ID with its metric and target. Include goals
+2. List every ongoing goal by ID with its metric and target. Include goals
    with status `active`, `improving`, `stalled`, or `regressed`. Have the
    author review each goal with the speaker and mark it **applies** or
    **does not apply** to this talk. Use the goal's wording and source material

@@ -606,7 +606,6 @@ def test_creator_routes_existing_talk_goals_from_intake_to_guardrails() -> None:
         'read-tracking-database.py"' in adapting
     )
     assert "`database.improvement_goals`" in adapting
-    assert "`next-delivery.md`" in adapting
     assert "**applies**" in adapting and "**does not apply**" in adapting
     assert "{addressed | not addressed}" in guardrails
     assert '"{database}"' in adapting
@@ -614,4 +613,7 @@ def test_creator_routes_existing_talk_goals_from_intake_to_guardrails() -> None:
     for status in ("active", "improving", "stalled", "regressed"):
         assert f"`{status}`" in adapting
     assert "required" in adapting
-    assert "before" in guardrails and "deck" in guardrails
+    coverage = guardrails.split("## 15. Improvement Goal Coverage", 1)[1].split(
+        "\n## ", 1
+    )[0]
+    assert "before any deck build" in coverage
