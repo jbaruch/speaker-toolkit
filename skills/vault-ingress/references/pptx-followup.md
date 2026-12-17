@@ -11,6 +11,8 @@ include list, so it is the extraction step that runs, unchanged.
 `classify-pptx-evidence.py` gates what happens to its results: persist a new
 receipt for the records it reports `needs_extraction`. Keep `current` receipts
 unless catalog selects the row for a copy-role transition described below.
+For `dataless` rows, use the download inventory and rerun classification after
+the provider finishes downloading the deck.
 Unmatched entries and PDF-primary talks with a PPTX already report
 `pending`, so naming them separately can only overwrite a record the classifier
 proved current. The gate is never a boolean read: a stale, legacy, or

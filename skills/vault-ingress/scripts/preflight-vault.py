@@ -29,7 +29,7 @@ from pathlib import Path
 import re
 from shlex import quote
 import sys
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 from failure_diagnostics import sanitized_frames
 from artifact_locator import (
@@ -106,6 +106,7 @@ from pptx_catalog_assessment import (
     attestation_conflicts,
     deck_claim_conflicts,
     deck_locator_key,
+    DeckKey,
     latest_attestations,
     recorded_deck_pointers,
     resolve_pptx_source_dir,
@@ -377,25 +378,38 @@ class VaultPreflight:
             self._artifact_root = admitted_root or self.vault_root
         return self._artifact_root
 
-    def _check_pptx_visual_evidence(self) -> None:
+    def _check_pptx_visual_evidence(self) -> set[DeckKey]:
         """Report catalog decks whose visual evidence is not current (#229).
 
         The observation and classification live in
         `pptx_catalog_selection.classify_catalog`, shared with
         `classify-pptx-evidence.py`, so preflight and the ingress workflow
-        cannot disagree about which decks need regeneration. Findings are
-        warnings — a stale or unverifiable extraction is work to schedule, not
-        a reason to refuse the vault.
+        cannot disagree about which decks need regeneration. Extraction
+        findings are warnings. An online-only deck blocks verification of a
+        bound catalog row.
         """
+        source = resolve_pptx_source_dir(self.database, vault_root=self.vault_root)
+        dataless_decks: set[DeckKey] = set()
         for row in classify_catalog(
             self.database,
             vault_root=self.vault_root,
-            pptx_source_dir=self.config.get("pptx_source_dir"),
+            pptx_source_dir=source,
             talk_filenames=self.evidence_filenames,
         ):
+            index = row["index"]
+            if row.get("reason_code") == ARTIFACT_DATALESS:
+                dataless_decks.add(deck_locator_key(row["pptx_path"], source))
+                bound = self.database["pptx_catalog"][index].get("talk_filename")
+                self.add(
+                    "blocking" if bound else "warning",
+                    ARTIFACT_DATALESS,
+                    str(row["error"]),
+                    field=f"pptx_catalog[{index}].pptx_path",
+                    actual=row["cloud_artifacts"],
+                )
+                continue
             if not row["needs_extraction"]:
                 continue
-            index = row["index"]
             if row["classification"] is None:
                 self.add(
                     "warning",
@@ -423,8 +437,11 @@ class VaultPreflight:
                     "pipeline_version": PPTX_EXTRACTION_PIPELINE_VERSION,
                 },
             )
+        return dataless_decks
 
-    def _check_pptx_talk_identity(self, *, ledger_validated: bool = True) -> None:
+    def _check_pptx_talk_identity(
+        self, *, ledger_validated: bool = True, dataless_decks: Collection[DeckKey] = ()
+    ) -> None:
         """Report catalog rows whose talk binding is not proven (#176).
 
         This is the catalog-wide sweep. The writer refuses a NEW unproven
@@ -502,6 +519,16 @@ class VaultPreflight:
             path = decision["pptx_path"]
             if id(decision) not in active_decision_ids:
                 continue
+            if dataless_decks and deck_locator_key(path, source) in dataless_decks:
+                self.add(
+                    "blocking",
+                    ARTIFACT_DATALESS,
+                    "Download the online-only deck with your cloud provider, "
+                    "then rerun preflight to verify the owner decision.",
+                    field=f"pptx_attestations[{index}].source_identity",
+                    actual=path,
+                )
+                continue
             observations[path] = observed_source_fingerprint(path, source)
             if observations[path] != decision["source_identity"]:
                 pointers = recorded_deck_pointers(
@@ -523,9 +550,8 @@ class VaultPreflight:
             if not isinstance(record, dict):
                 continue
             path = record.get("pptx_path")
-            disagreement = copy_owner_disagreement(
-                record, decisions.get(deck_locator_key(path, source))
-            )
+            key = deck_locator_key(path, source)
+            disagreement = copy_owner_disagreement(record, decisions.get(key))
             if disagreement is not None:
                 self.add(
                     "blocking",
@@ -573,6 +599,8 @@ class VaultPreflight:
             if not isinstance(pptx_path, str) or not isinstance(talk_filename, str):
                 refusal = "identity_assessment_incomplete"
             else:
+                if key in dataless_decks:
+                    continue
                 # Observed here rather than read off the row: the row's own
                 # fingerprint is what a changed deck would have to update, so
                 # trusting it would compare the record against itself. The deck
@@ -830,8 +858,10 @@ class VaultPreflight:
                     actual=filename,
                 )
         if self.evidence_filenames is None or self.evidence_filenames:
-            self._check_pptx_visual_evidence()
-            self._check_pptx_talk_identity(ledger_validated=ledger_validated)
+            dataless_decks = self._check_pptx_visual_evidence()
+            self._check_pptx_talk_identity(
+                ledger_validated=ledger_validated, dataless_decks=dataless_decks
+            )
 
         for index in range(len(self.talks)):
             self._validate_sources(index)

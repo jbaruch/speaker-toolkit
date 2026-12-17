@@ -6,7 +6,9 @@ reproduces (`script-delegation` -> The Core Principle). For every
 `pptx_catalog` record this makes the two live observations the classifier
 requires — the deck's fingerprint under `config.pptx_source_dir`, and the
 extraction artifact's SHA-256 under the vault root — and reports the resulting
-class. Only `current` may skip extraction; every other class regenerates.
+class. Online-only decks report `dataless` with a `cloud_artifacts` inventory
+before content reads. Download them with the cloud provider and rerun the
+classifier to decide whether to extract.
 
 A persisted receipt is a hint, never authority: an unreadable deck or a
 deleted artifact reports `unverified`, not `current`.
@@ -29,6 +31,7 @@ import json
 from pathlib import Path
 import sys
 
+from pptx_catalog_assessment import resolve_pptx_source_dir
 from pptx_catalog_selection import (
     SELECTION_SCHEMA_VERSION,
     classify_catalog,
@@ -79,14 +82,10 @@ def execute(value: str | Path) -> dict[str, object]:
             reason_code="owner_state_unusable",
         )
 
-    config = database.get("config")
-    pptx_source_dir = (
-        config.get("pptx_source_dir") if isinstance(config, dict) else None
-    )
     records = classify_catalog(
         database,
         vault_root=vault_root,
-        pptx_source_dir=pptx_source_dir,
+        pptx_source_dir=resolve_pptx_source_dir(database, vault_root=vault_root),
     )
     return {
         "schema_version": REPORT_SCHEMA_VERSION,

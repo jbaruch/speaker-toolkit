@@ -43,7 +43,9 @@ Usage:
                       has no owner copy decision.
                     * A stored unbound non-copy now matches a cataloged original
                       and has no owner decision or an owner delivery decision.
-    --deck          a root-relative `pptx_path` to select; repeatable.
+    --deck          a root-relative `pptx_path` to select; repeatable. Only
+                    selected decks are opened. Unselected extraction results
+                    can still flag a possible identical-copy conflict.
     --artifact-dir  where the extraction artifacts go, relative to the vault root.
     --dry-run       write no artifact; the plan still names what would be written.
 
@@ -78,6 +80,7 @@ import stat
 from typing import Any, Collection, Mapping, Sequence
 
 from artifact_locator import ArtifactLocatorError, classify_artifact_locator
+from cloud_artifacts import ARTIFACT_DATALESS
 from pptx_catalog_assessment import (
     REASON_COPY_OWNER_CONFLICT,
     copy_owner_disagreement,
@@ -623,6 +626,7 @@ def plan_decks(
     needs_refresh: Collection[object],
     vault_root: Path | None = None,
     attestation_findings: list[dict[str, Any]] | None = None,
+    dataless_rows: Mapping[DeckKey, Mapping[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, bytes]]:
     """Return the deck report, mutations and artifact contents.
 
@@ -667,6 +671,7 @@ def plan_decks(
         if relative is not None:
             by_path[deck_locator_key(relative, source_root)] = (relative, result)
     refresh_keys = {deck_locator_key(path, source_root) for path in needs_refresh}
+    dataless_rows = dataless_rows or {}
     active = active_attestations(database)
     bound_keys = {
         deck_locator_key(row.get("pptx_path"), source_root)
@@ -693,11 +698,15 @@ def plan_decks(
     for keys in batch_digests.values():
         if len(keys) < 2:
             continue
-        # Confirm batch peers still have the extracted bytes. An owner-reviewed
-        # non-delivery no longer participates in the ambiguity.
+        # Verify selected peers. Matching extraction results for unverified
+        # peers are enough to request review, and cannot confirm a copy.
         live = {}
+        unverified = {}
         for key in keys:
             path, result = by_path[key]
+            if key not in wanted or key in dataless_rows:
+                unverified[key] = path
+                continue
             observed = observed_source_fingerprint(path, source_root)
             if observed is None or observed != result.get("input_fingerprint"):
                 continue
@@ -711,7 +720,7 @@ def plan_decks(
             live[key] = path
         for key in live:
             identical_paths[key] = sorted(
-                path for other, path in live.items() if other != key
+                path for other, path in (live | unverified).items() if other != key
             )
 
     candidates = candidate_talks(database)
@@ -745,6 +754,14 @@ def plan_decks(
                 "pptx_path": pptx_path,
                 "disposition": DISPOSITION_REVIEW,
                 "reason_codes": [conflict["reason_code"]],
+            }
+        elif (dataless := dataless_rows.get(key)) is not None:
+            return {
+                "pptx_path": pptx_path,
+                "disposition": DISPOSITION_UNREADABLE,
+                "reason_codes": [ARTIFACT_DATALESS],
+                "error": dataless["error"],
+                "cloud_artifacts": dataless["cloud_artifacts"],
             }
         elif stored is not None and key not in refresh_keys:
             return {
@@ -861,7 +878,10 @@ def plan_decks(
             key, identical_copy=key in identical_copies and key not in disagreements
         )
         for key in wanted
-        if selected_decks or key not in cataloged or key in refresh_keys
+        if selected_decks
+        or key not in cataloged
+        or key in refresh_keys
+        or key in dataless_rows
     ]
     claims = delivery_deck_claims(
         catalog,
@@ -1053,12 +1073,24 @@ def execute(
     source_root = resolve_pptx_source_dir(database, vault_root=vault_root)
     # The classifier's own verdict, observed against the same source root the decks
     # are read from, so this never re-derives which rows are stale.
+    selected_keys = {deck_locator_key(path, source_root) for path in selected_decks}
+    classifications = classify_catalog(
+        database,
+        vault_root=vault_root,
+        pptx_source_dir=source_root,
+        select_deck=(
+            (lambda path: deck_locator_key(path, source_root) in selected_keys)
+            if selected_decks
+            else None
+        ),
+    )
     needs_refresh = {
-        row["pptx_path"]
-        for row in classify_catalog(
-            database, vault_root=vault_root, pptx_source_dir=source_root
-        )
-        if row["needs_extraction"]
+        row["pptx_path"] for row in classifications if row["needs_extraction"]
+    }
+    dataless_rows = {
+        deck_locator_key(row["pptx_path"], source_root): row
+        for row in classifications
+        if row.get("reason_code") == ARTIFACT_DATALESS
     }
     findings: list[dict[str, Any]] = []
     decks, mutations, artifacts = plan_decks(
@@ -1070,6 +1102,7 @@ def execute(
         needs_refresh=needs_refresh,
         vault_root=vault_root,
         attestation_findings=findings,
+        dataless_rows=dataless_rows,
     )
     written = (
         []

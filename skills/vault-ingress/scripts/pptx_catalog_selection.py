@@ -13,16 +13,23 @@ workflow. Neither reimplements the observation or the classification.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat as stat_module
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from artifact_locator import (
     ArtifactLocatorError,
     classify_artifact_locator,
     materialize_artifact_locator,
+)
+from artifact_metadata import cloud_placeholder_details
+from cloud_artifacts import (
+    ARTIFACT_DATALESS,
+    ArtifactDatalessError,
+    summarize_cloud_artifacts,
 )
 from pptx_evidence import (
     PPTX_EXTRACTION_PIPELINE_VERSION,
@@ -44,7 +51,9 @@ _READ_CHUNK_BYTES = 1024 * 1024
 _REQUIRED_OPEN_FLAGS = ("O_NOFOLLOW", "O_DIRECTORY")
 
 
-def open_contained_descriptor(root: object, parts: tuple[str, ...]) -> int | None:
+def open_contained_descriptor(
+    root: object, parts: tuple[str, ...], *, refuse_dataless: bool = False
+) -> int | None:
     """Open a descendant of ``root``, refusing every symlink below the root.
 
     Checking a resolved path and then opening it by name are two separate
@@ -59,6 +68,9 @@ def open_contained_descriptor(root: object, parts: tuple[str, ...]) -> int | Non
     without descriptor-relative opens or without the no-follow primitives
     included. An uncertain answer must be the closed one, because this decides
     what gets read.
+
+    With `refuse_dataless`, inspect leaf metadata before opening it and
+    distinguish unavailable cloud content from ordinary I/O errors.
     """
     if not parts or os.open not in os.supports_dir_fd:
         return None
@@ -79,12 +91,28 @@ def open_contained_descriptor(root: object, parts: tuple[str, ...]) -> int | Non
             os.close(current)
             current = nested
         try:
+            if refuse_dataless:
+                metadata = os.stat(parts[-1], dir_fd=current, follow_symlinks=False)
+                if not stat_module.S_ISREG(metadata.st_mode):
+                    return None
+                if (
+                    cloud_placeholder_details(
+                        flags=getattr(metadata, "st_flags", None),
+                        file_attributes=getattr(metadata, "st_file_attributes", None),
+                    )
+                    is not None
+                ):
+                    raise ArtifactDatalessError(
+                        Path(str(root)).joinpath(*parts), size_bytes=metadata.st_size
+                    )
             descriptor = os.open(
                 parts[-1],
                 os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | no_follow,
                 dir_fd=current,
             )
-        except OSError:
+        except OSError as exc:
+            if refuse_dataless and exc.errno == errno.EDEADLK:
+                raise ArtifactDatalessError(Path(str(root)).joinpath(*parts)) from exc
             return None
     finally:
         os.close(current)
@@ -94,7 +122,9 @@ def open_contained_descriptor(root: object, parts: tuple[str, ...]) -> int | Non
     return descriptor
 
 
-def digest_and_size(path: object, root: object) -> tuple[str, int] | None:
+def digest_and_size(
+    path: object, root: object, *, refuse_dataless: bool = False
+) -> tuple[str, int] | None:
     """SHA-256 and byte count of one artifact, or None when it cannot be read.
 
     Catalog locators are root-relative by contract, and this enforces it
@@ -115,7 +145,7 @@ def digest_and_size(path: object, root: object) -> tuple[str, int] | None:
         parts = resolved.relative_to(Path(str(root))).parts
     except (ArtifactLocatorError, TypeError, ValueError):
         return None
-    descriptor = open_contained_descriptor(root, parts)
+    descriptor = open_contained_descriptor(root, parts, refuse_dataless=refuse_dataless)
     if descriptor is None:
         return None
     digest = hashlib.sha256()
@@ -125,16 +155,20 @@ def digest_and_size(path: object, root: object) -> tuple[str, int] | None:
             for chunk in iter(lambda: source.read(_READ_CHUNK_BYTES), b""):
                 digest.update(chunk)
                 size += len(chunk)
-    except OSError:
+    except OSError as exc:
+        if refuse_dataless and exc.errno == errno.EDEADLK:
+            raise ArtifactDatalessError(resolved) from exc
         return None
     return digest.hexdigest(), size
 
 
 def observed_source_fingerprint(
-    pptx_path: object, pptx_source_dir: object
+    pptx_path: object, pptx_source_dir: object, *, refuse_dataless: bool = False
 ) -> dict[str, object] | None:
     """Fingerprint the deck as it exists now, in the extractor's shape."""
-    observed = digest_and_size(pptx_path, pptx_source_dir)
+    observed = digest_and_size(
+        pptx_path, pptx_source_dir, refuse_dataless=refuse_dataless
+    )
     if observed is None:
         return None
     digest, size = observed
@@ -162,12 +196,14 @@ def classify_catalog(
     vault_root: Path | str,
     pptx_source_dir: object,
     talk_filenames: frozenset[str] | None = None,
+    select_deck: Callable[[object], bool] | None = None,
 ) -> list[dict[str, Any]]:
-    """Classify every catalog record against the live deck and artifact.
+    """Classify selected catalog records against the live deck and artifact.
 
     A record whose receipt cannot be read is reported with a null
     classification and ``needs_extraction: true`` rather than dropped — a
     missing row would read as "nothing to regenerate".
+    A dataless deck is deferred until its bytes can be verified.
     """
     catalog = database.get("pptx_catalog")
     if not isinstance(catalog, list):
@@ -181,7 +217,46 @@ def classify_catalog(
             not isinstance(filename, str) or filename not in talk_filenames
         ):
             continue
-        source = observed_source_fingerprint(record.get("pptx_path"), pptx_source_dir)
+        path = record.get("pptx_path")
+        if select_deck is not None and not select_deck(path):
+            continue
+        try:
+            source = observed_source_fingerprint(
+                path, pptx_source_dir, refuse_dataless=True
+            )
+        except ArtifactDatalessError as exc:
+            assessment = {
+                "unavailable_evidence_sources": {
+                    "pptx": {
+                        "artifact_path": str(exc.path),
+                        "reason_code": "pptx_cloud_placeholder_unavailable",
+                        "details": {"size_bytes": exc.size_bytes},
+                    },
+                },
+            }
+            rows.append(
+                {
+                    "index": index,
+                    "pptx_path": path,
+                    "source_observed": False,
+                    "artifact_observed": False,
+                    "classification": "dataless",
+                    "needs_extraction": False,
+                    "reason_code": ARTIFACT_DATALESS,
+                    "error": str(exc),
+                    "cloud_artifacts": summarize_cloud_artifacts(
+                        [
+                            (
+                                filename
+                                if isinstance(filename, str) and filename
+                                else None,
+                                assessment,
+                            )
+                        ]
+                    ),
+                }
+            )
+            continue
         artifact = observed_artifact_digest(record.get("visual_evidence"), vault_root)
         row: dict[str, Any] = {
             "index": index,

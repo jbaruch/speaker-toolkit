@@ -26,7 +26,9 @@ class ArtifactDatalessError(RuntimeError):
 
     reason_code = ARTIFACT_DATALESS
 
-    def __init__(self, path: object) -> None:
+    def __init__(self, path: object, *, size_bytes: int | None = None) -> None:
+        self.path = path
+        self.size_bytes = size_bytes
         super().__init__(
             f"{path}: evidence is online-only. Hydrate the file with your cloud "
             "provider or open it from a materializing shell, then retry."
@@ -83,7 +85,7 @@ def cloud_artifact_blocking_reason(assessment: Mapping[str, object]) -> str | No
 
 
 def summarize_cloud_artifacts(
-    records: Iterable[tuple[str, Mapping[str, object]]],
+    records: Iterable[tuple[str | None, Mapping[str, object]]],
 ) -> dict[str, Any]:
     """Report distinct paths, affected talks, and explicitly incomplete costs."""
     artifacts: dict[object, dict[str, Any]] = {}
@@ -103,7 +105,8 @@ def summarize_cloud_artifacts(
             # do not turn either generation into a confident cost estimate.
             if entry["size_bytes"] != item["size_bytes"]:
                 entry["size_bytes"] = None
-            entry["filenames"].add(filename)
+            if filename is not None:
+                entry["filenames"].add(filename)
             entry["sources"].add(item["source"])
     rows = [
         {

@@ -658,6 +658,83 @@ def test_the_cli_reports_an_edited_deck_as_stale(
     assert report["records"][0]["classification"] == "stale"
 
 
+def test_the_cli_inventories_a_placeholder_without_opening_it(
+    classify_pptx_evidence, preflight_vault, tmp_path, monkeypatch
+) -> None:
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from artifact_metadata import MACOS_DATALESS_FLAG
+
+    record = _live_record(b"deck", b"artifact")
+    root, source = _vault(tmp_path, [record], deck=b"deck")
+    original_stat, original_open = os.stat, os.open
+
+    def stat(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None and path == "Talk.pptx":
+            return SimpleNamespace(
+                st_flags=MACOS_DATALESS_FLAG,
+                st_mode=result.st_mode,
+                st_size=result.st_size,
+            )
+        return result
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != "Talk.pptx", "placeholder deck was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = classify_pptx_evidence.execute(root)
+
+    [row] = report["records"]
+    assert row["classification"] == "dataless"
+    assert row["source_observed"] is False
+    assert row["artifact_observed"] is False
+    assert report["needs_extraction_count"] == 0
+    assert row["cloud_artifacts"]["total_bytes"] == 4
+    assert row["cloud_artifacts"]["artifacts"][0]["artifact_path"] == str(
+        source / "Talk.pptx"
+    )
+    assert row["cloud_artifacts"]["artifacts"][0]["filenames"] == [
+        record["talk_filename"]
+    ]
+
+    preflight = preflight_vault.run_preflight(root)
+    codes = {finding["code"] for finding in preflight["findings"]}
+    assert "artifact_dataless" in codes
+    assert "pptx_visual_evidence_not_current" not in codes
+    assert "pptx_talk_binding_source_unobservable" not in codes
+
+
+def test_the_cli_defers_a_deck_when_open_returns_edeadlk(
+    classify_pptx_evidence, tmp_path, monkeypatch
+) -> None:
+    import errno
+    import os
+
+    root, _source = _vault(tmp_path, [_live_record(b"deck", b"artifact")], deck=b"deck")
+    original_open = os.open
+
+    def open_file(path, *args, **kwargs):
+        if path == "Talk.pptx":
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    [row] = classify_pptx_evidence.execute(root)["records"]
+
+    assert row["reason_code"] == "artifact_dataless"
+    assert row["needs_extraction"] is False
+    assert row["cloud_artifacts"]["unknown_size_count"] == 1
+
+
 def test_the_cli_refuses_an_unusable_database(classify_pptx_evidence, tmp_path) -> None:
     root = tmp_path / "vault"
     root.mkdir()
