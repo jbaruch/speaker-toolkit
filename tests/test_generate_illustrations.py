@@ -3217,7 +3217,7 @@ def test_main_rejects_from_with_conflicting_actions(
     assert called == []
 
 
-@pytest.mark.parametrize("selection", ["0,1,3", "1,8", "1,4", "1,2"])
+@pytest.mark.parametrize("selection", ["0,1,3", "1,8", "1,4", "0,3"])
 def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, selection):
     gi = generate_illustrations
     steps = [
@@ -3229,7 +3229,7 @@ def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, sel
     outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
     builds = tmp_path / "builds"
     builds.mkdir()
-    full = builds / "slide-60-build-04.jpg"
+    full = builds / "slide-60-build-04.gif"
     middle = builds / "slide-60-build-02.webp"
     full.write_bytes(b"approved full")
     middle.write_bytes(b"approved middle")
@@ -3237,7 +3237,7 @@ def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, sel
         gi.sys, "argv", ["gen", str(outline), "--build", "60", "--steps", selection]
     )
     if selection != "0,1,3":
-        message = "restore frame 3" if selection == "1,2" else "choose only non-final"
+        message = "restore frame 1" if selection == "0,3" else "choose only non-final"
         with pytest.raises(SystemExit, match=message):
             gi.main()
         assert not calls
@@ -3254,6 +3254,86 @@ def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, sel
     assert middle.read_bytes() == b"approved middle"
 
 
+def test_selected_build_preflights_mask_before_unmasked_render(
+    generate_illustrations, tmp_path, monkeypatch, capsys
+):
+    import image_cli
+
+    gi = generate_illustrations
+    steps = [
+        {"step": k, "is_full": k == 2, "description": f"Erase {k}. Keep title."}
+        for k in range(3)
+    ]
+    steps[0]["erase_region"] = [0, 0, 1, 1]
+    outline = _single_build_slide(steps)
+    outline["model"] = "gpt-image-2.5-flare"
+    monkeypatch.setattr(
+        gi,
+        "_load_context",
+        lambda p, *, lane_options: (
+            gi.ImageKeys(options=lane_options),
+            outline,
+            str(tmp_path),
+        ),
+    )
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda p: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        image_cli,
+        "probe_codex",
+        lambda: image_cli.CliProbe(
+            "ready", "/fixture/codex", "0.153.2", auth_mode="chatgpt"
+        ),
+    )
+    calls = []
+
+    def render(lane, prompt, source):
+        calls.append(source)
+        return gi.ImageRender(b"edited", "image/png", lane)
+
+    monkeypatch.setattr(gi, "render_cli", render)
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    first = builds / "slide-60-build-01.png"
+    first.write_bytes(b"approved")
+    (builds / "slide-60-build-02.png").write_bytes(b"full")
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_build(
+            "outline.yaml",
+            "60",
+            selected_steps={0, 1},
+            lane_options=gi.ImageProviderOptions("cli", True),
+        )
+
+    assert exc.value.code == 1
+    assert "cli_mask_not_supported" in capsys.readouterr().err
+    assert calls == []
+    assert first.read_bytes() == b"approved"
+
+
+def test_overlapping_shifts_preserve_both_frames(
+    generate_illustrations, tmp_path, monkeypatch
+):
+    gi = generate_illustrations
+    a, b, c = [tmp_path / f"slide-60-build-{k:02}.png" for k in range(3)]
+    a.write_bytes(b"first")
+    c.write_bytes(b"last")
+    rename = Path.rename
+
+    def stage_then_shift(source, target):
+        result = rename(source, target)
+        if source == c:
+            gi.shift_frames(tmp_path, 60, 0, 1)
+        return result
+
+    monkeypatch.setattr(Path, "rename", stage_then_shift)
+    with pytest.raises(FileExistsError):
+        gi.shift_frames(tmp_path, 60, 2, -1)
+    assert set(tmp_path.iterdir()) == {b, c}
+    assert (b.read_bytes(), c.read_bytes()) == (b"first", b"last")
+
+
 def test_shift_approved_frames(
     generate_illustrations, build_expansion_manifest, tmp_path, monkeypatch
 ):
@@ -3261,7 +3341,9 @@ def test_shift_approved_frames(
     outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
     builds = tmp_path / "illustrations" / "builds"
     builds.mkdir(parents=True)
-    a, b, c = [builds / f"slide-60-build-{k:02}.png" for k in range(3)]
+    a, b = [builds / f"slide-60-build-{k:02}.png" for k in range(2)]
+    second = b.with_suffix(".gif")
+    c = builds / "slide-60-build-02.gif"
 
     def shift(first, direction):
         monkeypatch.setattr(
@@ -3277,33 +3359,33 @@ def test_shift_approved_frames(
     manifest.parent.mkdir(exist_ok=True)
     manifest.write_text('{"outline_dir": "approved-talk"}', encoding="utf-8")
     a.write_bytes(b"first")
-    b.write_bytes(b"second")
+    second.write_bytes(b"second")
     with pytest.raises(SystemExit, match="Clear space"):
         shift(1, "down")
     # At the first publication both originals must already be staged. Fail
     # midway through publication to verify the approved files are recoverable.
-    rename = Path.rename
+    link = os.link
     publications = []
 
-    def interrupted_rename(source, target):
+    def interrupted_link(source, target):
         if target in (b, c):
             if not publications:
-                assert not a.exists() and not b.exists()
+                assert not a.exists() and not second.exists()
             publications.append(target)
             if len(publications) == 2:
                 raise OSError("interrupted publication")
-        return rename(source, target)
+        return link(source, target)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "rename", interrupted_rename)
+        patch.setattr(os, "link", interrupted_link)
         with pytest.raises(OSError, match="interrupted publication"):
             shift(0, "up")
-    assert (a.read_bytes(), b.read_bytes()) == (b"first", b"second")
+    assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
     shift(0, "up")
     assert not a.exists()
     assert (b.read_bytes(), c.read_bytes()) == (b"first", b"second")
     assert build_expansion_manifest.frames_for(builds, 60) == {1: b, 2: c}
     assert manifest.read_text(encoding="utf-8") == '{"outline_dir": "approved-talk"}'
     shift(1, "down")
-    assert (a.read_bytes(), b.read_bytes()) == (b"first", b"second")
-    assert set(builds.iterdir()) == {a, b}
+    assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
+    assert set(builds.iterdir()) == {a, second}

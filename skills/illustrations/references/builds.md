@@ -40,19 +40,41 @@ a build talk only on the speaker's explicit request.
 Frames land in `illustrations/builds/slide-NN-build-MM.<ext>`.
 
 To prepend an empty scene to slide 5, renumber its outline steps up one and
-add step 0 with an erase instruction that keeps the title. Then run:
+add step 0 with an erase instruction that keeps the title. In the same slide's
+`script` in `outline.yaml`, increment each existing bare `cue: "BUILD NN"`.
+Place `cue: "BUILD 01"` immediately before the old opening narration. If the
+old opening had an explicit `BUILD 00`, its renumbered cue serves this purpose.
+For a silent opening frame, leave no spoken text before that cue. For example,
+“Panel only” now follows `BUILD 01` and “Panel with label” follows `BUILD 02`.
+Shift the approved images and render the new opening frame:
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --shift-frames 5 0 up
 "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --build 5 --steps 0
 ```
 
-For an insertion at K, shift from K. For a removal, move the obsolete frame
-aside and shift from K+1 down. A comma-separated selection such as
+For an insertion at K, increment outline steps and script cues from K onward,
+shift the frames from K up, and render the new step with `--steps K`. Put
+the new frame’s narration after its own bare build cue in the slide’s script.
+For a removal, move frame K aside, shift any later frames from K+1 down,
+and decrement their outline steps and script cues. Remove the obsolete step,
+its cue, and its narration, or move the narration to the frame it now describes.
+When a frame becomes the opening frame, place its narration before the first
+build cue. A comma-separated selection such as
 `--steps 0,2,3` edits only those steps, highest first. Each uses the next
 numbered frame, which must exist or be selected too. Omit the final full step.
-Style exploration's `rendered.json` has no build-frame entries. After rendering,
-regenerate any deck-expansion manifest and expanded notes as shown below.
+Style exploration's `rendered.json` has no build-frame entries. After editing
+the script, regenerate the source `notes.json` from the outline. Its keys are
+zero-based slide positions in the unexpanded deck. The command writes each bare
+build cue as a separate `[BUILD NN]` line in that slide's note.
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/notes-map.py" outline.yaml > notes.json
+```
+
+Once the frames and source notes match the revised outline, run
+`build-expansion-manifest.py` with both notes arguments as shown under Deck
+Insertion to regenerate `builds-manifest.json` and `notes-expanded.json`.
 
 Lane options are shared with generation; see
 [image-provider-lanes.md](image-provider-lanes.md). Unmasked OpenAI edits can

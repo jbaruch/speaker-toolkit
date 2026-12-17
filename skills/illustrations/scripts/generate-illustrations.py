@@ -156,8 +156,6 @@ RATE_LIMIT_DELAY = 5  # seconds between API requests
 # forever. Generous enough to let a present-but-slow file finish downloading.
 SECRETS_READ_TIMEOUT = 10
 
-IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"]
-
 # --- Title safe-zone policy (see skills/illustrations/references/title-overlay-rules.md) ---
 
 VALID_SAFE_ZONES = {
@@ -245,15 +243,14 @@ POSTER_NO_INVENTED_TEXT = (
     + " Leave writing surfaces blank or use only these declared strings."
 )
 
-# Canonical MIME <-> extension mapping
-_MIME_EXT_MAP = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
+# The first extension is the output spelling; discovery accepts every alias.
+_MIME_EXTENSIONS = {
+    "image/jpeg": (".jpg", ".jpeg"),
+    "image/png": (".png",),
+    "image/webp": (".webp",),
+    "image/gif": (".gif",),
 }
-_EXT_MIME_MAP = {v: k for k, v in _MIME_EXT_MAP.items()}
-_EXT_MIME_MAP[".jpeg"] = "image/jpeg"  # common alias
+_EXT_MIME_MAP = {ext: mime for mime, exts in _MIME_EXTENSIONS.items() for ext in exts}
 
 _VERSION_RE = re.compile(r"-v(\d+)\.\w+$")  # match file basenames only
 
@@ -861,7 +858,7 @@ def _read_base_geometry(image_path):
 
 def find_base_image(output_dir, slide_num):
     """Find the unversioned base image for a slide, or None."""
-    for ext in IMAGE_EXTENSIONS:
+    for ext in _EXT_MIME_MAP:
         candidate = os.path.join(output_dir, f"slide-{slide_num:02d}{ext}")
         if os.path.isfile(candidate):
             return candidate
@@ -893,7 +890,7 @@ def select_edit_input(output_dir, slide_num, source=None):
         os.path.basename(f)
         for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
         if _VERSION_RE.search(os.path.basename(f))
-        and os.path.splitext(f)[1].lower() in IMAGE_EXTENSIONS
+        and os.path.splitext(f)[1].lower() in _EXT_MIME_MAP
         and os.path.isfile(f)
         and os.path.getmtime(f) > base_mtime
     )
@@ -959,7 +956,7 @@ def next_version(output_dir, slide_num):
 
 def mime_to_ext(mime_type):
     """Convert MIME type to file extension."""
-    return _MIME_EXT_MAP.get(mime_type, ".png")
+    return _MIME_EXTENSIONS.get(mime_type, (".png",))[0]
 
 
 def ext_to_mime(ext):
@@ -1602,6 +1599,21 @@ def generate_image(
     return ImageRender(data, detail, lane)
 
 
+def _select_edit_lane(model, options, slide_format, erase_region, *, report=True):
+    width, height = sizing_for(slide_format)["openai_size"].split("x")
+    return select_image_lane(
+        model,
+        options,
+        operation="edit",
+        requested_size=(int(width), int(height))
+        if model_family(model) == "openai"
+        else None,
+        reference_count=1,
+        masked=erase_region is not None,
+        report=report,
+    )
+
+
 def edit_image(
     input_path,
     edit_prompt,
@@ -1651,18 +1663,9 @@ def edit_image(
             None,
         )
 
-    width, height = sizing["openai_size"].split("x")
-    size = (int(width), int(height))
     options = getattr(keys, "options", None)
     try:
-        lane = select_image_lane(
-            model,
-            options,
-            operation="edit",
-            requested_size=size if family == "openai" else None,
-            reference_count=1,
-            masked=erase_region is not None,
-        )
+        lane = _select_edit_lane(model, options, slide_format, erase_region)
     except ImageLaneError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return ImageRender(None, str(error), None)
@@ -2585,7 +2588,7 @@ def build_frames(directory, slide):
     frames = {}
     for path in Path(directory).glob(f"slide-{slide:02d}-build-*"):
         match = FRAME_RE.fullmatch(path.name)
-        if match and path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file():
+        if match and path.suffix.lower() in _EXT_MIME_MAP and path.is_file():
             index = int(match[1])
             if index in frames:
                 sys.exit(f"Resolve duplicate frames {frames[index]} and {path} first.")
@@ -2620,16 +2623,23 @@ def shift_frames(directory, slide, first, direction):
         for source, (temp, _) in moves.items():
             source.rename(temp)
             staged.append(source)
+        # Keep staged originals until every destination is claimed. link()
+        # refuses an intervening publication even after both shifts preflight.
         for source, (temp, dest) in moves.items():
-            temp.rename(dest)
+            os.link(temp, dest)
             published.append(source)
     except OSError:
         for source in published:
             temp, dest = moves[source]
-            dest.rename(temp)
+            if dest.exists() and temp.samefile(dest):
+                dest.unlink()
         for source in staged:
-            moves[source][0].rename(source)
+            temp = moves[source][0]
+            os.link(temp, source)
+            temp.unlink()
         raise
+    for temp, _ in moves.values():
+        temp.unlink()
 
 
 def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
@@ -2699,6 +2709,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
         # Process steps in reverse order (excluding the final full step)
         edit_steps = [s for s in reversed(steps) if not s["is_full"]]
 
+        slide_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
         inputs = {}
         frames = {}
         if selected_steps is not None:
@@ -2709,6 +2720,18 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 )
             frames = build_frames(builds_dir, num)
             edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
+            for step in edit_steps:
+                try:
+                    _select_edit_lane(
+                        resolve_model_id(model),
+                        lane_options,
+                        slide_format,
+                        step.get("erase_region"),
+                        report=False,
+                    )
+                except ImageLaneError as error:
+                    print(f"Slide {num} step {step['step']}: {error}", file=sys.stderr)
+                    sys.exit(1)
             for k in selected_steps:
                 if k + 1 in selected_steps:
                     continue
@@ -2801,7 +2824,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 desc,
                 model,
                 keys,
-                effective_slide_format(slide["format"], slide.get("safe_zone")),
+                slide_format,
                 erase_region=region,
                 **geometry_kwargs,
             )
