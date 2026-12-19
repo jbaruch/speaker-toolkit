@@ -14,7 +14,20 @@ from pathlib import Path
 
 
 def probe(path):
-    result = subprocess.run(
+    try:
+        result = _ffprobe(path)
+    except subprocess.CalledProcessError as exc:
+        reason = (exc.stderr or "").strip()[-500:] or f"exit status {exc.returncode}"
+        raise ValueError(
+            f"ffprobe could not read {path}: {reason}. "
+            "Repair or replace that clip, then rerun."
+        ) from exc
+    info = json.loads(result.stdout)
+    return float(info["format"]["duration"]), info["streams"]
+
+
+def _ffprobe(path):
+    return subprocess.run(
         [
             "ffprobe",
             "-v",
@@ -31,8 +44,6 @@ def probe(path):
         capture_output=True,
         text=True,
     )
-    info = json.loads(result.stdout)
-    return float(info["format"]["duration"]), info["streams"]
 
 
 def stitch(clips, output):

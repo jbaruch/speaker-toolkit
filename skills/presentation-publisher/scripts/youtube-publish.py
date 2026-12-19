@@ -246,7 +246,27 @@ def upload(client, path, metadata):
 
 
 def chapters(timing, markers):
-    segments = timing["segments"] if isinstance(timing, dict) else timing
+    segments = timing.get("segments") if isinstance(timing, dict) else timing
+    if (
+        not isinstance(segments, list)
+        or not segments
+        or not all(
+            isinstance(s, dict) and isinstance(s.get("text"), str) for s in segments
+        )
+    ):
+        raise ValueError(
+            "Supply Whisper segments as a non-empty list of objects with text "
+            "(or an object whose segments field is that list)"
+        )
+    if not isinstance(markers, list) or not all(
+        isinstance(m, dict)
+        and isinstance(m.get("title"), str)
+        and isinstance(m.get("phrase"), str)
+        for m in markers
+    ):
+        raise ValueError(
+            'Supply markers as a JSON list of {"title": ..., "phrase": ...} objects'
+        )
     if len(markers) < 3:
         raise ValueError("Supply at least three chapter markers")
     previous = -10

@@ -647,3 +647,39 @@ def test_recording_quota_accounts_for_expected_volume_and_existing_load():
         "remaining",
     ):
         assert text in quota
+
+
+def test_stitch_reports_unreadable_clip_with_ffprobe_reason(tmp_path, monkeypatch):
+    clip = tmp_path / "broken.mp4"
+    clip.touch()
+
+    def run(cmd, **kwargs):
+        raise st.subprocess.CalledProcessError(
+            1, cmd, output="", stderr="moov atom not found\n"
+        )
+
+    monkeypatch.setattr(st.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(st.subprocess, "run", run)
+    with pytest.raises(ValueError, match="moov atom not found.*Repair or replace"):
+        st.stitch([clip], tmp_path / "talk.mp4")
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        [{"title": "Opening"}, {"title": "Lesson", "phrase": "lesson"}, {}],
+        ["opening", "lesson", "recap"],
+        {"title": "Opening", "phrase": "opening"},
+    ],
+)
+def test_chapters_reject_malformed_markers(markers):
+    segments = [{"start_seconds": 0, "end_seconds": 10, "text": "opening"}]
+    with pytest.raises(ValueError, match="Supply markers as a JSON list"):
+        yt.chapters(segments, markers)
+
+
+@pytest.mark.parametrize("timing", [[], ["text"], {"segments": None}, [{"start": 0}]])
+def test_chapters_reject_malformed_segments(timing):
+    markers = [{"title": t, "phrase": t} for t in ("a", "b", "c")]
+    with pytest.raises(ValueError, match="Supply Whisper segments"):
+        yt.chapters(timing, markers)
