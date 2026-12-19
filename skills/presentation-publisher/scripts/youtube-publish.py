@@ -74,7 +74,10 @@ def retry_transient(operation):
         if failures < MAX_FAILURES:
             time.sleep(retry_delay(failures, headers))
     if last == "HTTP 429":
-        remedy = "YouTube is rate limiting or the API quota is spent; retry after the quota resets"
+        remedy = (
+            "YouTube is rate limiting or the API quota is spent; wait for any "
+            "Retry-After period (or the daily quota reset if quota is spent) and retry"
+        )
     elif last.startswith("HTTP "):
         remedy = "YouTube's service is failing; check status.cloud.google.com and retry later"
     else:
@@ -258,11 +261,9 @@ def upload(client, path, metadata):
 
 
 def _is_seconds(value):
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def chapters(timing, markers):

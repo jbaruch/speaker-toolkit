@@ -772,3 +772,29 @@ def test_chapters_reject_non_finite_times(bad):
     ]
     with pytest.raises(ValueError, match="must be numbers"):
         yt.chapters(ends, markers)
+
+
+@pytest.mark.parametrize("field", ["start", "end"])
+def test_chapters_cli_handles_oversized_integer_times(
+    tmp_path, monkeypatch, capsys, field
+):
+    huge = "1" + "0" * 400
+    start, end = (huge, "40") if field == "start" else ("20", huge)
+    segments = tmp_path / "segments.json"
+    segments.write_text(
+        '[{"start": 0, "end": 10, "text": "a"}, '
+        '{"start": 10, "end": 20, "text": "b"}, '
+        f'{{"start": {start}, "end": {end}, "text": "c"}}]'
+    )
+    markers = tmp_path / "markers.json"
+    markers.write_text(json.dumps([{"title": t, "phrase": t} for t in "abc"]))
+    monkeypatch.setattr(
+        "sys.argv", ["youtube-publish.py", "chapters", str(segments), str(markers)]
+    )
+    try:
+        yt.main()
+        code = 0
+    except SystemExit as exit_:
+        code = exit_.code
+    assert code in (0, 1)
+    assert "Traceback" not in capsys.readouterr().err
