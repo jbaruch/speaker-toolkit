@@ -733,3 +733,42 @@ def test_stitch_reports_unreadable_output_without_blaming_clips(tmp_path, monkey
     monkeypatch.setattr(st.subprocess, "run", run)
     with pytest.raises(ValueError, match="stitched MP4 output failed verification"):
         st.stitch([clip], tmp_path / "talk.mp4")
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        (lambda: HTTPError("u", 429, "slow", Message(), None), "HTTP 429.*quota"),
+        (lambda: HTTPError("u", 503, "down", Message(), None), "HTTP 503.*service"),
+        (lambda: TimeoutError("t"), "TimeoutError.*network connection"),
+    ],
+)
+def test_retry_exhaustion_names_last_failure_and_remedy(monkeypatch, failure, expected):
+    monkeypatch.setattr(yt.time, "sleep", lambda seconds: None)
+
+    def operation():
+        raise failure()
+
+    with pytest.raises(
+        ValueError, match=f"10 consecutive failures \\(last: {expected}"
+    ):
+        yt.retry_transient(operation)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan")])
+def test_chapters_reject_non_finite_times(bad):
+    markers = [{"title": t, "phrase": t} for t in ("a", "b", "c")]
+    starts = [
+        {"start": 0, "end": 10, "text": "a"},
+        {"start": bad, "end": 20, "text": "b"},
+        {"start": 20, "end": 40, "text": "c"},
+    ]
+    with pytest.raises(ValueError, match="numeric start"):
+        yt.chapters(starts, markers)
+    ends = [
+        {"start": 0, "end": 10, "text": "a"},
+        {"start": 10, "end": 20, "text": "b"},
+        {"start": 20, "end": bad, "text": "c"},
+    ]
+    with pytest.raises(ValueError, match="must be numbers"):
+        yt.chapters(ends, markers)

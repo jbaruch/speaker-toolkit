@@ -8,6 +8,7 @@ import argparse
 import datetime as dt
 import http.client
 import json
+import math
 import mimetypes
 import re
 import time
@@ -58,6 +59,7 @@ def retry_delay(failures, headers=None):
 
 
 def retry_transient(operation):
+    last = ""
     for failures in range(1, MAX_FAILURES + 1):
         headers = None
         try:
@@ -66,11 +68,21 @@ def retry_transient(operation):
             if not (exc.code == 429 or 500 <= exc.code < 600):
                 raise
             headers = exc.headers
-        except TRANSPORT_ERRORS:
-            pass
+            last = f"HTTP {exc.code}"
+        except TRANSPORT_ERRORS as exc:
+            last = type(exc).__name__
         if failures < MAX_FAILURES:
             time.sleep(retry_delay(failures, headers))
-    raise ValueError("Network request stopped after 10 consecutive failures")
+    if last == "HTTP 429":
+        remedy = "YouTube is rate limiting or the API quota is spent; retry after the quota resets"
+    elif last.startswith("HTTP "):
+        remedy = "YouTube's service is failing; check status.cloud.google.com and retry later"
+    else:
+        remedy = "check this machine's network connection and retry"
+    raise ValueError(
+        f"Network request stopped after {MAX_FAILURES} consecutive failures "
+        f"(last: {last}); {remedy}"
+    )
 
 
 def checked_token(token):
@@ -246,7 +258,11 @@ def upload(client, path, metadata):
 
 
 def _is_seconds(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def chapters(timing, markers):
