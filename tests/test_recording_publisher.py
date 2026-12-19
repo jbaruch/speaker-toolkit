@@ -165,7 +165,7 @@ def test_chapters_cli_reports_missing_start(tmp_path, monkeypatch, capsys):
 
     assert result.value.code == 1
     assert (
-        "Segment matched for Lesson needs start_seconds or start"
+        "Segment matched for Lesson needs a numeric start_seconds or start"
         in capsys.readouterr().err
     )
 
@@ -683,3 +683,53 @@ def test_chapters_reject_malformed_segments(timing):
     markers = [{"title": t, "phrase": t} for t in ("a", "b", "c")]
     with pytest.raises(ValueError, match="Supply Whisper segments"):
         yt.chapters(timing, markers)
+
+
+@pytest.mark.parametrize(
+    "timing,match",
+    [
+        (
+            [
+                {"start": 0, "end": 10, "text": "a"},
+                {"start": [], "end": 20, "text": "b"},
+                {"start": 20, "end": 40, "text": "c"},
+            ],
+            "numeric start",
+        ),
+        (
+            [
+                {"start": 0, "end": 10, "text": "a"},
+                {"start": 10, "end": 20, "text": "b"},
+                {"start": 20, "end": "30", "text": "c"},
+            ],
+            "must be numbers",
+        ),
+    ],
+)
+def test_chapters_reject_non_numeric_times(timing, match):
+    markers = [{"title": t, "phrase": t} for t in ("a", "b", "c")]
+    with pytest.raises(ValueError, match=match):
+        yt.chapters(timing, markers)
+
+
+def test_stitch_reports_unreadable_output_without_blaming_clips(tmp_path, monkeypatch):
+    clip = tmp_path / "a.mp4"
+    clip.touch()
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "ffprobe" and Path(cmd[-1]) != clip:
+            raise st.subprocess.CalledProcessError(1, cmd, output="", stderr="bad\n")
+        if cmd[0] == "ffprobe":
+            return Mock(
+                stdout=json.dumps(
+                    {"format": {"duration": 3}, "streams": [{"codec_name": "h264"}]}
+                )
+            )
+        for arg in cmd:
+            if arg.endswith((".mp4", ".wav")):
+                Path(arg).touch()
+
+    monkeypatch.setattr(st.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(st.subprocess, "run", run)
+    with pytest.raises(ValueError, match="stitched MP4 output failed verification"):
+        st.stitch([clip], tmp_path / "talk.mp4")

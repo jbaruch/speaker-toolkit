@@ -13,15 +13,12 @@ from contextlib import ExitStack
 from pathlib import Path
 
 
-def probe(path):
+def probe(path, remedy="Repair or replace that clip, then rerun."):
     try:
         result = _ffprobe(path)
     except subprocess.CalledProcessError as exc:
         reason = (exc.stderr or "").strip()[-500:] or f"exit status {exc.returncode}"
-        raise ValueError(
-            f"ffprobe could not read {path}: {reason}. "
-            "Repair or replace that clip, then rerun."
-        ) from exc
+        raise ValueError(f"ffprobe could not read {path}: {reason}. {remedy}") from exc
     info = json.loads(result.stdout)
     return float(info["format"]["duration"]), info["streams"]
 
@@ -108,7 +105,11 @@ def stitch(clips, output):
         ]
         subprocess.run(cmd, check=True)
         for path in staged:
-            if not math.isclose(probe(path)[0], total, rel_tol=0, abs_tol=0.25):
+            remedy = (
+                f"The stitched {path.suffix[1:].upper()} output failed verification "
+                "and was discarded; check the clips' streams and rerun."
+            )
+            if not math.isclose(probe(path, remedy)[0], total, rel_tol=0, abs_tol=0.25):
                 raise ValueError(
                     f"Duration mismatch for {path.name}; check clip order and streams"
                 )

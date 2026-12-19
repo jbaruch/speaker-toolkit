@@ -245,6 +245,10 @@ def upload(client, path, metadata):
             probe = bool(session)
 
 
+def _is_seconds(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def chapters(timing, markers):
     segments = timing.get("segments") if isinstance(timing, dict) else timing
     if (
@@ -280,9 +284,9 @@ def chapters(timing, markers):
         if segment is None:
             raise ValueError(f"Could not match {title} in sequence")
         segment_start = segment.get("start_seconds", segment.get("start"))
-        if segment_start is None:
+        if not _is_seconds(segment_start):
             raise ValueError(
-                f"Segment matched for {title} needs start_seconds or start"
+                f"Segment matched for {title} needs a numeric start_seconds or start"
             )
         start = int(segment_start) if lines else 0
         if start - previous < 10:
@@ -299,9 +303,17 @@ def chapters(timing, markers):
     last = segments[-1]
     end = last.get("end_seconds", last.get("end"))
     if isinstance(timing, dict):
-        duration = timing.get("provenance", {}).get("duration_seconds")
+        provenance = timing.get("provenance")
+        duration = (
+            provenance.get("duration_seconds") if isinstance(provenance, dict) else None
+        )
         if duration is not None:
             end = duration
+    if end is not None and not _is_seconds(end):
+        raise ValueError(
+            "The final segment end (end_seconds or end) and "
+            "provenance.duration_seconds must be numbers"
+        )
     if end is not None and end - previous < 10:
         raise ValueError("Final chapter is shorter than ten seconds")
     return "\n".join(lines)
