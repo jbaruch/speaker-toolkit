@@ -31,9 +31,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-import re
 from typing import Any
 
+from build_frames import build_frames
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
 
 STYLE_FIELDS = frozenset(
@@ -77,10 +77,6 @@ def stamp_spec(anchor: Any) -> tuple[str, dict[str, Any]] | None:
     return anchor.embedded_footer, anchor.footer_style.model_dump()
 
 
-# A build frame's file name: ``slide-NN-build-MM.<ext>``, step ``MM``.
-FRAME_RE = re.compile(r"slide-\d+-build-(\d+)\.[A-Za-z0-9]+$")
-
-
 def deck_stamp_set(
     slides: Iterable[Any],
     illustrations_dir: Path,
@@ -101,10 +97,10 @@ def deck_stamp_set(
         pattern = f"slide-{slide.n:02d}.{ext}" if ext else f"slide-{slide.n:02d}.*"
         images.extend(p for p in illustrations_dir.glob(pattern) if p.is_file())
         declared = {build.step for build in slide.builds}
-        for frame in builds_dir.glob(f"slide-{slide.n:02d}-build-*"):
-            match = FRAME_RE.search(frame.name)
-            if match and int(match.group(1)) in declared and frame.is_file():
-                images.append(frame)
+        if declared:
+            images.extend(
+                path for path in build_frames(builds_dir, slide.n, declared).values()
+            )
     return sorted(images)
 
 

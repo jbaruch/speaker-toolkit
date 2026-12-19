@@ -8,12 +8,13 @@ regenerate deterministically — never hand-edit them.
 
 A complete worked example lives at `tests/fixtures/outline-example.yaml`.
 
-New outlines declare root `schema_version: 6`. Each optional field requires its
+New outlines declare root `schema_version: 7`. Each optional field requires its
 introducing version or later. V2 adds `style_anchor.footer_style`, v3 adds
 `slides[].reference_images`, v4 adds four optional `style_anchor` fields,
 v5 adds `slides[].labels` and `slides[].label_licence`, and v6 adds
 `footer_style.color: auto` with optional `light_color` and `dark_color` hex
-inks. Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
+inks. V7 adds slide-level `master.variants` and `builds[].frame` for
+[walk-around builds](../../illustrations/references/builds.md#walk-around-builds). Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
 [stamped footer settings](../../illustrations/references/title-overlay-rules.md#0-poster-theatrical-composition-opts-out-entirely).
 
 - `footer_treatment` is non-blank free text that replaces the default
@@ -29,7 +30,7 @@ inks. Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
 Every outline carries the root stamp: no reader defaults a missing one.
 presentation-creator owns the file and migrates an older one before consuming
 it: the validation command above, its first read of any outline, restamps an
-integer schema version 1 through 5 to 6 in place and reports the migration on
+integer schema version 1 through 6 to 7 in place and reports the migration on
 stderr before validation. `--migrate outline.yaml` runs that restamp
 alone. An outline written before versioning has the schema 1 shape: add
 `schema_version: 1` as its first root key, then validate. Other skills' readers
@@ -420,14 +421,17 @@ When a slide needs progressive-reveal builds:
 
 Conventions:
 
-- `step: 0` is the empty frame (title/borders only, no content)
-- The final step matches the full slide image
+- In an ordinary chain, `step: 0` is the empty frame (title and borders only)
+  and the final step matches the full slide image
+- In a walk-around build, each step shows its declared station, empty plate,
+  or erase result. Use the numbered output for every step, including the
+  final one
 - `desc` is the additive reveal — what the audience sees at that step. It is
   human-facing (renders in `slides.md`) and is what you author here
-- Each build step also accepts an optional `erase` field: the backwards-chaining
-  edit prompt (with mandatory "Keep …" clauses) that `generate-illustrations.py
-  --build` sends to the image model. The illustrations skill authors `erase`
-  during generation — not content authoring — see
+- The illustrations skill authors the backwards-chaining `erase` prompts
+  with "Keep …" clauses during generation. Ordinary chains require `erase`
+  on non-final steps. Walk-around steps with a declared `frame` omit `erase`.
+  See
   `skills/illustrations/references/builds.md`
 - Each build counts toward `slide_budget` (the validator expands `max(len(builds), 1)`)
 - Script cues mid-slide reference the build steps: `cue: "BUILD 01"`. Lines

@@ -75,6 +75,7 @@ import sys
 from pathlib import Path
 
 # Sibling modules: this script's own directory is already importable.
+from build_frames import build_frames as frames_for
 from build_notes import (
     BuildNotesError,
     expanded_notes_map,
@@ -83,7 +84,6 @@ from build_notes import (
     split_note,
 )
 from footer_stamp import (
-    FRAME_RE,
     FooterStampError,
     deck_stamp_set,
     require_one_geometry,
@@ -144,16 +144,6 @@ def parse_build_specs(outline_path: Path) -> list[dict]:
     return specs
 
 
-def frames_for(builds_dir: Path, parent: int) -> dict[int, Path]:
-    """Map step number -> build frame file for a parent (slide-NN-build-MM.<ext>)."""
-    found = {}
-    for p in builds_dir.glob(f"slide-{parent:02d}-build-*"):
-        fm = FRAME_RE.search(p.name)
-        if fm:
-            found[int(fm.group(1))] = p
-    return found
-
-
 def _require_usable_frames(specs: list[dict], builds_dir: Path) -> None:
     """Every declared frame is on disk and decodes, before any is stamped or listed.
 
@@ -163,7 +153,7 @@ def _require_usable_frames(specs: list[dict], builds_dir: Path) -> None:
     """
     for spec in specs:
         parent, steps = spec["parent"], spec["steps"]
-        found = frames_for(builds_dir, parent)
+        found = frames_for(builds_dir, parent, steps)
         missing = [s for s in steps if s not in found]
         if missing:
             raise SystemExit(
@@ -230,7 +220,7 @@ def build_manifest(
     builds = []
     for spec in specs:
         parent, steps = spec["parent"], spec["steps"]
-        found = frames_for(builds_dir, parent)
+        found = frames_for(builds_dir, parent, steps)
         position = positions[parent]
         try:
             frame_notes, warnings = split_note(

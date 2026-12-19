@@ -23,8 +23,9 @@ Usage:
     python3 generate-illustrations.py <outline.yaml> -v 2 5 9
 
 Partial builds:
-    --build SLIDE --steps K[,K...] renders selected non-final steps highest
-    first. Each uses the next numbered frame on disk or from the same run.
+    --build SLIDE --steps K[,K...] renders selected steps highest first. An
+    erase uses the next numbered frame on disk or from the same run. A named
+    master frame uses the cached empty plate and the master image.
     An occupied selected index in any supported image extension refuses
     before rendering. Move the existing frame aside or use --shift-frames.
 
@@ -80,6 +81,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -89,7 +91,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from footer_stamp import FRAME_RE, FooterStampError, reserved_strip_pct
+from build_frames import EXT_MIME_MAP, MIME_EXTENSIONS, build_frames
+from footer_stamp import FooterStampError, reserved_strip_pct
 from image_lane_contract import ImageLaneError
 from image_provider import (
     ImageProviderOptions,
@@ -268,15 +271,6 @@ POSTER_NO_INVENTED_TEXT = (
     + " Leave writing surfaces blank or use only these declared strings."
 )
 
-# The first extension is the output spelling; discovery accepts every alias.
-_MIME_EXTENSIONS = {
-    "image/jpeg": (".jpg", ".jpeg"),
-    "image/png": (".png",),
-    "image/webp": (".webp",),
-    "image/gif": (".gif",),
-}
-_EXT_MIME_MAP = {ext: mime for mime, exts in _MIME_EXTENSIONS.items() for ext in exts}
-
 _VERSION_RE = re.compile(r"-v(\d+)\.\w+$")  # match file basenames only
 
 _cli_vault_path = None  # set by main() from --vault arg
@@ -437,7 +431,8 @@ def parse_outline(path):
                 {
                     "step": b.step,
                     "description": b.erase or "",
-                    "is_full": b.step == max_step,
+                    "is_full": slide.master is None and b.step == max_step,
+                    **({"frame": b.frame} if b.frame is not None else {}),
                     # Normalized [x0, y0, x1, y1] erase box, or None. Drives the
                     # masked/composited edit path that keeps a static background
                     # pixel-stable across build frames (#90).
@@ -446,6 +441,8 @@ def parse_outline(path):
                 for b in sorted(slide.builds, key=lambda b: b.step)
             ]
             slide_data["builds"] = {"count": len(steps), "steps": steps}
+            if slide.master:
+                slide_data["master"] = slide.master.model_dump()
         result["slides"].append(slide_data)
 
     return result
@@ -852,8 +849,8 @@ def _record_base_geometry(image_path, image_bytes, geometry):
         temp.unlink(missing_ok=True)
 
 
-def _read_base_geometry(image_path):
-    """Use the receipt only while it describes the current source bytes."""
+def _read_base_geometry(image_path, image_bytes=None):
+    """Use the receipt only while it describes the bytes used for the build."""
     path = _geometry_receipt(image_path)
     try:
         receipt = json.loads(path.read_text(encoding="utf-8"))
@@ -865,10 +862,9 @@ def _read_base_geometry(image_path):
             sizing["gemini_aspect"] for sizing in FORMAT_SIZING.values()
         } or size not in (None, "1K", "2K", "4K"):
             raise ValueError("invalid geometry")
-        if (
-            receipt["sha256"]
-            == hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
-        ):
+        if image_bytes is None:
+            image_bytes = Path(image_path).read_bytes()
+        if receipt["sha256"] == hashlib.sha256(image_bytes).hexdigest():
             return aspect, size
     except FileNotFoundError:
         return None
@@ -883,7 +879,7 @@ def _read_base_geometry(image_path):
 
 def find_base_image(output_dir, slide_num):
     """Find the unversioned base image for a slide, or None."""
-    for ext in _EXT_MIME_MAP:
+    for ext in EXT_MIME_MAP:
         candidate = os.path.join(output_dir, f"slide-{slide_num:02d}{ext}")
         if os.path.isfile(candidate):
             return candidate
@@ -915,7 +911,7 @@ def select_edit_input(output_dir, slide_num, source=None):
         os.path.basename(f)
         for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
         if _VERSION_RE.search(os.path.basename(f))
-        and os.path.splitext(f)[1].lower() in _EXT_MIME_MAP
+        and os.path.splitext(f)[1].lower() in EXT_MIME_MAP
         and os.path.isfile(f)
         and os.path.getmtime(f) > base_mtime
     )
@@ -981,12 +977,12 @@ def next_version(output_dir, slide_num):
 
 def mime_to_ext(mime_type):
     """Convert MIME type to file extension."""
-    return _MIME_EXTENSIONS.get(mime_type, (".png",))[0]
+    return MIME_EXTENSIONS.get(mime_type, (".png",))[0]
 
 
 def ext_to_mime(ext):
     """Convert file extension to MIME type."""
-    return _EXT_MIME_MAP.get(ext.lower(), "image/jpeg")
+    return EXT_MIME_MAP.get(ext.lower(), "image/jpeg")
 
 
 # --- Shared Setup ---
@@ -2609,20 +2605,6 @@ def run_edit(outline_path, slide_num, edit_prompt, *, source=None, lane_options=
     )
 
 
-def build_frames(directory, slide):
-    frames = {}
-    for path in Path(directory).glob(f"slide-{slide:02d}-build-*"):
-        match = FRAME_RE.fullmatch(path.name)
-        if match and path.suffix.lower() in _EXT_MIME_MAP and path.is_file():
-            index = int(match[1])
-            if index in frames:
-                sys.exit(
-                    f"Move duplicate frames {frames[index]} or {path} aside first."
-                )
-            frames[index] = path
-    return frames
-
-
 @contextmanager
 def _slide_build_lock(directory, slide):
     lock = Path(directory) / f".slide-{slide:02d}-shift.lock"
@@ -2686,6 +2668,106 @@ def _shift_locked_frames(directory, slide, first, direction):
     print(json.dumps({source.name: dest.name for source, (_, dest) in moves.items()}))
 
 
+def _check_frame_destination(frames, step, destination):
+    existing = frames.get(step)
+    if existing and existing.name != Path(destination).name:
+        sys.exit(
+            f"Move {existing} aside (e.g. to {existing}.bak) before rendering {destination}."
+        )
+
+
+_PLATE_SCHEMA_VERSION = 1
+
+
+def _master_plate(master_path, master, variants, directory, num, render, edit):
+    """Prepare a staged plate on full builds or read the published cache on repairs."""
+    plate = Path(directory) / f".slide-{num:02d}-empty.png"
+    sidecar = plate.with_suffix(".json")
+    metadata = {
+        "schema_version": _PLATE_SCHEMA_VERSION,
+        "master_sha256": hashlib.sha256(master).hexdigest(),
+        "stations_digest": hashlib.sha256(
+            json.dumps(variants, sort_keys=True).encode()
+        ).hexdigest(),
+        "plate": plate.name,
+    }
+    if not render:
+        try:
+            cached = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            cached = None
+        if (
+            isinstance(cached, dict)
+            and type(cached.get("schema_version")) is int
+            and cached == metadata
+            and plate.is_file()
+        ):
+            return plate
+        sys.exit(f"Slide {num}: render the full build to prepare its empty plate.")
+
+    with _require_pil().open(io.BytesIO(master)) as im:
+        boxes = []
+        for variant in variants:
+            box = _region_to_pixels(variant["erase_region"], *im.size)
+            if any(outline_schema.regions_overlap(box, other) for other in boxes):
+                sys.exit(
+                    f"Slide {num}: leave more space between station regions (pixel overlap)."
+                )
+            boxes.append(box)
+
+    with tempfile.TemporaryDirectory() as scratch:
+        prior = Path(scratch) / Path(master_path).name
+        prior.write_bytes(master)
+        for i, variant in enumerate(variants):
+            data, result = edit(prior, variant["erase"], variant["erase_region"])
+            if data is None:
+                print(
+                    f"Slide {num} station {variant['id']} erase failed: {result}",
+                    file=sys.stderr,
+                )
+                return None
+            prior = Path(scratch) / f"{i}.png"
+            prior.write_bytes(data)
+            time.sleep(RATE_LIMIT_DELAY)
+        shutil.copyfile(prior, plate)
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+    return plate
+
+
+def _publish_build(staging, directory, num, selected_steps, plate):
+    """Validate the complete slide, including provider-chosen frame extensions."""
+    existing = build_frames(directory, num)
+    staged = build_frames(staging, num)
+    for step, source in staged.items():
+        destination = directory / source.name
+        _check_frame_destination(existing, step, destination)
+        if selected_steps is not None and step in existing:
+            sys.exit(f"Move {destination} to {destination}.bak before rendering.")
+
+    for source in staging.iterdir():
+        destination = directory / source.name
+        if os.path.lexists(destination) and not destination.is_file():
+            sys.exit(f"Move {destination} to {destination}.bak before rendering.")
+
+    for source in staged.values():
+        dest = directory / source.name
+        if selected_steps is None:
+            source.replace(dest)
+        else:
+            os.link(source, dest)  # Preserve exclusive creation for selected frames.
+
+    if plate is None or selected_steps is not None:
+        return
+    sidecar = plate.with_suffix(".json")
+    # An interruption between plate and metadata must leave a cache miss.
+    (directory / sidecar.name).unlink(missing_ok=True)
+    plate.replace(directory / plate.name)
+    sidecar.replace(directory / sidecar.name)
+    for old_plate in directory.glob(f"{plate.stem}-*.png"):
+        if re.fullmatch(r"[0-9a-f]{64}", old_plate.stem.removeprefix(f"{plate.stem}-")):
+            old_plate.unlink()
+
+
 def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
     """Generate progressive-reveal build images using backwards-chaining."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
@@ -2731,7 +2813,13 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
 
     for slide in to_build:
         num = slide["slide_num"]
-        with _slide_build_lock(builds_dir, num):
+        with (
+            _slide_build_lock(builds_dir, num),
+            tempfile.TemporaryDirectory(
+                dir=builds_dir, prefix=f".slide-{num:02d}-"
+            ) as scratch,
+        ):
+            staging = Path(scratch)
             builds = slide["builds"]
             steps = builds["steps"]
 
@@ -2757,24 +2845,27 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             slide_format = effective_slide_format(
                 slide["format"], slide.get("safe_zone")
             )
+            variants = slide.get("master", {}).get("variants", [])
             inputs = {}
+            frames = build_frames(builds_dir, num)
             if selected_steps is not None:
                 invalid = selected_steps.difference(s["step"] for s in edit_steps)
                 if invalid:
                     sys.exit(
-                        f"Slide {num}: choose only non-final outline steps; invalid: {sorted(invalid)}"
+                        f"Slide {num}: choose only non-final outline steps or named master frames; invalid: {sorted(invalid)}"
                     )
-                frames = build_frames(builds_dir, num)
                 occupied = [
                     str(frames[k]) for k in sorted(selected_steps & frames.keys())
                 ]
                 if occupied:
                     sys.exit(
                         f"Slide {num}: selected frames already exist: {', '.join(occupied)}. "
-                        "Move the frames aside or use --shift-frames before rendering."
+                        "Move the frames aside or use --shift-frames before rendering. To keep a backup, append .bak to its name."
                     )
                 edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
                 for step in edit_steps:
+                    if "frame" in step:
+                        continue
                     try:
                         _select_edit_lane(
                             resolve_model_id(model),
@@ -2789,7 +2880,7 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                         )
                         sys.exit(1)
                 for k in selected_steps:
-                    if k + 1 in selected_steps:
+                    if "frame" in steps[k] or k + 1 in selected_steps:
                         continue
                     if k + 1 not in frames:
                         sys.exit(
@@ -2803,19 +2894,27 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             # the chain emits visually identical intermediate stages. Validate before
             # writing any artifact — a skipped slide must not leave a stray final
             # build copy (or a "copied" log line) that misleads downstream checks.
-            missing_keep = steps_missing_keep_clause(edit_steps)
+            missing_keep = [
+                (f"build-{s['step']:02d}", s["description"])
+                for s in steps_missing_keep_clause(
+                    [s for s in edit_steps if "frame" not in s]
+                )
+            ]
+            if selected_steps is None:
+                missing_keep.extend(
+                    (f"station {v['id']}", v["erase"])
+                    for v in variants
+                    if not _has_keep_clause(v["erase"])
+                )
             if missing_keep:
                 build_failed = True
                 print(
-                    f"  ERROR: {len(missing_keep)} build step(s) lack an explicit "
+                    f"  ERROR: {len(missing_keep)} erase prompt(s) lack an explicit "
                     '"Keep ..." preservation list:',
                     file=sys.stderr,
                 )
-                for s in missing_keep:
-                    print(
-                        f"    build-{s['step']:02d}: {s['description'][:70]}",
-                        file=sys.stderr,
-                    )
+                for label, description in missing_keep:
+                    print(f"    {label}: {description[:70]}", file=sys.stderr)
                 print(
                     "  Phrase each step as an erase instruction naming every element "
                     "that must persist",
@@ -2828,13 +2927,35 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 )
                 continue
 
+            final_step = steps[-1]["step"]
+            final_dest = None
+            if selected_steps is None and full_image and steps[-1]["is_full"]:
+                final_dest = final_build_dest(builds_dir, num, final_step, full_image)
+                _check_frame_destination(frames, final_step, final_dest)
+            for step in edit_steps:
+                if "frame" in step or step.get("erase_region"):
+                    index = step["step"]
+                    dest = Path(builds_dir) / f"slide-{num:02d}-build-{index:02d}.png"
+                    _check_frame_destination(frames, index, dest)
+
+            master_bytes = None
+            if any("frame" in s for s in edit_steps):
+                if not full_image:
+                    sys.exit(
+                        f"Slide {num}: restore the master image before rendering variants."
+                    )
+                master_bytes = Path(full_image).read_bytes()
+
             geometry_kwargs = {}
             if (
                 full_image
+                and (
+                    selected_steps is None or any("frame" not in s for s in edit_steps)
+                )
                 and edit_steps
                 and model_family(resolve_model_id(model)) == "gemini"
             ):
-                geometry = _read_base_geometry(full_image)
+                geometry = _read_base_geometry(full_image, master_bytes)
                 if geometry is not None:
                     override = getattr(lane_options, "gemini_image_size", None)
                     if override is not None and override != geometry[1]:
@@ -2851,13 +2972,33 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
             # Copy full image as the final build step. The dest path preserves
             # the source extension — base images may be .jpg / .png / .webp
             # depending on the generating vendor.
-            final_step = max(s["step"] for s in steps)
-            final_build = steps[-1]
-            if selected_steps is None and full_image and final_build["is_full"]:
-                dest = final_build_dest(builds_dir, num, final_step, full_image)
-                shutil.copy2(full_image, dest)
+            if final_dest and full_image:
+                shutil.copy2(full_image, staging / Path(final_dest).name)
                 print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
 
+            plate = None
+            regions = {v["id"]: v["erase_region"] for v in variants}
+            if full_image and master_bytes is not None:
+                plate = _master_plate(
+                    full_image,
+                    master_bytes,
+                    variants,
+                    staging if selected_steps is None else builds_dir,
+                    num,
+                    selected_steps is None,
+                    lambda path, desc, region: edit_image(
+                        str(path),
+                        desc,
+                        model,
+                        keys,
+                        slide_format,
+                        erase_region=region,
+                        **geometry_kwargs,
+                    ),
+                )
+                if plate is None:
+                    build_failed = True
+                    continue
             prev_image = full_image
 
             for step in edit_steps:
@@ -2867,7 +3008,9 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 region = step.get("erase_region")
 
                 label = "  build-{:02d}{}: {}...".format(
-                    step_num, " [masked]" if region else "", desc[:60]
+                    step_num,
+                    " [masked]" if region else "",
+                    step.get("frame", desc[:60]),
                 )
                 print(label, end=" ", flush=True)
 
@@ -2875,15 +3018,25 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
                 # rest from prev_image, so the static background stays pixel-stable
                 # down the chain (#90). Without a region, the whole frame is
                 # regenerated (historical behavior; may drift).
-                image_bytes, result = edit_image(
-                    prev_image,
-                    desc,
-                    model,
-                    keys,
-                    slide_format,
-                    erase_region=region,
-                    **geometry_kwargs,
-                )
+                if "frame" in step:
+                    assert plate is not None and master_bytes is not None
+                    frame = step["frame"]
+                    if frame == "empty":
+                        image_bytes, result = plate.read_bytes(), "image/png"
+                    else:
+                        image_bytes, result = composite_region(
+                            plate, master_bytes, regions[frame]
+                        )
+                else:
+                    image_bytes, result = edit_image(
+                        prev_image,
+                        desc,
+                        model,
+                        keys,
+                        slide_format,
+                        erase_region=region,
+                        **geometry_kwargs,
+                    )
 
                 if image_bytes is None:
                     build_failed = True
@@ -2900,16 +3053,18 @@ def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None
 
                 ext = mime_to_ext(result)
                 filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
-                filepath = os.path.join(builds_dir, filename)
-                with open(filepath, "xb" if selected_steps is not None else "wb") as f:
-                    f.write(image_bytes)
+                filepath = staging / filename
+                filepath.write_bytes(image_bytes)
                 size_kb = len(image_bytes) / 1024
                 print(f"OK ({size_kb:.0f} KB)")
 
                 # Use this step's output as input for the next (earlier) step
-                prev_image = filepath
+                prev_image = str(filepath)
 
-                time.sleep(RATE_LIMIT_DELAY)
+                if "frame" not in step:
+                    time.sleep(RATE_LIMIT_DELAY)
+            else:
+                _publish_build(staging, Path(builds_dir), num, selected_steps, plate)
 
         print()
 
@@ -3049,7 +3204,7 @@ def main():
     parser.add_argument(
         "--steps",
         metavar="K[,K...]",
-        help="Render selected erase steps from their successor frames",
+        help="Render selected erase steps or composite named master frames",
     )
     parser.add_argument(
         "--shift-frames",

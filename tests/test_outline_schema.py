@@ -1166,7 +1166,7 @@ def _v1_text(base_data, *, stamp: bool) -> str:
 _HANDOFF = "Hand off to presentation-creator"
 
 
-@pytest.mark.parametrize("older", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("older", [1, 2, 3, 4, 5, 6])
 def test_the_owner_migration_restamps_an_older_outline_in_place(
     outline_schema, base_data, tmp_path, older
 ):
@@ -1185,13 +1185,13 @@ def test_the_owner_migration_restamps_an_older_outline_in_place(
         "path": str(path),
         "migrated": True,
         "from": older,
-        "to": 6,
+        "to": 7,
     }
     assert "# authored outline — keep this comment" in after
     assert after == before.replace(
-        f"schema_version: {older}\n", "schema_version: 6\n", 1
+        f"schema_version: {older}\n", "schema_version: 7\n", 1
     )
-    assert outline_schema.load_outline(path).schema_version == 6
+    assert outline_schema.load_outline(path).schema_version == 7
     assert outline_schema.migrate_outline(path)["migrated"] is False
 
 
@@ -1217,12 +1217,12 @@ def _body(base_data) -> str:
     [
         (
             "schema_version: 1  # stamped by the creator\n",
-            "schema_version: 6  # stamped by the creator\n",
+            "schema_version: 7  # stamped by the creator\n",
         ),
-        ('"schema_version": 1\n', '"schema_version": 6\n'),
+        ('"schema_version": 1\n', '"schema_version": 7\n'),
         (
             "# preamble\n\n---\nschema_version: 1\n",
-            "# preamble\n\n---\nschema_version: 6\n",
+            "# preamble\n\n---\nschema_version: 7\n",
         ),
     ],
     ids=["inline-comment", "quoted-key", "preamble-before-marker"],
@@ -1235,7 +1235,7 @@ def test_the_migration_restamps_every_root_layout(
     outline_schema.migrate_outline(path)
     after = path.read_text(encoding="utf-8")
     assert after.startswith(expected_head)
-    assert yaml.safe_load(after)["schema_version"] == 6
+    assert yaml.safe_load(after)["schema_version"] == 7
 
 
 def test_the_migration_keeps_crlf_line_endings(outline_schema, base_data, tmp_path):
@@ -1244,12 +1244,12 @@ def test_the_migration_keeps_crlf_line_endings(outline_schema, base_data, tmp_pa
     path.write_bytes(crlf.encode("utf-8"))
     outline_schema.migrate_outline(path)
     after = path.read_bytes().decode("utf-8")
-    assert after == crlf.replace("schema_version: 1", "schema_version: 6", 1)
+    assert after == crlf.replace("schema_version: 1", "schema_version: 7", 1)
 
 
 @pytest.mark.parametrize(
     "version,detail",
-    [(7, "update speaker-toolkit"), ("two", "not an integer")],
+    [(8, "update speaker-toolkit"), ("two", "not an integer")],
     ids=["newer", "not-an-integer"],
 )
 def test_a_non_owner_reader_refuses_every_other_version(
@@ -1286,8 +1286,8 @@ def test_the_owner_validation_migrates_before_it_reads(
     path = tmp_path / "outline.yaml"
     path.write_text(_v1_text(base_data, stamp=True), encoding="utf-8")
     assert outline_schema.main(["outline_schema.py", str(path)]) == 0
-    assert "from outline schema 1 to 6" in capsys.readouterr().err
-    assert yaml.safe_load(path.read_text(encoding="utf-8"))["schema_version"] == 6
+    assert "from outline schema 1 to 7" in capsys.readouterr().err
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["schema_version"] == 7
 
 
 def test_emit_json_refuses_an_older_outline_without_rewriting_it(
@@ -1436,7 +1436,7 @@ def test_every_non_owner_refusal_hands_off_and_names_no_edit(
     "kind,fix",
     [
         ("missing-stamp", "add `schema_version: 1`"),
-        ("not-an-integer", "set it to 6"),
+        ("not-an-integer", "set it to 7"),
         ("not-utf8", "re-save it as UTF-8"),
         ("not-a-mapping", "restore the outline's root mapping"),
         ("invalid-yaml", "fix the YAML"),
@@ -1628,7 +1628,7 @@ def test_the_owner_migrates_a_v2_outline_that_gained_reference_images(
     _photo(tmp_path / "talk" / "speaker.jpg")
     path = _referencing_outline(base_data, tmp_path, ["speaker.jpg"], version=2)
     assert outline_schema.main(["outline_schema.py", str(path)]) == 0
-    assert "from outline schema 2 to 6" in capsys.readouterr().err
+    assert "from outline schema 2 to 7" in capsys.readouterr().err
     slide = next(s for s in outline_schema.load_outline(path).slides if s.n == 1)
     assert slide.reference_images == ["speaker.jpg"]
 
@@ -1765,3 +1765,29 @@ def test_deck_style_reference_validation_checks_paths_and_images(
         with pytest.raises(ValidationError, match=problem) as error:
             load(path)
         assert "style_references" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "version,frame,match",
+    [
+        (6, "station", "schema 7"),
+        (7, "unknown", "frame must name"),
+        (7, None, "final frame root"),
+    ],
+)
+def test_master_frame_contract(outline_schema, base_data, version, frame, match):
+    data = copy.deepcopy(base_data)
+    slide = data["slides"][1]
+    slide["master"] = {
+        "variants": [
+            {
+                "id": "station",
+                "erase": "Erase character. Keep floor.",
+                "erase_region": [0, 0, 0.5, 1],
+            }
+        ]
+    }
+    slide["builds"][-1]["frame"] = frame
+    for model in (outline_schema.Outline, outline_schema.PartialOutline):
+        with pytest.raises(ValidationError, match=match):
+            model.model_validate({**data, "schema_version": version})
