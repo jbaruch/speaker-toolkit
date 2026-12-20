@@ -12,7 +12,7 @@ and stderr diagnostics. Resolution happens separately for each render.
 | `--image-lane auto --allow-cli-native` | Prefer Codex for unmasked, single-reference OpenAI edits and generation. An absent executable permits reported API fallback. |
 | `--image-lane cli --allow-cli-native` | Require the compatible subscription CLI; absence or unsupported constraints fail. No API-key requirement. |
 | `--image-lane api` | Use the existing HTTP adapter without probing a CLI. |
-| `--image-lane openrouter` | Opt-in gateway. Fresh generation and `--style-explore` only, for Gemini and GPT Image models; routes `gemini-*`/`nano-banana-*` to `google/<id>` and `gpt-image-*` to `openai/<id>`. Needs `openrouter.api_key` in `secrets.json` or `OPENROUTER_API_KEY`. Never chosen automatically. Edits, masks, builds, `--fix`, reference images, Imagen and `generate-thumbnail.py` refuse with `openrouter_operation_unsupported`; use the API lane for them. The receipt records `lane: openrouter`, the requested model and the served `<namespace>/<model>` slug, and the bake gate accepts only that exact slug. |
+| `--image-lane openrouter` | Opt-in gateway. Fresh generation and `--style-explore` only, for Gemini and GPT Image models; routes `gemini-*`/`nano-banana-*` to `google/<id>` and `gpt-image-*` to `openai/<id>`. Needs `openrouter.api_key` in `secrets.json` or `OPENROUTER_API_KEY`. Never chosen automatically. Gemini renders request the same output size as the API lane. Edits, masks, builds, `--fix`, reference images (including deck `style_references`), Imagen and `generate-thumbnail.py` refuse with `openrouter_operation_unsupported`; use the API lane for them. The receipt records `lane: openrouter`, the requested model and the served `<namespace>/<model>` slug, and the bake gate accepts only that exact slug. |
 
 `--allow-cli-native` is an explicit relaxation of image-model pinning and exact
 geometry, not an alias change. The baked `gpt-image-2.5-flare` alias still resolves to its
@@ -22,10 +22,12 @@ They are not labelled as that snapshot or resized to pretend a size was served.
 Use the API lane for exact output requirements or lane-pinned cost comparisons;
 neither lane promises pixel-identical repeated generation.
 
-Example, for an outline that has already passed its render-before-bake gate:
+Example, for an outline that has already passed its render-before-bake gate,
+after the [Generation runtime preflight](generation.md#runtime-preflight) has
+resolved `python_path`:
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml --image-lane cli --allow-cli-native -v 2
 ```
 
@@ -46,11 +48,9 @@ Slide extraction does not invoke an image provider.
 
 Codex image-model pinning, exact dimensions, masks, and multiple references are
 not proven by the installed probe. Masked builds stay on API in auto mode and
-refuse forced CLI. Likeness references (a slide's `reference_images`) stay on
-API in auto mode with reason `cli_likeness_reference_unverified` and refuse
-forced CLI with that reason, whatever native opt-ins are given: the adapter
-tells Codex to edit its one reference, which would return the photo instead of
-a new scene. Unmasked native builds preserve the existing backward edit
+refuse forced CLI. Slide likeness references and deck style references stay on
+API in auto mode. Forced CLI reports `cli_likeness_reference_unverified` even
+with native opt-ins, since that adapter edits its one input image. Unmasked native builds preserve the existing backward edit
 chain; inspect native dimensions and visual continuity before applying a deck.
 
 ## Authentication and failures
