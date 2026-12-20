@@ -481,7 +481,7 @@ def test_ctime_retry_uses_remaining_budget(recording, monkeypatch):
 
     monkeypatch.setattr(integrity, "run_authenticated_worker", consume_budget)
     assert integrity.verify_video_integrity(recording, timeout_seconds=30)["ok"]
-    assert budgets == [30, 23]
+    assert budgets == pytest.approx([30, 23])
 
 
 def test_decode_deadline_is_enforced(recording):
