@@ -8,7 +8,6 @@ import argparse
 import datetime as dt
 import http.client
 import json
-import math
 import mimetypes
 import re
 import time
@@ -76,7 +75,8 @@ def retry_transient(operation):
     if last == "HTTP 429":
         remedy = (
             "YouTube is rate limiting or the API quota is spent; wait for any "
-            "Retry-After period (or the daily quota reset if quota is spent) and retry"
+            "Retry-After period (otherwise back off for a few minutes), or for the "
+            "daily quota reset if quota is spent, then retry"
         )
     elif last.startswith("HTTP "):
         remedy = "YouTube's service is failing; check status.cloud.google.com and retry later"
@@ -260,10 +260,14 @@ def upload(client, path, metadata):
             probe = bool(session)
 
 
+MAX_SECONDS = 7 * 24 * 3600
+
+
 def _is_seconds(value):
-    if isinstance(value, bool):
+    """A recording time in seconds: a real number from 0 to one week."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+    return 0 <= value <= MAX_SECONDS
 
 
 def chapters(timing, markers):
@@ -303,7 +307,8 @@ def chapters(timing, markers):
         segment_start = segment.get("start_seconds", segment.get("start"))
         if not _is_seconds(segment_start):
             raise ValueError(
-                f"Segment matched for {title} needs a numeric start_seconds or start"
+                f"Segment matched for {title} needs a numeric start_seconds or start "
+                "between 0 and one week"
             )
         start = int(segment_start) if lines else 0
         if start - previous < 10:
@@ -329,7 +334,7 @@ def chapters(timing, markers):
     if end is not None and not _is_seconds(end):
         raise ValueError(
             "The final segment end (end_seconds or end) and "
-            "provenance.duration_seconds must be numbers"
+            "provenance.duration_seconds must be numbers between 0 and one week"
         )
     if end is not None and end - previous < 10:
         raise ValueError("Final chapter is shorter than ten seconds")
