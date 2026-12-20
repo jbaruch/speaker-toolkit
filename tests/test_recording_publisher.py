@@ -801,3 +801,16 @@ def test_chapters_cli_rejects_out_of_range_times(
         yt.main()
     assert exit_.value.code == 1
     assert match in capsys.readouterr().err
+
+
+def test_missing_profile_field_names_field_and_remedy(monkeypatch, capsys):
+    monkeypatch.setattr(yt, "read_json", lambda path: {"schema_version": 5})
+    monkeypatch.setattr(
+        "sys.argv", ["youtube-publish.py", "show", "--profile", "profile", "id"]
+    )
+    with pytest.raises(SystemExit) as exit_:
+        yt.main()
+    assert exit_.value.code == 1
+    stderr = capsys.readouterr().err
+    assert "'publishing_process'" in stderr
+    assert "vault-profile" in stderr

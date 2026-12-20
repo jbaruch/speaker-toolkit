@@ -477,7 +477,13 @@ def main():
         )
     except TRANSPORT_ERRORS:
         parser.exit(1, "Google network request failed; check connectivity and retry\n")
-    except (ValueError, KeyError, OSError) as exc:
+    except KeyError as exc:
+        parser.exit(
+            1,
+            f"Missing field {exc} in the profile or YouTube response; regenerate "
+            "video_publishing with vault-profile, or check the video with show\n",
+        )
+    except (ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")
 
 
