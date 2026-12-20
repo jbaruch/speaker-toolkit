@@ -1260,7 +1260,7 @@ def test_rendered_manifest_excludes_failed(generate_illustrations, tmp_path):
     ]
     path = gi.write_rendered_manifest(str(base), str(outline), results)
     m = json.loads(open(path).read())
-    assert m["schema_version"] == 2
+    assert m["schema_version"] == 3
     # nano-banana-pro resolves to its canonical id; the failed model is absent
     assert m["models_rendered_ok"] == ["gemini-3-pro-image"]
     assert len(m["cells"]) == 2
@@ -1712,7 +1712,7 @@ def test_gate_fails_on_unsupported_schema_version(generate_illustrations, tmp_pa
     _write_raw_manifest(
         tmp_path,
         {
-            "schema_version": 3,
+            "schema_version": 4,
             "outline": "outline.yaml",
             "models_rendered_ok": ["gemini-3-pro-image"],
             "cells": [],
@@ -2710,7 +2710,7 @@ def _openrouter_keys(gi, monkeypatch, **keys):
     [
         ("gemini-3-pro-image", "google/gemini-3-pro-image"),
         ("nano-banana-pro", "google/gemini-3-pro-image"),
-        ("gpt-image-2.5-flare", "openai/gpt-image-2.5-flare-2026-09-08"),
+        ("gpt-image-2.5-flare", "openai/gpt-image-2.5-flare"),
     ],
 )
 def test_openrouter_routes_registry_models_to_vendor_namespace(
@@ -2913,6 +2913,44 @@ def test_bake_gate_accepts_a_real_openrouter_render(
     )
     verdict = _gate_for(gi, tmp_path, render.provenance()["lane"])
     assert verdict["gate_passed"] is True
+
+
+def test_bake_gate_accepts_an_openrouter_gpt_image_render_for_the_dated_model(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    monkeypatch.setattr(
+        gi.urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResponse(_OPENROUTER_RESPONSE),
+    )
+    render = gi.generate_image(
+        "s", "gpt-image-2.5-flare", _openrouter_keys(gi, monkeypatch), "FULL"
+    )
+    lane = render.provenance()["lane"]
+    assert lane["served_model"] == "openai/gpt-image-2.5-flare"
+    verdict = _gate_for(gi, tmp_path, lane, model="gpt-image-2.5-flare-2026-09-08")
+    assert verdict["gate_passed"] is True
+
+
+def test_bake_gate_ignores_openrouter_cells_in_a_v2_manifest(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    monkeypatch.setattr(
+        gi.urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResponse(_OPENROUTER_RESPONSE),
+    )
+    render = gi.generate_image(
+        "s", "gemini-3-pro-image", _openrouter_keys(gi, monkeypatch), "FULL"
+    )
+    _gate_for(gi, tmp_path, render.provenance()["lane"])
+    manifest = tmp_path / "style-explore" / "rendered.json"
+    data = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({**data, "schema_version": 2}))
+    outline = tmp_path / "outline.yaml"
+    assert gi.check_style_explore(str(outline))["gate_passed"] is False
 
 
 @pytest.mark.parametrize(

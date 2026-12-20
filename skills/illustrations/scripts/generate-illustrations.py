@@ -100,7 +100,7 @@ from pathlib import Path
 
 from build_frames import EXT_MIME_MAP, MIME_EXTENSIONS, build_frames
 from footer_stamp import FooterStampError, reserved_strip_pct
-from image_lane_contract import OPENROUTER_NAMESPACE, ImageLaneError
+from image_lane_contract import ImageLaneError, openrouter_slug
 from image_provider import (
     ImageProviderOptions,
     ImageRender,
@@ -1841,7 +1841,7 @@ def write_rendered_manifest(base_dir, outline_path, results):
         cells.append(cell)
 
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "outline": os.path.basename(outline_path),
         # Talk-directory name — a per-talk discriminator. Outline filenames are
         # identical across talks (outline.yaml), so the basename alone can't
@@ -1858,25 +1858,23 @@ def write_rendered_manifest(base_dir, outline_path, results):
     return manifest_path
 
 
-def _lane_proves_model(lane, model):
+def _lane_proves_model(lane, model, *, allow_openrouter):
     """True iff the recorded lane shows this exact model was rendered.
 
     Direct API renders serve the canonical id. The opt-in OpenRouter gateway
-    serves that same id under its vendor namespace, so the slug must match
-    `<namespace>/<model>` exactly; any other lane or served model proves nothing.
+    serves that model under its catalog slug (`openrouter_slug`), recorded only
+    from rendered.json v3; any other lane or served model proves nothing.
     """
     if not isinstance(lane, dict) or lane.get("requested_model") != model:
         return False
     if lane.get("lane") == "api":
         return lane.get("served_model") == model and lane.get("geometry") == "requested"
     if lane.get("lane") == "openrouter":
-        family = lane.get("family")
-        namespace = (
-            OPENROUTER_NAMESPACE.get(family) if isinstance(family, str) else None
-        )
+        slug = openrouter_slug(lane.get("family"), model)
         return (
-            namespace is not None
-            and lane.get("served_model") == f"{namespace}/{model}"
+            allow_openrouter
+            and slug is not None
+            and lane.get("served_model") == slug
             and lane.get("geometry") == "aspect_ratio"
         )
     return False
@@ -1947,10 +1945,10 @@ def check_style_explore(outline_path):
     # copied in from a different talk (basename AND talk-dir must match — see
     # rules/stateful-artifacts.md, "stale state is the default").
     schema_version = manifest.get("schema_version")
-    if type(schema_version) is not int or schema_version not in (1, 2):
+    if type(schema_version) is not int or schema_version not in (1, 2, 3):
         verdict["error"] = (
             f"{manifest_path} has unsupported schema_version "
-            f"{schema_version!r} (expected 1 or 2) — re-run "
+            f"{schema_version!r} (expected 1, 2 or 3) — re-run "
             "--style-explore to regenerate it."
         )
         return verdict
@@ -2004,12 +2002,14 @@ def check_style_explore(outline_path):
         if not isinstance(cell_model_raw, str):
             continue
         cell_model = resolve_model_id(cell_model_raw)
-        if schema_version == 2:
+        if schema_version >= 2:
             provenance = cell.get("provenance")
             lane = provenance.get("lane") if isinstance(provenance, dict) else None
             # Native CLI output cannot prove that a dated API model was seen.
             # Missing provenance is unusable, never inferred from a filename.
-            if not _lane_proves_model(lane, cell_model):
+            if not _lane_proves_model(
+                lane, cell_model, allow_openrouter=schema_version == 3
+            ):
                 continue
         if cell_model:
             verified.add(cell_model)

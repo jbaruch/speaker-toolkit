@@ -318,7 +318,7 @@ def test_openrouter_lane_is_opt_in_and_records_namespaced_model(lanes):
         None,
         forced_lane="openrouter",
     )
-    assert openai.served_model == "openai/gpt-image-2.5-flare-2026-09-08"
+    assert openai.served_model == "openai/gpt-image-2.5-flare"
 
 
 @pytest.mark.parametrize(
