@@ -47,9 +47,12 @@ Current `schema_version`: **5**. The validator (`scripts/validate-profile.py`,
   unavailable because v4 has no policy stamp.
 - **Migration:** vault-profile regenerates the profile wholesale each run. An older file is
   replaced by a v5 file on the next run — no in-place migration step and no talk reparse.
-  Existing current-generation tracking rows are read without mutation. The only value carried
-  across regenerations is `infrastructure.template_layouts[].use_for` (merged by the
-  `(master_index, name)` pair, version-independent).
+  Existing current-generation tracking rows are read without mutation. Preserve
+  `infrastructure.template_layouts[].use_for` by `(master_index, name)` across versions.
+  Carry speaker-confirmed publishing settings forward as specified in the
+  [construction rules](profile-construction-rules.md#profile-field-ownership),
+  including `publishing_process.video_publishing` and legacy
+  `publishing_process.video_upload`.
 - **Generation reset:** when either the catalog fingerprint or pattern-scoring schema
   changes, catalog-derived diffs across the boundary are a reset. Do not describe score,
   usage, mastery, or trend changes across those identities as speaker regressions.
@@ -565,8 +568,14 @@ v5 shape, pattern provenance, or slide-budget `pacing.adherence` lane.
       "notes": "speaker-specific thumbnail preferences"
     },
     "video_publishing": {
+      "schema_version": 1,
+      "self_recorded_host": "youtube",
+      "channel_id": "speaker-confirmed channel ID",
+      "token_path": "~/.config/youtube-upload/",
+      "title_template": "<Title> | <Event Year>",
+      "default_privacy_until_shownotes": "private",
       "enabled": true,
-      "embed_method": "youtube_embed|link_only|both",
+      "embed_method": "youtube_embed",
       "shownotes_video_section": "where/how video goes in shownotes",
       "video_description_template": "template with {conference} {year} {shownotes_url} placeholders"
     },
@@ -793,3 +802,18 @@ version acceptance follow [Schema Versioning](#schema-versioning); only
 | `infrastructure.template_layouts` | Builder | Layout map and selection logic |
 | `infrastructure.font_pair` | Builder | Font usage rules |
 | `publishing_process` | Publisher; selected shownotes, thumbnail, or export action | Export, shownotes, QR code, distribution steps, thumbnail preferences, video publishing |
+
+### Self-recorded publishing
+
+Within profile v5, vault-profile owns the independently versioned
+`publishing_process.video_publishing` block. On regeneration carry forward the
+speaker-confirmed block, including existing version 1 settings or legacy
+embed-only settings, and preserve legacy `video_upload` prose alongside it.
+Only vault-profile upgrades embed-only settings to version 1 after the speaker
+supplies the channel ID and confirms the example defaults above. Copy newly
+confirmed settings from config, then run owner validation.
+Presentation-publisher reads the validated block and refers missing or
+unsupported recording settings to the owner. A token directory denotes its
+`token.json`; a file path selects the speaker's own filename. The title expands
+`<Title>` and `<Event Year>` (event name plus recording year). Description
+fields are `{title}`, `{conference}`, `{year}` and `{shownotes_url}`.

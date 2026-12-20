@@ -71,7 +71,7 @@ refused script. For any other refusal, apply the fix it names.
   Step 2 (freshness), Step 10 (illustrations), Step 11 (builds, if any slides
   have a `builds:` block), and Step 12 (apply to deck, if a .pptx exists).
 - **Thumbnail** — a delivered talk with a video URL, or a
-  `thumbnail_scope: source_only` handoff from shownotes-publisher.
+  `thumbnail_scope: source_only` handoff from a publisher skill.
   Skip to Step 13.
 
 ### Multi-mode chaining
