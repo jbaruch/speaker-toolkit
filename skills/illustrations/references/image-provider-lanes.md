@@ -31,7 +31,7 @@ resolved `python_path`:
   outline.yaml --image-lane cli --allow-cli-native -v 2
 ```
 
-Native exploration grids are previews only. Their contact sheet and version-2
+Native exploration grids are previews only. Their contact sheet and version-3
 manifest retain requested and served identities; they cannot establish that a
 dated API model was seen. Comparison/exploration native filenames carry
 `-cli-native-unpinned`. The normal bake gate remains in force. A native preview
