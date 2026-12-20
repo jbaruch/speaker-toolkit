@@ -42,6 +42,9 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 OPENAI_API_BASE = "https://api.openai.com/v1"
 SLIDE_ASPECT_RATIO = "16:9"
 
+# Opt-in gateway lane (--image-lane openrouter); never chosen automatically.
+OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
+
 # --- Registry ---
 #
 # Each entry:

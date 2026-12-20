@@ -53,7 +53,12 @@ Likeness references:
     --edit, --fix and --build edit the rendered image and never send them.
 
 Lane options:
-    --image-lane auto|api|cli (default: auto)
+    --image-lane auto|api|cli|openrouter (default: auto)
+    openrouter is opt-in and never chosen automatically: it routes fresh
+    generation and --style-explore for the Gemini and GPT Image families through
+    OpenRouter (google/<id>, openai/<id>), recording the lane and served slug in
+    the render receipt. Edits, masks, builds, --fix, reference images, Imagen and
+    generate-thumbnail.py refuse on it; use the direct API for those.
     --allow-cli-native permits unpinned OpenAI native output and observed geometry.
     A failing CLI never retries API. Pinned/exact requests remain on API.
 
@@ -64,6 +69,8 @@ Requires for API-selected renders only:
     - For OpenAI models (gpt-image-*):
         OpenAI API key in {vault}/secrets.json under "openai".api_key
         or OPENAI_API_KEY env var (fallback).
+    - For --image-lane openrouter only: OpenRouter API key in
+        {vault}/secrets.json under "openrouter".api_key or OPENROUTER_API_KEY.
     - Python 3.10+ (matches the project's requires-python in pyproject.toml;
       uses union-type syntax via the shared outline_schema). Install the project's
       declared dependencies; masked edits use Pillow and the native lane uses
@@ -93,7 +100,7 @@ from pathlib import Path
 
 from build_frames import EXT_MIME_MAP, MIME_EXTENSIONS, build_frames
 from footer_stamp import FooterStampError, reserved_strip_pct
-from image_lane_contract import ImageLaneError
+from image_lane_contract import ImageLaneError, openrouter_slug
 from image_provider import (
     ImageProviderOptions,
     ImageRender,
@@ -106,6 +113,7 @@ from model_registry import (
     COMPARE_MODELS,
     GEMINI_API_BASE,
     OPENAI_API_BASE,
+    OPENROUTER_API_BASE,
     SLIDE_ASPECT_RATIO,
     gemini_image_size,
     is_supported_model,
@@ -1027,11 +1035,14 @@ def load_secrets(vault_path=None):
         1. {vault}/secrets.json → gemini.api_key / openai.api_key
         2. GEMINI_API_KEY / OPENAI_API_KEY env vars
 
+    The opt-in OpenRouter gateway follows the same pattern:
+    openrouter.api_key, then OPENROUTER_API_KEY.
+
     Returns:
         tuple (keys_dict, secrets_path) where keys_dict maps
-        "gemini" / "openai" → key string or None.
+        "gemini" / "openai" / "openrouter" → key string or None.
     """
-    keys: dict[str, str | None] = {"gemini": None, "openai": None}
+    keys: dict[str, str | None] = {"gemini": None, "openai": None, "openrouter": None}
 
     if vault_path is None:
         vault_path = _cli_vault_path
@@ -1045,6 +1056,7 @@ def load_secrets(vault_path=None):
             secrets = json.loads(raw.decode("utf-8"))
             keys["gemini"] = secrets.get("gemini", {}).get("api_key") or None
             keys["openai"] = secrets.get("openai", {}).get("api_key") or None
+            keys["openrouter"] = secrets.get("openrouter", {}).get("api_key") or None
         except TimeoutError:
             print(
                 f"WARNING: reading {secrets_path} timed out after "
@@ -1073,6 +1085,8 @@ def load_secrets(vault_path=None):
         keys["gemini"] = os.environ.get("GEMINI_API_KEY") or None
     if not keys["openai"]:
         keys["openai"] = os.environ.get("OPENAI_API_KEY") or None
+    if not keys["openrouter"]:
+        keys["openrouter"] = os.environ.get("OPENROUTER_API_KEY") or None
 
     return keys, secrets_path
 
@@ -1130,13 +1144,16 @@ class ImageKeys:
         self.options = options or ImageProviderOptions()
         self._loaded = None
 
-    def require(self, family):
+    def require(self, family, lane=None):
         if self._loaded is None:
             self._loaded = load_secrets(self.vault_path)
         keys, _ = self._loaded
-        key_name = family_key_name(family)
+        key_name = "openrouter" if lane == "openrouter" else family_key_name(family)
         if not keys.get(key_name):
-            variable = "OPENAI_API_KEY" if key_name == "openai" else "GEMINI_API_KEY"
+            variable = {
+                "openai": "OPENAI_API_KEY",
+                "openrouter": "OPENROUTER_API_KEY",
+            }.get(key_name, "GEMINI_API_KEY")
             raise ImageLaneError(
                 "image_api_key_missing",
                 f"configure {key_name}.api_key in the vault secrets.json or set {variable}",
@@ -1450,6 +1467,43 @@ def _call_openai_generate(prompt, model, api_key, size=OPENAI_DEFAULT_SIZE):
     return _extract_openai_image(body)
 
 
+def _call_openrouter_generate(prompt, model, api_key, aspect_ratio, resolution=None):
+    """Call OpenRouter POST /images for a fresh image (opt-in gateway lane).
+
+    `model` is the namespaced slug (e.g. google/gemini-nano-banana-2.1).
+    `resolution` carries the Gemini output size the direct API would request.
+    """
+    payload = {"model": model, "prompt": prompt, "aspect_ratio": aspect_ratio, "n": 1}
+    if resolution is not None:
+        payload["resolution"] = resolution
+    req = urllib.request.Request(
+        f"{OPENROUTER_API_BASE}/images",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode("utf-8", errors="replace")
+        return None, f"HTTP {e.code}: {error_body[:500]}"
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as e:
+        return None, str(e)
+    data_arr = body.get("data") or []
+    first = data_arr[0] if data_arr else None
+    if not isinstance(first, dict) or not first.get("b64_json"):
+        return None, f"No image in OpenRouter response: {json.dumps(body)[:500]}"
+    try:
+        image = base64.b64decode(first["b64_json"])
+    except ValueError as e:
+        return None, f"Invalid base64 in OpenRouter response: {e}"
+    return image, first.get("media_type") or "image/png"
+
+
 def _call_openai_edit(
     input_paths,
     prompt,
@@ -1586,11 +1640,20 @@ def generate_image(
         return render_cli(lane, prompt)
     if isinstance(keys, ImageKeys):
         try:
-            keys = keys.require(family)
+            keys = keys.require(family, lane.lane)
         except ImageLaneError as error:
             print(f"ERROR: {error}", file=sys.stderr)
             return ImageRender(None, str(error), lane)
-    if family == "openai" and references:
+    if lane.lane == "openrouter":
+        aspect_ratio, image_size = _gemini_geometry(slide_format, model, options)
+        data, detail = _call_openrouter_generate(
+            prompt,
+            lane.served_model,
+            keys["openrouter"],
+            aspect_ratio,
+            resolution=image_size if family == "gemini" else None,
+        )
+    elif family == "openai" and references:
         data, detail = _call_openai_edit(
             references,
             prompt,
@@ -1778,7 +1841,7 @@ def write_rendered_manifest(base_dir, outline_path, results):
         cells.append(cell)
 
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "outline": os.path.basename(outline_path),
         # Talk-directory name — a per-talk discriminator. Outline filenames are
         # identical across talks (outline.yaml), so the basename alone can't
@@ -1793,6 +1856,28 @@ def write_rendered_manifest(base_dir, outline_path, results):
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
     return manifest_path
+
+
+def _lane_proves_model(lane, model, *, allow_openrouter):
+    """True iff the recorded lane shows this exact model was rendered.
+
+    Direct API renders serve the canonical id. The opt-in OpenRouter gateway
+    serves that model under its catalog slug (`openrouter_slug`), recorded only
+    from rendered.json v3; any other lane or served model proves nothing.
+    """
+    if not isinstance(lane, dict) or lane.get("requested_model") != model:
+        return False
+    if lane.get("lane") == "api":
+        return lane.get("served_model") == model and lane.get("geometry") == "requested"
+    if lane.get("lane") == "openrouter":
+        slug = openrouter_slug(lane.get("family"), model)
+        return (
+            allow_openrouter
+            and slug is not None
+            and lane.get("served_model") == slug
+            and lane.get("geometry") == "aspect_ratio"
+        )
+    return False
 
 
 def check_style_explore(outline_path):
@@ -1860,10 +1945,10 @@ def check_style_explore(outline_path):
     # copied in from a different talk (basename AND talk-dir must match — see
     # rules/stateful-artifacts.md, "stale state is the default").
     schema_version = manifest.get("schema_version")
-    if type(schema_version) is not int or schema_version not in (1, 2):
+    if type(schema_version) is not int or schema_version not in (1, 2, 3):
         verdict["error"] = (
             f"{manifest_path} has unsupported schema_version "
-            f"{schema_version!r} (expected 1 or 2) — re-run "
+            f"{schema_version!r} (expected 1, 2 or 3) — re-run "
             "--style-explore to regenerate it."
         )
         return verdict
@@ -1917,17 +2002,13 @@ def check_style_explore(outline_path):
         if not isinstance(cell_model_raw, str):
             continue
         cell_model = resolve_model_id(cell_model_raw)
-        if schema_version == 2:
+        if schema_version >= 2:
             provenance = cell.get("provenance")
             lane = provenance.get("lane") if isinstance(provenance, dict) else None
             # Native CLI output cannot prove that a dated API model was seen.
             # Missing provenance is unusable, never inferred from a filename.
-            if (
-                not isinstance(lane, dict)
-                or lane.get("lane") != "api"
-                or lane.get("requested_model") != cell_model
-                or lane.get("served_model") != cell_model
-                or lane.get("geometry") != "requested"
+            if not _lane_proves_model(
+                lane, cell_model, allow_openrouter=schema_version == 3
             ):
                 continue
         if cell_model:
@@ -2156,6 +2237,8 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
             safe_model = model.replace("/", "_")
             if selected and selected.lane == "cli":
                 safe_model += "-cli-native-unpinned"
+            elif selected and selected.lane == "openrouter":
+                safe_model += "-openrouter"
             filename = f"slide-{slide_num:02d}-{safe_model}{ext}"
             filepath = os.path.join(output_dir, filename)
             with open(filepath, "wb") as f:
@@ -2524,6 +2607,12 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 and render.lane.lane == "cli"
             ):
                 output_model += "-cli-native-unpinned"
+            elif (
+                isinstance(render, ImageRender)
+                and render.lane
+                and render.lane.lane == "openrouter"
+            ):
+                output_model += "-openrouter"
             dest = explore_dest(base_dir, style_name, fmt, output_model, ext)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as fh:

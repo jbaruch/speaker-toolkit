@@ -19,11 +19,24 @@ from pathlib import PurePosixPath, PureWindowsPath
 import re
 
 
-LANES = frozenset({"auto", "api", "cli"})
+LANES = frozenset({"auto", "api", "cli", "openrouter"})
 FAMILIES = frozenset({"gemini", "imagen", "openai"})
 OPERATIONS = frozenset({"generate", "edit"})
 PROBE_STATES = frozenset({"absent", "ready", "failed"})
 CODEX_NATIVE_MODEL = "codex-native-image-model-unpinned"
+# OpenRouter lists the registry ids under the vendor's own namespace.
+OPENROUTER_NAMESPACE = {"gemini": "google", "openai": "openai"}
+_SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+
+def openrouter_slug(family: object, model: str) -> str | None:
+    """OpenRouter's id for a canonical model; its catalog drops snapshot dates."""
+    namespace = OPENROUTER_NAMESPACE.get(family) if isinstance(family, str) else None
+    if namespace is None:
+        return None
+    return f"{namespace}/{_SNAPSHOT_DATE.sub('', model)}"
+
+
 FAMILY_PREFIXES = {
     "openai": ("gpt-image",),
     "imagen": ("imagen",),
@@ -96,7 +109,9 @@ def _validate_request(request: ImageRequest, forced_lane: str) -> None:
     if not isinstance(request, ImageRequest):
         raise ImageLaneError("invalid_image_request", "supply an ImageRequest")
     if not isinstance(forced_lane, str) or forced_lane not in LANES:
-        raise ImageLaneError("invalid_image_lane", "select auto, api, or cli")
+        raise ImageLaneError(
+            "invalid_image_lane", "select auto, api, cli, or openrouter"
+        )
     if not isinstance(request.family, str) or request.family not in FAMILIES:
         raise ImageLaneError("unsupported_image_family", "select a supported vendor")
     if not isinstance(request.model, str) or _MODEL.fullmatch(request.model) is None:
@@ -211,6 +226,31 @@ def _cli_incompatibility(request: ImageRequest) -> str | None:
     return None
 
 
+def _openrouter_lane(request: ImageRequest) -> ImageLane:
+    """Opt-in gateway transport: fresh generation only, exact model preserved."""
+    slug = openrouter_slug(request.family, request.model)
+    if slug is None:
+        raise ImageLaneError(
+            "openrouter_family_unsupported",
+            "use the API lane for this model family",
+        )
+    if request.operation != "generate" or request.reference_count or request.masked:
+        raise ImageLaneError(
+            "openrouter_operation_unsupported",
+            "OpenRouter renders fresh generations only; use the API lane for "
+            "edits, masks, builds and reference images",
+        )
+    return ImageLane(
+        request.family,
+        "openrouter",
+        request.operation,
+        request.model,
+        slug,
+        "aspect_ratio",
+        "openrouter_forced",
+    )
+
+
 def resolve_image_lane(
     request: ImageRequest,
     probe: CliProbe | None,
@@ -225,6 +265,8 @@ def resolve_image_lane(
     their own request opt-in and are explicit in the returned lane description.
     """
     _validate_request(request, forced_lane)
+    if forced_lane == "openrouter":
+        return _openrouter_lane(request)
     reason = "api_forced" if forced_lane == "api" else _cli_incompatibility(request)
     if reason is not None:
         if forced_lane == "cli":

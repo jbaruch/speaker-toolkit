@@ -12,6 +12,7 @@ and stderr diagnostics. Resolution happens separately for each render.
 | `--image-lane auto --allow-cli-native` | Prefer Codex for unmasked, single-reference OpenAI edits and generation. An absent executable permits reported API fallback. |
 | `--image-lane cli --allow-cli-native` | Require the compatible subscription CLI; absence or unsupported constraints fail. No API-key requirement. |
 | `--image-lane api` | Use the existing HTTP adapter without probing a CLI. |
+| `--image-lane openrouter` | Opt-in gateway. Fresh generation and `--style-explore` only, for Gemini and GPT Image models; routes `gemini-*`/`nano-banana-*` to `google/<id>` and `gpt-image-*` to `openai/<id>`. Needs `openrouter.api_key` in `secrets.json` or `OPENROUTER_API_KEY`. Never chosen automatically. Gemini renders request the same output size as the API lane. Edits, masks, builds, `--fix`, reference images (including deck `style_references`), Imagen and `generate-thumbnail.py` refuse with `openrouter_operation_unsupported`; use the API lane for them. The receipt records `lane: openrouter`, the requested model and the served OpenRouter slug (`<namespace>/<model>` without a snapshot date, as OpenRouter's catalog lists it), and the bake gate accepts only that exact slug from a v3 `rendered.json`. |
 
 `--allow-cli-native` is an explicit relaxation of image-model pinning and exact
 geometry, not an alias change. The baked `gpt-image-2.5-flare` alias still resolves to its
@@ -30,7 +31,7 @@ resolved `python_path`:
   outline.yaml --image-lane cli --allow-cli-native -v 2
 ```
 
-Native exploration grids are previews only. Their contact sheet and version-2
+Native exploration grids are previews only. Their contact sheet and version-3
 manifest retain requested and served identities; they cannot establish that a
 dated API model was seen. Comparison/exploration native filenames carry
 `-cli-native-unpinned`. The normal bake gate remains in force. A native preview

@@ -25,7 +25,8 @@ Before generating, ensure:
    `--allow-cli-native` explicitly permits OpenAI's unpinned native model and
    observed dimensions. Force HTTP with `--image-lane api`, or require native
    Codex with `--image-lane cli --allow-cli-native`. Gemini and Imagen remain
-   API-only. See [image-provider-lanes.md](image-provider-lanes.md) for the
+   API-only. `--image-lane openrouter` is an opt-in gateway for fresh Gemini
+   and GPT Image renders and `--style-explore`, never chosen automatically. See [image-provider-lanes.md](image-provider-lanes.md) for the
    capability/authentication boundary and diagnostics.
 
    API requests dispatch by model-name prefix:
@@ -35,16 +36,19 @@ Before generating, ensure:
    ```json
    {
      "gemini": { "api_key": "your-google-key" },
-     "openai": { "api_key": "your-openai-key" }
+     "openai": { "api_key": "your-openai-key" },
+     "openrouter": { "api_key": "your-openrouter-key" }
    }
    ```
    Only vendors that select API need keys. Native-only runs never read
    `secrets.json` or require an API key. Mixed comparison/exploration runs check
    each API vendor on first use; provide those keys before starting to avoid
    a partially rendered grid. A present but failing CLI never retries API.
-   Env-var fallbacks: `GEMINI_API_KEY`, `OPENAI_API_KEY`. Get keys from
-   https://aistudio.google.com/app/apikey (Google) and
-   https://platform.openai.com/api-keys (OpenAI).
+   Env-var fallbacks: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`
+   (the OpenRouter lane only). Get keys from
+   https://aistudio.google.com/app/apikey (Google),
+   https://platform.openai.com/api-keys (OpenAI) and
+   https://openrouter.ai/settings/keys (OpenRouter).
 
 2. **Model availability** — verify the baked model is accessible with your key.
    The script reads it from `outline.yaml`'s `style_anchor.model` field.

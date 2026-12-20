@@ -90,7 +90,7 @@ still apply.
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "outline": "outline.yaml",
   "outline_dir": "devnexus26-robocoders",
   "rendered_at": "2026-06-08T12:00:00Z",
@@ -130,12 +130,16 @@ Fields:
 - Native `lane: cli` uses served model `codex-native-image-model-unpinned`,
   `geometry: native_observed`, and the resolved absolute binary/version. Such a
   cell cannot prove a dated API model, even if `model_resolved` names one.
+- V3 adds `lane: openrouter` (opt-in gateway), with the served OpenRouter
+  catalog slug (`google/<id>` or `openai/<id>` without a snapshot date) and
+  `geometry: aspect_ratio`.
 
-The writer emits v2. The reader accepts historical API-only v1 and v2 during the
-additive rollout; reading either version is read-only. V1 has no native cells,
-so its historical model identity remains usable subject to existing live-file
-checks. V2 never infers absent provenance. The next owner `--style-explore` run
-replaces its prior grid manifest with v2 from actual new render outcomes; no
+The writer emits v3. The reader accepts historical API-only v1, v2 and v3;
+reading any version is read-only. V1 has no native cells, so its historical
+model identity remains usable subject to existing live-file checks. V2 and V3
+never infer absent provenance, and only V3 cells may use the OpenRouter lane.
+The next owner `--style-explore` run replaces its prior grid manifest with v3
+from actual new render outcomes; no
 reader stamps old images with guessed native metadata. Missing, malformed, or
 future versions provide no usable prior state and return an actionable failure.
 Other skills must not rewrite this artifact or initiate a paid rerender merely

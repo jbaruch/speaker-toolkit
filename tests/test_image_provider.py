@@ -405,7 +405,7 @@ def test_mixed_grid_retains_native_success_when_api_key_is_missing(
 
 
 @pytest.mark.parametrize("native", [False, True])
-def test_v2_manifest_gate_uses_served_model_not_requested_model(
+def test_manifest_gate_uses_served_model_not_requested_model(
     provider,
     ready,
     generate_illustrations,
@@ -432,7 +432,7 @@ def test_v2_manifest_gate_uses_served_model_not_requested_model(
     }
     path = gi.write_rendered_manifest(str(base), str(outline), [result])
     manifest = json.loads(Path(path).read_text())
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     assert manifest["models_rendered_ok"] == [lane.served_model]
     assert gi.check_style_explore(str(outline))["gate_passed"] is (not native)
     index = gi.render_explore_index({"styles": [{"name": "A"}]}, [result])
