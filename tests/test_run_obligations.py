@@ -194,13 +194,13 @@ def _downstream(database: Path, run_id: str, now: str = NOW):
 
 
 def _opened(database: Path, run_id: str = "run-x", *talks: str) -> str:
-    """A run past its downstream steps, ready for the offer."""
+    """A run right after its merge: the interview is the first thing it owes."""
     _open(database, run_id, *(talks or ("fresh.md",)))
-    _downstream(database, run_id)
     return run_id
 
 
 def _declined(database: Path, run_id: str = "run-x") -> str:
+    """A run whose offer was declined and whose downstream steps followed."""
     _opened(database, run_id)
     _ok(database, "record-offer", "--run-id", run_id, "--now", NOW)
     _ok(
@@ -213,6 +213,7 @@ def _declined(database: Path, run_id: str = "run-x") -> str:
         "--disposition",
         "declined",
     )
+    _downstream(database, run_id)
     return run_id
 
 
@@ -319,7 +320,8 @@ def test_open_records_recency_and_the_persisting_claim_and_owes_downstream(
     assert _ledger(tmp_path)["schema_version"] == 1
     pending = _ok(fresh_db, "pending")
     assert pending["count"] == 1
-    assert pending["pending"][0]["next_action"] == "complete_downstream_steps"
+    # The interview is owed before the downstream steps that consume it.
+    assert pending["pending"][0]["next_action"] == "offer_clarification"
     assert pending["pending"][0]["downstream_state"] == "owed"
 
 
@@ -382,14 +384,22 @@ def test_open_replays_without_rewriting(tmp_path, fresh_db):
 def test_a_later_batch_joins_the_run_strengthens_the_offer_and_re_owes_downstream(
     fresh_db,
 ):
-    _opened(fresh_db, "run-e", "older.md")
+    # Downstream is recorded while talks may still join only when the run had
+    # nothing to clarify: an answered offer refuses a joining talk.
+    _opened(fresh_db, "run-e", "skipped.md")
+    _downstream(fresh_db, "run-e")
     before = _ok(fresh_db, "status", "--run-id", "run-e")["run"]
     assert before["downstream"]["state"] == "completed"
+    assert before["clarification"]["state"] == "not_applicable"
     run = _open(fresh_db, "run-e", "fresh.md", now=LATER)["run"]
-    assert [t["filename"] for t in run["talks"]] == ["fresh.md", "older.md"]
+    assert [t["filename"] for t in run["talks"]] == ["fresh.md", "skipped.md"]
+    assert run["clarification"]["state"] == "owed"
     assert run["clarification"]["offer_mode"] == "inline"
     assert run["downstream"] == {"state": "owed", "completed_at": None}
     assert run["updated_at"] == LATER
+    assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == (
+        "offer_clarification"
+    )
 
 
 def test_recency_moves_with_the_clock_until_the_offer_is_made(fresh_db):
@@ -410,9 +420,8 @@ def test_a_talk_joining_while_the_offer_stands_withdraws_it(fresh_db):
     assert [t["filename"] for t in run["talks"]] == ["fresh.md", "older.md"]
     assert run["downstream"]["state"] == "owed"
     assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == (
-        "complete_downstream_steps"
+        "offer_clarification"
     )
-    _downstream(fresh_db, run_id, now=MUCH_LATER)
     again = _ok(
         fresh_db,
         "record-offer",
@@ -482,7 +491,7 @@ def test_open_refuses_a_talk_no_closed_claim_persisted(fresh_db):
 
 
 def test_a_replayed_downstream_record_is_marked_replayed(fresh_db):
-    _open(fresh_db, "run-x", "fresh.md")
+    _open(fresh_db, "run-x", "skipped.md")
     first = _downstream(fresh_db, "run-x")
     assert first["written"] is True
     assert "replayed" not in first
@@ -492,17 +501,85 @@ def test_a_replayed_downstream_record_is_marked_replayed(fresh_db):
     assert replay["run"]["downstream"] == {"state": "completed", "completed_at": NOW}
 
 
-def test_the_offer_waits_for_the_downstream_steps(fresh_db):
+def test_the_offer_is_made_right_after_the_merge(fresh_db):
     _open(fresh_db, "run-j", "fresh.md")
-    refused = _refused(fresh_db, "record-offer", "--run-id", "run-j", "--now", NOW)
+    offered = _ok(fresh_db, "record-offer", "--run-id", "run-j", "--now", NOW)
+    assert offered["offered"] is True
+    assert offered["run"]["downstream"] == {"state": "owed", "completed_at": None}
+
+
+def _answer(database: Path, run_id: str, disposition: str, *extra: str):
+    return _ok(
+        database,
+        "record-disposition",
+        "--run-id",
+        run_id,
+        "--now",
+        NOW,
+        "--disposition",
+        disposition,
+        *extra,
+    )
+
+
+@pytest.mark.parametrize(
+    ("stage", "next_action"),
+    [
+        ("owed", "offer_clarification"),
+        ("offered", "await_disposition"),
+        ("accepted", "complete_clarification_session"),
+    ],
+)
+def test_the_downstream_steps_wait_for_the_interview(fresh_db, stage, next_action):
+    run_id = _opened(fresh_db, "run-j")
+    if stage != "owed":
+        _ok(fresh_db, "record-offer", "--run-id", run_id, "--now", NOW)
+    if stage == "accepted":
+        _answer(fresh_db, run_id, "accepted")
+    refused = _refused(fresh_db, "record-downstream", "--run-id", run_id, "--now", NOW)
     assert refused["reason_code"] == "invalid_transition"
-    assert "record-downstream" in refused["error"]
-    done = _downstream(fresh_db, "run-j", now=LATER)
+    assert next_action in refused["error"]
+    assert "Step 5" in refused["error"]
+    status = _ok(fresh_db, "status", "--run-id", run_id)
+    assert status["run"]["downstream"] == {"state": "owed", "completed_at": None}
+    assert status["summary"]["next_action"] == next_action
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ("declined",),
+        ("deferred", "--return-condition", "after the next delivery"),
+        ("accepted",),
+    ],
+    ids=["declined", "deferred", "accepted-and-completed"],
+)
+def test_the_downstream_steps_follow_the_answer(fresh_db, answer):
+    run_id = _opened(fresh_db, "run-j")
+    _ok(fresh_db, "record-offer", "--run-id", run_id, "--now", NOW)
+    _answer(fresh_db, run_id, *answer)
+    if answer[0] == "accepted":
+        _ok(
+            fresh_db,
+            "record-session",
+            "--run-id",
+            run_id,
+            "--claim-token",
+            _session_token(fresh_db, run_id),
+            "--now",
+            NOW,
+            "--profile-inputs",
+            "unchanged",
+        )
+    assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == (
+        "complete_downstream_steps"
+    )
+    done = _downstream(fresh_db, run_id, now=LATER)
     assert done["run"]["downstream"] == {"state": "completed", "completed_at": LATER}
     assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == (
-        "offer_clarification"
+        "deliver_end_report"
     )
-    replay = _downstream(fresh_db, "run-j", now=MUCH_LATER)
+    replay = _downstream(fresh_db, run_id, now=MUCH_LATER)
     assert replay["written"] is False
     assert replay["run"]["downstream"]["completed_at"] == LATER
 
@@ -596,7 +673,8 @@ def test_the_offer_is_withdrawn_when_the_database_no_longer_has_an_analyzed_talk
     assert payload["run"]["talks"][0]["status"] == "needs-reprocessing"
     status = _ok(database, "status", "--run-id", "run-w")
     assert status["run"]["clarification"]["state"] == "not_applicable"
-    assert status["summary"]["next_action"] == "deliver_end_report"
+    assert status["summary"]["next_action"] == "complete_downstream_steps"
+    _downstream(database, "run-w", now=LATER)
     delivered = _record_report(database, "run-w", _report(tmp_path), now=MUCH_LATER)
     assert delivered["run"]["completed_at"] == MUCH_LATER
     assert _ok(database, "pending")["pending"] == []
@@ -620,11 +698,11 @@ def test_a_disposition_needs_a_recorded_offer(fresh_db):
 @pytest.mark.parametrize(
     ("disposition", "extra", "next_action", "session"),
     [
-        ("declined", [], "deliver_end_report", None),
+        ("declined", [], "complete_downstream_steps", None),
         (
             "deferred",
             ["--return-condition", "  after the next delivery  "],
-            "deliver_end_report",
+            "complete_downstream_steps",
             None,
         ),
         (
@@ -797,7 +875,9 @@ def test_the_session_completes_once_and_only_after_acceptance(fresh_db):
         "claim_token": _session_token(fresh_db, run_id),
         "claimed_at": NOW,
     }
-    assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == "deliver_end_report"
+    assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == (
+        "complete_downstream_steps"
+    )
     twice = _refused(
         fresh_db,
         "record-session",
@@ -813,10 +893,44 @@ def test_the_session_completes_once_and_only_after_acceptance(fresh_db):
     assert twice["reason_code"] == "invalid_transition"
 
 
-def test_changed_profile_inputs_need_a_refreshed_profile_when_one_exists(
+def test_a_session_inside_the_run_leaves_the_refresh_to_the_profile_step(
     tmp_path, fresh_db
 ):
+    # The interview comes before the downstream steps, so the profile step
+    # that follows it consumes the answers; the session owes no refresh.
     run_id = _accepted(fresh_db)
+    (tmp_path / "speaker-profile.json").write_text("{}", encoding="utf-8")
+    done = _ok(
+        fresh_db,
+        "record-session",
+        "--run-id",
+        run_id,
+        "--claim-token",
+        _session_token(fresh_db, run_id),
+        "--now",
+        LATER,
+        "--profile-inputs",
+        "changed",
+    )
+    session = done["run"]["clarification"]["session"]
+    assert session["profile_inputs"] == "changed"
+    assert session["profile_refreshed"] is False
+    assert done["run"]["downstream"]["state"] == "owed"
+    assert _ok(fresh_db, "pending")["pending"][0]["next_action"] == (
+        "complete_downstream_steps"
+    )
+
+
+def test_changed_profile_inputs_after_the_downstream_steps_need_a_refresh(
+    tmp_path, fresh_db
+):
+    # A deferred offer answered after the downstream steps were recorded: the
+    # profile step already ran, so the session has to refresh it itself.
+    run_id = _opened(fresh_db)
+    _ok(fresh_db, "record-offer", "--run-id", run_id, "--now", NOW)
+    _answer(fresh_db, run_id, "deferred", "--return-condition", "after the trip")
+    _downstream(fresh_db, run_id)
+    _answer(fresh_db, run_id, "accepted")
     (tmp_path / "speaker-profile.json").write_text("{}", encoding="utf-8")
     refused = _refused(
         fresh_db,
@@ -831,7 +945,7 @@ def test_changed_profile_inputs_need_a_refreshed_profile_when_one_exists(
         "changed",
     )
     assert refused["reason_code"] == "profile_refresh_required"
-    assert "Step 7" in refused["error"]
+    assert "Step 8" in refused["error"]
     # The refusal leaves the session open under the claim that ran it.
     still_open = _ok(fresh_db, "status", "--run-id", run_id)
     assert still_open["run"]["clarification"]["session"]["state"] == "running"
@@ -914,6 +1028,8 @@ def test_the_report_waits_for_the_clarification_disposition(tmp_path, fresh_db, 
         str(_report(tmp_path)),
     )
     assert payload["reason_code"] == "invalid_transition"
+    # The first unmet obligation is named: the interview, not the downstream.
+    assert "Step 5" in payload["error"]
     assert not (tmp_path / "ingress-reports").exists()
 
 
@@ -1281,6 +1397,7 @@ def test_a_deferred_offer_is_listed_until_it_is_answered_again(tmp_path, fresh_d
         "--return-condition",
         "after JavaZone",
     )
+    _downstream(fresh_db, run_id)
     _record_report(fresh_db, run_id, _report(tmp_path))
     pending = _ok(fresh_db, "pending")
     assert pending["pending"] == []
@@ -1404,6 +1521,7 @@ def test_talks_persisted_under_a_completed_run_are_named_for_a_fresh_run_once(
         "--disposition",
         "declined",
     )
+    _downstream(database, "done-run")
     _record_report(database, "done-run", _report(tmp_path))
     _db_with_claims(
         tmp_path,
@@ -1543,6 +1661,7 @@ def test_a_replayed_open_of_a_completed_run_is_an_unchanged_success(tmp_path):
         "--disposition",
         "declined",
     )
+    _downstream(database, "done-run")
     done = _record_report(database, "done-run", _report(tmp_path))
     replay = _open(database, "done-run", "a.md", now=MUCH_LATER)
     assert replay["replayed"] is True
@@ -1717,7 +1836,6 @@ def test_adoption_stamps_the_boundary_once(tmp_path, unadopted_db):
 
 def _accepted_with_topics(database: Path, run_id: str, *topics: str, now: str = NOW):
     _open(database, run_id, "fresh.md", now=now)
-    _downstream(database, run_id, now=now)
     arguments = ["record-offer", "--run-id", run_id, "--now", now]
     for topic in topics:
         arguments += ["--topic", topic]
@@ -2611,6 +2729,7 @@ def test_a_session_accepted_after_delivery_that_changed_inputs_reopens_the_repor
         "--return-condition",
         "after JavaZone",
     )
+    _downstream(fresh_db, run_id)
     first = _record_report(fresh_db, run_id, _report(tmp_path))
     assert first["run"]["completed_at"] == LATER
     _ok(
@@ -2670,6 +2789,7 @@ def test_a_late_session_with_unchanged_inputs_leaves_the_report_delivered(
         "--return-condition",
         "after JavaZone",
     )
+    _downstream(fresh_db, run_id)
     _record_report(fresh_db, run_id, _report(tmp_path))
     _ok(
         fresh_db,
@@ -2782,6 +2902,7 @@ def test_recovery_after_another_run_reprocessed_the_talk_links_the_right_claim(
         "--disposition",
         "declined",
     )
+    _downstream(database, "run-a")
     _record_report(database, "run-a", _report(tmp_path))
     # run-a's report is out; then run-a merges a.md once more (a late batch),
     # and run-b reprocesses the same talk afterwards.
@@ -2828,7 +2949,6 @@ def test_recovery_after_another_run_reprocessed_the_talk_links_the_right_claim(
         ("run-b", "unrecorded_run")
     ]
     # A recency refresh keeps the recovered link instead of re-picking run-b.
-    _downstream(database, "run-a-recovery", now=MUCH_LATER)
     offered = _ok(
         database, "record-offer", "--run-id", "run-a-recovery", "--now", MUCH_LATER
     )["run"]

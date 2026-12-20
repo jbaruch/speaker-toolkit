@@ -3,14 +3,14 @@
 # (InsertQR VBA macro), replacing any existing QR in place. Replaces
 # generate-qr.py's python-pptx insert; generate-qr.py keeps URL resolve + per-slide
 # background-color match + PNG generation + content-based QR detection, then calls
-# this for the write. See rules/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
+# this for the write. See skills/presentation-builder/references/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
 #
 # Usage:
 #   insert-qr.sh <basePath> <outPath> <qr.png> <slidesSpec>
 #     basePath     deck to read (uniquely-named copy; base/out must not collide)
 #     outPath      where to write the COPY with the QR inserted
 #     qr.png       the (pre-generated, color-matched) QR PNG
-#     slidesSpec   ";"-joined per-slide entries "<num>[:<rL,rT,rW,rH>,...]" — the
+#     slidesSpec   ";"-joined picture entries "<num>[@rotation][:L,T,W,H]" — the
 #                  rects (points) of existing QRs to replace; see InsertQR. e.g.
 #                  "12:450.00,80.00,200.16,200.16;38"
 #
@@ -24,7 +24,6 @@ if [[ $# -lt 4 ]]; then
 fi
 BASE="$1"; OUT="$2"; PNG="$3"; SPEC="$4"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/ensure-drivers.sh"   # restore .applescript/.bas drivers tessl install strips
 source "$HERE/container-stage.sh"  # stage Google-Drive inputs into the container (no Powerbox prompts)
 DRIVER="$HERE/insert-qr.applescript"
 

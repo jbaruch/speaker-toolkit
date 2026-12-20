@@ -104,6 +104,12 @@ Generate the checklist dynamically from `footer.elements[]`:
 
 ### Check
 
+For poster-theatrical decks, the automated `Branding` result checks only
+`style_anchor.embedded_footer`, including baked and stamped poster footers.
+For other decks, it checks slide text overlays. A failure lists the
+missing profile elements. See the `check_branding` docstring in
+`skills/presentation-creator/scripts/guardrail-check.py` for descriptor and literal matching.
+
 ```
 [PASS/FAIL] Branding: Footer elements specified for {conference}
 [WARN] Branding: Conference hashtag not yet confirmed — flag for author
@@ -142,9 +148,16 @@ Survey data without visible source attribution creates credibility risk.
 - [ ] Citation ID if available
 - [ ] No orphaned percentages without context ("84% of developers..." — 84% of what survey?)
 
+The automated check reads the title, text overlay, and declared labels; what
+counts as a numeric claim is defined by `check_data_attribution` in
+`skills/presentation-creator/scripts/guardrail-check.py`. Name sources in
+`visual` or `text_overlay`; a declared label never counts as its source. A
+WARN lists slides with a number the check cannot classify: add a source if it
+is a count, or leave it if it is a year or time.
+
 ```
-[PASS/FAIL] Data attribution: {N} data slides checked, {M} missing sources
-            Slides needing sources: {list}
+[PASS/WARN/FAIL] Data attribution: {N} data slides checked, {M} missing sources
+                 Slides needing sources: {list}
 ```
 
 ---
@@ -459,6 +472,17 @@ If there is no completed scoped review with counts, run the same script with
 
 Continue the toolkit editorial pass and report the reason for the skipped scan.
 
+## 15. Improvement Goal Coverage
+
+For an adaptation or revision, review the required items in the
+[improvement goal checklist](adapting.md#improvement-goal-checklist) against
+the current outline. Add an **Improvement goal coverage** section to the human
+guardrail summary before asking for outline approval and before any deck build.
+Report each applicable goal by ID as **addressed** with the chapter, slide,
+speaker note, or planned review step that addresses it, or **not addressed**
+with the specific gap. Surface gaps to the author for resolution and refresh
+the report after outline changes. If no goals apply, say so.
+
 ## Guardrail Summary Template
 
 Render this human summary from the JSON report after completing the agent-run checks.
@@ -472,7 +496,7 @@ GUARDRAIL CHECK — {talk title} — {date}
 [PASS/WARN/FAIL] Act 1 ratio: {%} (limit: {max}%)
 [PASS/FAIL] Branding: {status}
 [PASS/FAIL] Profanity: {register} applied, {on-slide count} on-slide
-[PASS/FAIL] Data attribution: {N} slides checked, {M} issues
+[PASS/WARN/FAIL] Data attribution: {N} slides checked, {M} issues
 [PASS/FAIL] Time-sensitive: {count} items
 [PASS/FAIL] Closing: summary={y/n} CTA={y/n} social={y/n}
 [PASS/FAIL] Cut lines: {present/missing}
@@ -486,6 +510,8 @@ GUARDRAIL CHECK — {talk title} — {date}
 [PASS/WARN] Emotion balance: {N}% analytical / {M}% emotional vs. {target}%
 [PASS/WARN/SKIP] Screening with critics: {scheduled / completed / not applicable}
 [PASS/WARN/FAIL/SKIP] AI writing patterns: {high} high, {medium} medium
+Improvement goal coverage (adaptations and revisions)
+- {goal_id} — {addressed | not addressed} — {outline evidence or gap}
 ================================================
 ```
 

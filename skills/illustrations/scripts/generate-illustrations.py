@@ -16,8 +16,34 @@ Usage:
     python3 generate-illustrations.py <outline.yaml> --edit 5 "Erase the label"
     python3 generate-illustrations.py <outline.yaml> --build 5
     python3 generate-illustrations.py <outline.yaml> --build all
+    python3 generate-illustrations.py <outline.yaml> --build 5 --steps 0,2,3
+    python3 generate-illustrations.py <outline.yaml> --shift-frames 5 0 up
     python3 generate-illustrations.py <outline.yaml> --fix 5 "Make the road wider"
+    python3 generate-illustrations.py <outline.yaml> --fix 5 "..." --from illustrations/slide-05-v2.jpg
     python3 generate-illustrations.py <outline.yaml> -v 2 5 9
+
+Partial builds:
+    --build SLIDE --steps K[,K...] renders selected steps highest first. An
+    erase uses the next numbered frame on disk or from the same run. A named
+    master frame uses the cached empty plate and the master image.
+    An occupied selected index in any supported image extension refuses
+    before rendering. Move the existing frame aside or use --shift-frames.
+
+Frame shifts:
+    --shift-frames SLIDE FIRST up|down takes a current outline and shifts
+    existing frames for SLIDE from FIRST onward by one index. It changes
+    filenames under illustrations/builds/, preserving bytes and extensions.
+    The outline, notes, and manifests stay untouched. Exit 0 prints a JSON
+    object mapping old filenames to new filenames on stdout. Exit 2 reports
+    invalid arguments. Exit 1 reports input or filesystem failures on stderr.
+    A per-slide .slide-NN-shift.lock serializes shifts and builds. Both hold
+    it from before frame preflight through publication and any rollback. An
+    existing lock causes exit 1. Delete it only if no shift or build is
+    running for that slide.
+    Frame preflight refuses missing matches, duplicates, and occupied or
+    invalid destinations before renaming. Staging or publication errors trigger
+    an attempt to restore original names. If rollback or cleanup fails,
+    inspect the frame directory and any .shift files before retrying.
 
 Likeness references:
     A slide's `reference_images` photos go to the model as image inputs on
@@ -54,6 +80,7 @@ Requires for API-selected renders only:
 import argparse
 import base64
 import glob
+import hashlib
 import io
 import json
 import math
@@ -61,19 +88,23 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from build_frames import EXT_MIME_MAP, MIME_EXTENSIONS, build_frames
 from footer_stamp import FooterStampError, reserved_strip_pct
 from image_lane_contract import OPENROUTER_NAMESPACE, ImageLaneError
 from image_provider import (
     ImageProviderOptions,
     ImageRender,
+    add_gemini_image_size_argument,
     add_image_lane_arguments,
     render_cli,
     select_image_lane,
@@ -83,10 +114,13 @@ from model_registry import (
     GEMINI_API_BASE,
     OPENAI_API_BASE,
     OPENROUTER_API_BASE,
+    SLIDE_ASPECT_RATIO,
+    gemini_image_size,
     is_supported_model,
     resolve_model_id,
 )
 from style_catalog import (
+    CATALOG_CANDIDATE_VERSIONS,
     CatalogError,
     decode as decode_catalog_json,
     read_bytes as read_catalog_bytes,
@@ -96,7 +130,7 @@ from style_catalog import (
 # outline.yaml is the single source of truth; its pydantic schema + loader live
 # with the presentation-creator scripts. Add that dir to the path so this skill
 # parses the one schema rather than re-deriving an outline format. A sibling
-# skill shares this skill directory's naming under Tessl and ACR alike.
+# skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(
     0,
@@ -117,9 +151,8 @@ import outline_schema  # noqa: E402  (path appended above)
 # from there; resolve_model_id() maps baked codenames (e.g. nano-banana-pro) to
 # the canonical API id before dispatch.
 
-# Per-format sizing for vendors that take explicit size / aspect-ratio
-# params. Gemini infers aspect from prompt hints, so it doesn't appear
-# here. The "FULL" entry is also the unknown-format fallback.
+# Per-format sizing for each vendor. The "FULL" entry is also the
+# unknown-format fallback.
 #   openai_size:  gpt-image-* accepts 2048x1152 (true 16:9) and
 #                 1024x1536 (true 2:3 portrait).
 #   imagen_aspect: Imagen :predict accepts 1:1, 9:16, 16:9, 3:4, 4:3.
@@ -128,13 +161,13 @@ import outline_schema  # noqa: E402  (path appended above)
 FORMAT_SIZING = {
     "FULL": {
         "openai_size": "2048x1152",
-        "imagen_aspect": "16:9",
-        "openrouter_aspect": "16:9",
+        "imagen_aspect": SLIDE_ASPECT_RATIO,
+        "gemini_aspect": SLIDE_ASPECT_RATIO,
     },
     "IMG+TXT": {
         "openai_size": "1024x1536",
         "imagen_aspect": "3:4",
-        "openrouter_aspect": "2:3",
+        "gemini_aspect": "2:3",
     },
 }
 OPENAI_DEFAULT_SIZE = FORMAT_SIZING["FULL"]["openai_size"]
@@ -159,9 +192,7 @@ RATE_LIMIT_DELAY = 5  # seconds between API requests
 # forever. Generous enough to let a present-but-slow file finish downloading.
 SECRETS_READ_TIMEOUT = 10
 
-IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"]
-
-# --- Title safe-zone policy (see rules/title-overlay-rules.md) ---
+# --- Title safe-zone policy (see skills/illustrations/references/title-overlay-rules.md) ---
 
 VALID_SAFE_ZONES = {
     "upper_third",
@@ -188,7 +219,7 @@ SAFE_ZONE_DIRECTIVE_TEMPLATE = (
     "the frame. This negative space will carry an overlaid title."
 )
 
-# Poster-theatrical composition (see rules/title-overlay-rules.md): the title
+# Poster-theatrical composition (see skills/illustrations/references/title-overlay-rules.md): the title
 # and footer are rendered INTO the image as part of the scene, stylized in the
 # deck's own visual vocabulary — not overlaid afterward. The opposite of a safe
 # zone: text is integrated, no negative space is reserved.
@@ -206,7 +237,7 @@ POSTER_EMBED_DIRECTIVE_TEMPLATE = (
 # Fallback when the style anchor declares no text_treatment. The anchor's
 # text_treatment (when set) makes every baked title render identically; without
 # it the model picks a treatment per call, so titles drift between slides. The
-# footer never takes it: POSTER_FOOTER_BLOCK_TEMPLATE fixes its style.
+# footer uses its own editorial lettering and ink directive.
 DEFAULT_POSTER_TEXT_TREATMENT = (
     "painted, carved, printed, lit, woven, or sculpted into the composition in "
     "the artwork's own lettering and materials"
@@ -218,15 +249,18 @@ DEFAULT_POSTER_TEXT_TREATMENT = (
 # model renders the footer; with `footer_style` set the footer is stamped after
 # generation (footer_stamp.py) and the prompt reserves a quiet strip instead.
 POSTER_FOOTER_BLOCK_TEMPLATE = (
-    " FOOTER -- EXACT DECK-WIDE SPECIFICATION: Along the extreme bottom edge, "
-    "render one centered single-line footer with the exact literal text {footer}. "
+    " FOOTER -- EXACT DECK-WIDE SPECIFICATION: {placement} "
+    "single-line footer with the exact literal text {footer}. {styling} "
+    "Preserve capitalization and spelling exactly. Do not render any other footer text."
+)
+DEFAULT_POSTER_FOOTER_PLACEMENT = "Along the extreme bottom edge, render one centered"
+DEFAULT_POSTER_FOOTER_STYLING = (
     "Use the same sober sans-serif type treatment on every slide: medium weight, "
     "small but clearly legible, off-white ink, no outline, no drop shadow, no "
     "box, no icon, no logo, no decorative breaks, no perspective distortion, and "
     "no wrapping. Keep one consistent baseline 3.8% above the lower edge. The "
     "footer must occupy approximately 82% of the slide width and must look like "
-    "stable editorial page furniture, not part of the scene. Preserve "
-    "capitalization and spelling exactly. Do not render any other footer text."
+    "stable editorial page furniture, not part of the scene."
 )
 POSTER_FOOTER_STRIP_TEMPLATE = (
     " FOOTER STRIP -- CRITICAL COMPOSITION RULE: Keep the bottom {strip:.0f}% of "
@@ -234,22 +268,18 @@ POSTER_FOOTER_STRIP_TEMPLATE = (
     "continue the scene's ground there quietly in an even tone. A footer is "
     "added to that strip afterwards."
 )
+SCENE_TEXT_LIMIT = (
+    " Stamps, seals, signage, and form fields are text, including when they "
+    "appear on props or in the background. The only legible text allowed is "
+    "the declared title, declared labels, footer, and corner marking that this "
+    "slide explicitly asks you to draw."
+)
 POSTER_NO_INVENTED_TEXT = (
-    " Render no other legible words anywhere in the scene except text explicitly "
-    "requested by the slide; leave incidental signs blank."
+    SCENE_TEXT_LIMIT
+    + " Leave writing surfaces blank or use only these declared strings."
 )
 
-# Canonical MIME <-> extension mapping
-_MIME_EXT_MAP = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-}
-_EXT_MIME_MAP = {v: k for k, v in _MIME_EXT_MAP.items()}
-_EXT_MIME_MAP[".jpeg"] = "image/jpeg"  # common alias
-
-_VERSION_RE = re.compile(r"-v(\d+)")
+_VERSION_RE = re.compile(r"-v(\d+)\.\w+$")  # match file basenames only
 
 _cli_vault_path = None  # set by main() from --vault arg
 
@@ -311,6 +341,9 @@ def parse_outline(path):
                 poster_title_text; `reference_images` holds absolute paths)
             composition: str | None — "poster-theatrical" or None (standard)
             embedded_footer: str | None — poster-theatrical baked footer
+            footer_treatment: str | None — styling for the model-rendered footer
+            title_cap_height_pct / footer_cap_height_pct: optional poster text size
+            style_references: list[str] — absolute deck reference image paths
             text_treatment: str | None — anchor's baked-text rendering style
 
     Build steps map to the generator's backwards-chaining view: each step's
@@ -326,6 +359,7 @@ def parse_outline(path):
     """
     outline = outline_schema.load_outline_partial(path)
     anchor = outline.style_anchor
+    talk_dir = os.path.dirname(os.path.abspath(path))
 
     # `conventions` holds the deck-wide, generation-relevant style rules
     # (palette constraints, sequential numbering, recurring motifs — see
@@ -355,6 +389,13 @@ def parse_outline(path):
             anchor.composition.value if anchor and anchor.composition else None
         ),
         "embedded_footer": anchor.embedded_footer if anchor else None,
+        "footer_treatment": anchor.footer_treatment if anchor else None,
+        "title_cap_height_pct": anchor.title_cap_height_pct if anchor else None,
+        "footer_cap_height_pct": anchor.footer_cap_height_pct if anchor else None,
+        "style_references": [
+            str(outline_schema.reference_image_path(entry, talk_dir))
+            for entry in (anchor.style_references if anchor else [])
+        ],
         "footer_style": (
             anchor.footer_style.model_dump() if anchor and anchor.footer_style else None
         ),
@@ -370,6 +411,10 @@ def parse_outline(path):
             "format": slide.format.value,
             "prompt": slide.image_prompt.strip(),
         }
+        if slide.labels:
+            slide_data["labels"] = [label.model_dump() for label in slide.labels]
+        if slide.label_licence is not None:
+            slide_data["label_licence"] = slide.label_licence
         if slide.safe_zone:
             slide_data["safe_zone"] = {
                 "zone": slide.safe_zone.zone.value,
@@ -384,7 +429,6 @@ def parse_outline(path):
             slide_data["text"] = text
         if slide.reference_images:
             # The loader already proved each one exists and decodes.
-            talk_dir = os.path.dirname(os.path.abspath(path))
             slide_data["reference_images"] = [
                 str(outline_schema.reference_image_path(entry, talk_dir))
                 for entry in slide.reference_images
@@ -395,7 +439,8 @@ def parse_outline(path):
                 {
                     "step": b.step,
                     "description": b.erase or "",
-                    "is_full": b.step == max_step,
+                    "is_full": slide.master is None and b.step == max_step,
+                    **({"frame": b.frame} if b.frame is not None else {}),
                     # Normalized [x0, y0, x1, y1] erase box, or None. Drives the
                     # masked/composited edit path that keeps a static background
                     # pixel-stable across build frames (#90).
@@ -404,6 +449,8 @@ def parse_outline(path):
                 for b in sorted(slide.builds, key=lambda b: b.step)
             ]
             slide_data["builds"] = {"count": len(steps), "steps": steps}
+            if slide.master:
+                slide_data["master"] = slide.master.model_dump()
         result["slides"].append(slide_data)
 
     return result
@@ -428,7 +475,7 @@ def resolve_prompt(prompt, slide_format, anchors):
 def apply_safe_zone_directive(prompt, safe_zone):
     """Append the SAFE ZONE directive to a prompt when safe_zone is set.
 
-    See rules/title-overlay-rules.md for the policy. Idempotent: if the
+    See skills/illustrations/references/title-overlay-rules.md for the policy. Idempotent: if the
     prompt already contains a TITLE SAFE ZONE block, it is replaced.
 
     Safe zone presence is the signal — apply-illustrations-to-deck.py
@@ -470,29 +517,39 @@ def poster_title_text(slide):
 
 
 def apply_poster_embed_directive(
-    prompt, title_text, footer_text, text_treatment=None, footer_style=None
+    prompt,
+    title_text,
+    footer_text,
+    text_treatment=None,
+    footer_style=None,
+    *,
+    footer_treatment=None,
+    title_cap_height_pct=None,
+    footer_cap_height_pct=None,
+    scene_text_rule="",
 ):
     """Append the poster-theatrical EMBEDDED TEXT directive to a prompt.
 
     Used when the deck's composition is poster-theatrical: the title (and, when
     present, the footer) are rendered into the image as a stylized part of the
     scene rather than overlaid afterward. The inverse of a safe zone — no
-    negative space is reserved. See rules/title-overlay-rules.md.
+    negative space is reserved. See skills/illustrations/references/title-overlay-rules.md.
 
     `text_treatment` is the style anchor's per-deck rendering directive (how
-    baked text looks); passing the same value on every slide keeps titles and
-    footers visually consistent. When None, a generic treatment is used.
+    baked titles look). Passing the same value on every slide keeps titles
+    visually consistent. When None, a generic treatment is used.
 
     The footer follows the title: the canonical deck-wide block when the model
-    renders it, or, with `footer_style` (the anchor's stamped-footer contract),
+    renders it using `footer_treatment` if supplied, or, with `footer_style`,
     a reserved quiet strip and no footer text at all. Both close with the
     no-invented-text instruction. Idempotent: an existing EMBEDDED TEXT block,
     and everything appended after it, is replaced.
     """
     # The footer is directed whether or not the slide has a title to embed:
     # a stamped footer's quiet strip, or the canonical model-rendered block.
+    text_rule = scene_text_rule or POSTER_NO_INVENTED_TEXT
     if not title_text and not footer_text:
-        return prompt
+        return prompt if prompt.endswith(text_rule) else prompt + text_rule
     # Each directive block this function appends, so a rerun replaces them all.
     for marker in ("EMBEDDED TEXT", "FOOTER STRIP", "FOOTER -- EXACT"):
         if marker in prompt:
@@ -509,6 +566,11 @@ def apply_poster_embed_directive(
             treatment=treatment,
             footer_clause="",
         )
+        if title_cap_height_pct is not None:
+            directive += (
+                f" Give the title a cap height of about {title_cap_height_pct:g}% "
+                "of the frame height."
+            )
     if footer_text and footer_style is not None:
         directive += POSTER_FOOTER_STRIP_TEMPLATE.format(
             strip=reserved_strip_pct(footer_text, footer_style)
@@ -517,15 +579,28 @@ def apply_poster_embed_directive(
         # Verbatim: a JSON string delimits the footer and escapes its quotes
         # without changing a character of it.
         directive += POSTER_FOOTER_BLOCK_TEMPLATE.format(
-            footer=json.dumps(footer_text, ensure_ascii=False)
+            footer=json.dumps(footer_text, ensure_ascii=False),
+            placement="Render one"
+            if footer_treatment
+            else DEFAULT_POSTER_FOOTER_PLACEMENT,
+            styling=(
+                f"No wrapping. Footer treatment: {footer_treatment.rstrip('.')}."
+                if footer_treatment
+                else DEFAULT_POSTER_FOOTER_STYLING
+            ),
         )
-    return prompt + directive + POSTER_NO_INVENTED_TEXT
+        if footer_cap_height_pct is not None:
+            directive += (
+                f" Give the footer a cap height of about {footer_cap_height_pct:g}% "
+                "of the frame height."
+            )
+    return prompt + directive + text_rule
 
 
 # Style anchors are injected into EVERY slide's prompt, so anything in them
 # renders on every slide. The anchor must stay STYLE-ONLY (medium, palette,
 # rendering, lettering, recurring-character conventions — see Style-Anchor
-# Discipline in rules/illustration-rules.md). This directive is the
+# Discipline in skills/illustrations/references/illustration-rules.md). This directive is the
 # generation-time backstop: it tells the model to render only what THIS slide's
 # scene describes, so deck-wide "page furniture" (parts inventories, step
 # strips, numbered stations, exploded diagrams, stray callouts) — which reads
@@ -538,9 +613,16 @@ COMPOSE_ONLY_DIRECTIVE = (
     "assembly diagrams, callouts) or elements drawn from other slides unless "
     "this scene explicitly asks for them."
 )
+COMPOSE_ONLY_WITH_SCENE_TEXT = (
+    " COMPOSE ONLY THE SCENE -- CRITICAL COMPOSITION RULE: Render only the "
+    "subjects and objects this slide's scene names. Treat declared labels and "
+    "any licensed text elements as part of the scene. Keep them associated "
+    "with things already in the scene. Do not add objects, "
+    "deck-wide decorative elements, or elements from other slides."
+)
 
 
-def apply_compose_only_directive(prompt):
+def apply_compose_only_directive(prompt, *, scene_text=False):
     """Append the style-only COMPOSE ONLY guard to a fresh-generation prompt.
 
     Keeps the always-injected style anchor from leaking per-slide content /
@@ -554,15 +636,44 @@ def apply_compose_only_directive(prompt):
     safe-zone / poster directives appended before this) instead of being
     truncated at the phrase.
     """
-    if COMPOSE_ONLY_DIRECTIVE in prompt:
+    directive = COMPOSE_ONLY_WITH_SCENE_TEXT if scene_text else COMPOSE_ONLY_DIRECTIVE
+    if directive in prompt:
         return prompt
-    return prompt + COMPOSE_ONLY_DIRECTIVE
+    return prompt + directive
+
+
+def _scene_text_rule(slide):
+    licence = slide.get("label_licence")
+    if licence:
+        elements, pronoun = ("element", "it") if licence == 1 else ("elements", "them")
+        return (
+            SCENE_TEXT_LIMIT + f" The slide's licence also permits up to "
+            f"{licence} small style-native text {elements} on things already in "
+            f"this scene. Keep {pronoun} outside the title. Add no new objects. "
+            "Leave writing surfaces blank or use only declared strings and these "
+            "licensed text elements."
+        )
+    return POSTER_NO_INVENTED_TEXT
+
+
+def _append_declared_labels(prompt, slide):
+    labels = slide.get("labels", [])
+    if not labels:
+        return prompt
+    prompt += (
+        "\nThis slide explicitly requests these verbatim labels. Place each one "
+        "on or point it at the named thing already in the scene. Keep each label "
+        "outside the title."
+    )
+    for label in labels:
+        prompt += f"\nOn or pointing to {label['object']}:\n{label['text']}"
+    return prompt + "\n"
 
 
 # A slide's `reference_images` are photos of a real person the scene depicts.
 # Framed as graphic composition, never as face-preservation demands: assertive
 # preservation wording on a real-person photo trips vendor safety filters
-# (rules/thumbnail-generation-rules.md §6). The photo guides likeness only; the
+# (skills/illustrations/references/thumbnail-generation-rules.md §6). The photo guides likeness only; the
 # scene and the style anchor decide what is drawn and how.
 LIKENESS_REFERENCE_DIRECTIVE = (
     " LIKENESS REFERENCE -- COMPOSITION NOTE: The attached reference photo(s) "
@@ -586,6 +697,73 @@ def apply_likeness_directive(prompt):
     if LIKENESS_REFERENCE_DIRECTIVE in prompt:
         return prompt
     return prompt + LIKENESS_REFERENCE_DIRECTIVE
+
+
+def _slide_prompt_and_references(outline, slide):
+    """Compose the fresh-slide request shared by generation and comparison."""
+    poster = outline.get("composition") == POSTER_COMPOSITION
+    fmt = (
+        "FULL"
+        if poster
+        else effective_slide_format(slide["format"], slide.get("safe_zone"))
+    )
+    prompt = resolve_prompt(slide["prompt"], fmt, outline["anchors"])
+    scene_text_rule = _scene_text_rule(slide)
+    if poster:
+        prompt = apply_poster_embed_directive(
+            prompt,
+            poster_title_text(slide),
+            outline.get("embedded_footer"),
+            outline.get("text_treatment"),
+            outline.get("footer_style"),
+            footer_treatment=outline.get("footer_treatment"),
+            title_cap_height_pct=outline.get("title_cap_height_pct"),
+            footer_cap_height_pct=outline.get("footer_cap_height_pct"),
+            scene_text_rule=scene_text_rule,
+        )
+    else:
+        prompt = (
+            apply_safe_zone_directive(prompt, slide.get("safe_zone")) + scene_text_rule
+        )
+    prompt = _append_declared_labels(prompt, slide)
+
+    likeness = slide.get("reference_images", [])
+    style = outline.get("style_references", [])
+    if likeness and style:
+        prompt += (
+            f" Attachment order: the first {len(likeness)} for likeness, "
+            f"followed by {len(style)} deck style reference(s)."
+        )
+    if likeness:
+        prompt = apply_likeness_directive(prompt)
+    if style:
+        subject = (
+            "The attached reference image is another slide from this same deck."
+            if len(style) == 1
+            else "The attached reference images are other slides from this same deck."
+        )
+        source = "it" if len(style) == 1 else "them"
+        prompt += (
+            f" {subject} Match {'its' if len(style) == 1 else 'their'} drawing style "
+            f"and paper, draw any recurring characters exactly as they appear in {source}"
+        )
+        footer_style = outline.get("footer_style")
+        if poster and outline.get("embedded_footer") and footer_style is None:
+            prompt += (
+                f", and copy {'its' if len(style) == 1 else 'their'} footer exactly: "
+                "same text, typeface, size, colour, alignment and position. "
+                "Only the scene and title change."
+            )
+        else:
+            prompt += f". Do not render any footer or other text from {source}."
+            if poster and footer_style is not None:
+                prompt += (
+                    " Keep the reserved footer strip clear for the stamped footer."
+                )
+    prompt = apply_compose_only_directive(
+        prompt, scene_text=bool(slide.get("labels") or slide.get("label_licence"))
+    )
+    return prompt, fmt, [*likeness, *style]
 
 
 def effective_slide_format(slide_format, safe_zone):
@@ -646,26 +824,112 @@ def parse_slide_selection(args, available_slides, output_dir):
 # --- File Helpers ---
 
 
+def _gemini_geometry(slide_format, model, options):
+    override = options.gemini_image_size if options else None
+    return sizing_for(slide_format)["gemini_aspect"], gemini_image_size(model, override)
+
+
+def _geometry_receipt(image_path):
+    path = Path(image_path)
+    return path.with_name(f".{path.name}.gemini-geometry.json")
+
+
+_GEOMETRY_RECEIPT_VERSION = 1
+
+
+def _record_base_geometry(image_path, image_bytes, geometry):
+    """Retain the generation request for a later, separate --build run."""
+    receipt = _geometry_receipt(image_path)
+    temp = receipt.with_name(f"{receipt.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_text(
+            json.dumps(
+                {
+                    "schema_version": _GEOMETRY_RECEIPT_VERSION,
+                    "sha256": hashlib.sha256(image_bytes).hexdigest(),
+                    "geometry": geometry,
+                }
+            ),
+            encoding="utf-8",
+        )
+        temp.replace(receipt)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _read_base_geometry(image_path, image_bytes=None):
+    """Use the receipt only while it describes the bytes used for the build."""
+    path = _geometry_receipt(image_path)
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        version = receipt.get("schema_version") if isinstance(receipt, dict) else None
+        if type(version) is not int or version != _GEOMETRY_RECEIPT_VERSION:
+            raise ValueError("unsupported schema_version (expected integer 1)")
+        aspect, size = receipt["geometry"]
+        if aspect not in {
+            sizing["gemini_aspect"] for sizing in FORMAT_SIZING.values()
+        } or size not in (None, "1K", "2K", "4K"):
+            raise ValueError("invalid geometry")
+        if image_bytes is None:
+            image_bytes = Path(image_path).read_bytes()
+        if receipt["sha256"] == hashlib.sha256(image_bytes).hexdigest():
+            return aspect, size
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(
+            f"  WARNING: Ignoring geometry receipt {path}: {exc}. "
+            "Using outline format and build image-size settings.",
+            file=sys.stderr,
+        )
+    return None
+
+
 def find_base_image(output_dir, slide_num):
     """Find the unversioned base image for a slide, or None."""
-    for ext in IMAGE_EXTENSIONS:
+    for ext in EXT_MIME_MAP:
         candidate = os.path.join(output_dir, f"slide-{slide_num:02d}{ext}")
         if os.path.isfile(candidate):
             return candidate
     return None
 
 
-def find_latest_image(output_dir, slide_num):
-    """Find the latest version of a slide image (versioned or base), or None."""
-    versioned = []
-    for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*")):
-        m = _VERSION_RE.search(f)
-        if m:
-            versioned.append((int(m.group(1)), f))
-    if versioned:
-        versioned.sort()
-        return versioned[-1][1]
-    return find_base_image(output_dir, slide_num)
+def select_edit_input(output_dir, slide_num, source=None):
+    """Pick the image --edit / --fix starts from, or exit with an error.
+
+    The default is the promoted base image, the same one --build uses.
+    `source` (from --from) names an experiment to work on instead. Versioned
+    files newer than the base are reported on stderr so the choice is visible.
+    """
+    if source is not None:
+        if not os.path.isfile(source):
+            print(f"ERROR: --from image not found: {source}", file=sys.stderr)
+            sys.exit(1)
+        return source
+    base = find_base_image(output_dir, slide_num)
+    if not base:
+        print(
+            f"ERROR: No base image slide-{slide_num:02d} found in {output_dir}/. "
+            "Generate or promote the base image first, or pass --from PATH.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    base_mtime = os.path.getmtime(base)
+    newer = sorted(
+        os.path.basename(f)
+        for f in glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
+        if _VERSION_RE.search(os.path.basename(f))
+        and os.path.splitext(f)[1].lower() in EXT_MIME_MAP
+        and os.path.isfile(f)
+        and os.path.getmtime(f) > base_mtime
+    )
+    if newer:
+        print(
+            f"WARNING: {', '.join(newer)} newer than {os.path.basename(base)}; "
+            "editing the base image. Pass --from PATH to edit an experiment.",
+            file=sys.stderr,
+        )
+    return base
 
 
 def final_build_dest(builds_dir, slide_num, final_step, source_path):
@@ -711,18 +975,22 @@ def next_version(output_dir, slide_num):
     existing = glob.glob(os.path.join(output_dir, f"slide-{slide_num:02d}-v*.*"))
     if not existing:
         return 2
-    versions = [int(m.group(1)) for f in existing if (m := _VERSION_RE.search(f))]
+    versions = [
+        int(m.group(1))
+        for f in existing
+        if (m := _VERSION_RE.search(os.path.basename(f)))
+    ]
     return max(versions, default=1) + 1
 
 
 def mime_to_ext(mime_type):
     """Convert MIME type to file extension."""
-    return _MIME_EXT_MAP.get(mime_type, ".png")
+    return MIME_EXTENSIONS.get(mime_type, (".png",))[0]
 
 
 def ext_to_mime(ext):
     """Convert file extension to MIME type."""
-    return _EXT_MIME_MAP.get(ext.lower(), "image/jpeg")
+    return EXT_MIME_MAP.get(ext.lower(), "image/jpeg")
 
 
 # --- Shared Setup ---
@@ -922,23 +1190,31 @@ def _load_context(
 # --- Gemini API ---
 
 
-def _call_gemini(parts, model, api_key):
+def _call_gemini(
+    parts, model, api_key, *, aspect_ratio=SLIDE_ASPECT_RATIO, image_size=None
+):
     """Send parts to the Gemini generateContent API and extract the image.
 
     Args:
         parts: list of content parts (text, inlineData, etc.)
         model: Gemini model name
         api_key: API key
+        aspect_ratio: requested output aspect ratio
+        image_size: optional Gemini output size
 
     Returns:
         tuple (image_bytes, mime_type) on success, or (None, error_message) on failure.
     """
     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
 
+    image_config = {"aspectRatio": aspect_ratio}
+    if image_size is not None:
+        image_config["imageSize"] = image_size
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
             "responseModalities": ["TEXT", "IMAGE"],
+            "imageConfig": image_config,
         },
     }
 
@@ -1191,12 +1467,15 @@ def _call_openai_generate(prompt, model, api_key, size=OPENAI_DEFAULT_SIZE):
     return _extract_openai_image(body)
 
 
-def _call_openrouter_generate(prompt, model, api_key, aspect_ratio):
+def _call_openrouter_generate(prompt, model, api_key, aspect_ratio, resolution=None):
     """Call OpenRouter POST /images for a fresh image (opt-in gateway lane).
 
     `model` is the namespaced slug (e.g. google/gemini-nano-banana-2.1).
+    `resolution` carries the Gemini output size the direct API would request.
     """
     payload = {"model": model, "prompt": prompt, "aspect_ratio": aspect_ratio, "n": 1}
+    if resolution is not None:
+        payload["resolution"] = resolution
     req = urllib.request.Request(
         f"{OPENROUTER_API_BASE}/images",
         data=json.dumps(payload).encode("utf-8"),
@@ -1226,7 +1505,14 @@ def _call_openrouter_generate(prompt, model, api_key, aspect_ratio):
 
 
 def _call_openai_edit(
-    input_paths, prompt, model, api_key, size=OPENAI_DEFAULT_SIZE, mask_png=None
+    input_paths,
+    prompt,
+    model,
+    api_key,
+    size=OPENAI_DEFAULT_SIZE,
+    mask_png=None,
+    *,
+    style_reference_bytes=None,
 ):
     """Call OpenAI /images/edits with one or more input images.
 
@@ -1238,8 +1524,7 @@ def _call_openai_edit(
     field = "image" if len(input_paths) == 1 else "image[]"
     files = []
     for input_path in input_paths:
-        with open(input_path, "rb") as f:
-            image_bytes = f.read()
+        image_bytes = _reference_bytes(input_path, style_reference_bytes)
         ext = os.path.splitext(input_path)[1].lower()
         files.append(
             (field, os.path.basename(input_path), ext_to_mime(ext), image_bytes)
@@ -1281,15 +1566,30 @@ def _call_openai_edit(
 # --- Vendor-Agnostic Dispatchers ---
 
 
-def _inline_image_part(path):
+def _reference_bytes(path, style_reference_bytes):
+    if style_reference_bytes is not None and path in style_reference_bytes:
+        return style_reference_bytes[path]
+    return Path(path).read_bytes()
+
+
+def _inline_image_part(path, style_reference_bytes=None):
     """One Gemini generateContent part carrying a local image as inline data."""
-    with open(path, "rb") as f:
-        data = base64.b64encode(f.read()).decode("utf-8")
+    data = base64.b64encode(_reference_bytes(path, style_reference_bytes)).decode(
+        "utf-8"
+    )
     mime = ext_to_mime(os.path.splitext(path)[1].lower())
     return {"inlineData": {"mimeType": mime, "data": data}}
 
 
-def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
+def generate_image(
+    prompt,
+    model,
+    keys,
+    slide_format=None,
+    reference_images=(),
+    *,
+    style_reference_bytes=None,
+):
     """Generate a fresh image via the appropriate vendor endpoint.
 
     Args:
@@ -1299,10 +1599,12 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
         slide_format: outline format name (e.g. "FULL", "IMG+TXT") used to
             pick the per-vendor size / aspect-ratio param. Falls back to
             FULL (16:9 landscape) when None or unknown.
-        reference_images: absolute paths of likeness photos the model takes as
+        reference_images: absolute paths of likeness and deck reference images used as
             image inputs: OpenAI through /images/edits, Gemini as inline parts
             ahead of the prompt. Imagen has no image input and is refused. The
             render stays on the API lane (cli_likeness_reference_unverified).
+        style_reference_bytes: optional mapping of deck reference paths to bytes
+            captured before the run's first render.
 
     Returns:
         tuple (image_bytes, mime_type) on success, or (None, error_message) on failure.
@@ -1315,16 +1617,17 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             None,
             f"Reference images are not supported for Imagen models ({model}). "
             "Imagen has no image-input endpoint — bake a Gemini or OpenAI model, "
-            "or remove the slide's reference_images.",
+            "or remove the slide's reference_images and deck style_references.",
             None,
         )
     sizing = sizing_for(slide_format)
     width, height = sizing["openai_size"].split("x")
     size = (int(width), int(height))
+    options = getattr(keys, "options", None)
     try:
         lane = select_image_lane(
             model,
-            getattr(keys, "options", None),
+            options,
             operation="edit" if references else "generate",
             requested_size=size if family == "openai" else None,
             reference_count=len(references),
@@ -1342,19 +1645,22 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             print(f"ERROR: {error}", file=sys.stderr)
             return ImageRender(None, str(error), lane)
     if lane.lane == "openrouter":
-        if not keys.get("openrouter"):
-            detail = "image_api_key_missing; configure openrouter.api_key or set OPENROUTER_API_KEY"
-            print(f"ERROR: {detail}", file=sys.stderr)
-            return ImageRender(None, detail, lane)
+        aspect_ratio, image_size = _gemini_geometry(slide_format, model, options)
         data, detail = _call_openrouter_generate(
             prompt,
             lane.served_model,
             keys["openrouter"],
-            sizing["openrouter_aspect"],
+            aspect_ratio,
+            resolution=image_size if family == "gemini" else None,
         )
     elif family == "openai" and references:
         data, detail = _call_openai_edit(
-            references, prompt, model, keys["openai"], size=sizing["openai_size"]
+            references,
+            prompt,
+            model,
+            keys["openai"],
+            size=sizing["openai_size"],
+            style_reference_bytes=style_reference_bytes,
         )
     elif family == "openai":
         data, detail = _call_openai_generate(
@@ -1365,13 +1671,42 @@ def generate_image(prompt, model, keys, slide_format=None, reference_images=()):
             prompt, model, keys["gemini"], aspect_ratio=sizing["imagen_aspect"]
         )
     else:
-        parts = [_inline_image_part(path) for path in references]
-        data, detail = _call_gemini(parts + [{"text": prompt}], model, keys["gemini"])
+        parts = [_inline_image_part(path, style_reference_bytes) for path in references]
+        aspect_ratio, image_size = _gemini_geometry(slide_format, model, options)
+        data, detail = _call_gemini(
+            parts + [{"text": prompt}],
+            model,
+            keys["gemini"],
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+        )
     return ImageRender(data, detail, lane)
 
 
+def _select_edit_lane(model, options, slide_format, erase_region, *, report=True):
+    width, height = sizing_for(slide_format)["openai_size"].split("x")
+    return select_image_lane(
+        model,
+        options,
+        operation="edit",
+        requested_size=(int(width), int(height))
+        if model_family(model) == "openai"
+        else None,
+        reference_count=1,
+        masked=erase_region is not None,
+        report=report,
+    )
+
+
 def edit_image(
-    input_path, edit_prompt, model, keys, slide_format=None, erase_region=None
+    input_path,
+    edit_prompt,
+    model,
+    keys,
+    slide_format=None,
+    erase_region=None,
+    *,
+    gemini_geometry=None,
 ) -> ImageRender:
     """Edit an existing image via the appropriate vendor endpoint.
 
@@ -1379,8 +1714,7 @@ def edit_image(
     unwanted additions and patch artifacts.
 
     Args:
-        slide_format: see generate_image — controls OpenAI edit size so
-            the output matches the source slide's geometry.
+        slide_format: see generate_image — controls the requested edit geometry.
         erase_region: optional normalized [x0,y0,x1,y1] box. When set, the edit
             is confined to that box — OpenAI gets a real edit mask, and for
             BOTH vendors the result is composited back over the prior frame so
@@ -1413,17 +1747,9 @@ def edit_image(
             None,
         )
 
-    width, height = sizing["openai_size"].split("x")
-    size = (int(width), int(height))
+    options = getattr(keys, "options", None)
     try:
-        lane = select_image_lane(
-            model,
-            getattr(keys, "options", None),
-            operation="edit",
-            requested_size=size if family == "openai" else None,
-            reference_count=1,
-            masked=erase_region is not None,
-        )
+        lane = _select_edit_lane(model, options, slide_format, erase_region)
     except ImageLaneError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return ImageRender(None, str(error), None)
@@ -1455,7 +1781,16 @@ def edit_image(
         # Gemini has no mask param, so it always regenerates the whole frame;
         # the composite below is what keeps its static background stable.
         parts = [_inline_image_part(input_path), {"text": edit_prompt}]
-        image_bytes, result = _call_gemini(parts, model, keys["gemini"])
+        aspect_ratio, image_size = gemini_geometry or _gemini_geometry(
+            slide_format, model, options
+        )
+        image_bytes, result = _call_gemini(
+            parts,
+            model,
+            keys["gemini"],
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+        )
 
     # Confine the change to the erase box: paste the edited region back over the
     # prior frame so everything outside it is the source pixels exactly (#90).
@@ -1535,7 +1870,10 @@ def _lane_proves_model(lane, model):
     if lane.get("lane") == "api":
         return lane.get("served_model") == model and lane.get("geometry") == "requested"
     if lane.get("lane") == "openrouter":
-        namespace = OPENROUTER_NAMESPACE.get(lane.get("family"))
+        family = lane.get("family")
+        namespace = (
+            OPENROUTER_NAMESPACE.get(family) if isinstance(family, str) else None
+        )
         return (
             namespace is not None
             and lane.get("served_model") == f"{namespace}/{model}"
@@ -1719,6 +2057,18 @@ def enforce_render_gate(outline_path):
 # --- Main Commands ---
 
 
+def _snapshot_style_references(outline):
+    """Capture deck references before rendering can overwrite any of them."""
+    try:
+        return {
+            path: Path(path).read_bytes()
+            for path in dict.fromkeys(outline.get("style_references", []))
+        }
+    except OSError as exc:
+        print(f"ERROR: Cannot read a deck style reference: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None):
     """Generate illustrations for selected slides."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
@@ -1775,45 +2125,23 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
             )
             sys.exit(1)
 
+    style_reference_bytes = _snapshot_style_references(outline)
     for i, num in enumerate(to_generate):
         slide = slides_by_num[num]
-        if poster:
-            # Poster-theatrical: every slide is full-bleed and the title +
-            # footer are rendered INTO the image (stylized, blended); no safe
-            # zone is reserved. See rules/title-overlay-rules.md.
-            eff_format = "FULL"
-            prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
-            prompt = apply_poster_embed_directive(
-                prompt,
-                poster_title_text(slide),
-                outline.get("embedded_footer"),
-                outline.get("text_treatment"),
-                outline.get("footer_style"),
-            )
-        else:
-            # Safe zone presence forces FULL throughout — anchor selection,
-            # sizing, and the directive itself all use the effective format
-            # so the prompt, the image geometry, and the apply-step layout
-            # stay internally consistent.
-            eff_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
-            prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
-            prompt = apply_safe_zone_directive(prompt, slide.get("safe_zone"))
-
-        references = slide.get("reference_images", [])
-        if references:
-            prompt = apply_likeness_directive(prompt)
-
-        # Style-only guard: the anchor renders on every slide, so pin the model
-        # to this slide's scene and keep deck-wide page-furniture from leaking (#87).
-        prompt = apply_compose_only_directive(prompt)
+        prompt, eff_format, references = _slide_prompt_and_references(outline, slide)
 
         print(f"[{i + 1}/{len(to_generate)}] Slide {num}: {slide['title']}")
         if references:
             names = ", ".join(os.path.basename(p) for p in references)
-            print(f"  Likeness references: {names}")
+            print(f"  Reference images: {names}")
 
         image_bytes, result = generate_image(
-            prompt, model, keys, eff_format, reference_images=references
+            prompt,
+            model,
+            keys,
+            eff_format,
+            reference_images=references,
+            style_reference_bytes=style_reference_bytes,
         )
 
         if image_bytes is None:
@@ -1829,6 +2157,11 @@ def run_generate(outline_path, slide_args, versioned=False, *, lane_options=None
             filepath = os.path.join(output_dir, filename)
             with open(filepath, "wb") as f:
                 f.write(image_bytes)
+            if not versioned and model_family(resolve_model_id(model)) == "gemini":
+                geometry = _gemini_geometry(
+                    eff_format, model, getattr(keys, "options", None)
+                )
+                _record_base_geometry(filepath, image_bytes, geometry)
             size_kb = len(image_bytes) / 1024
             print(f"  OK: {filename} ({size_kb:.0f} KB)")
             success += 1
@@ -1859,14 +2192,7 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
         sys.exit(1)
 
     slide = slides_by_num[slide_num]
-    # Safe zone presence forces FULL throughout (see effective_slide_format).
-    eff_format = effective_slide_format(slide["format"], slide.get("safe_zone"))
-    prompt = resolve_prompt(slide["prompt"], eff_format, outline["anchors"])
-    prompt = apply_safe_zone_directive(prompt, slide.get("safe_zone"))
-    references = slide.get("reference_images", [])
-    if references:
-        prompt = apply_likeness_directive(prompt)
-    prompt = apply_compose_only_directive(prompt)
+    prompt, eff_format, references = _slide_prompt_and_references(outline, slide)
 
     output_dir = os.path.join(
         os.path.dirname(os.path.abspath(outline_path)),
@@ -1887,19 +2213,24 @@ def run_compare(outline_path, slide_num, *, lane_options=None):
     print()
 
     results = []
-
+    style_reference_bytes = _snapshot_style_references(outline)
     for i, model in enumerate(models):
         print(f"[{i + 1}/{len(models)}] {model}...", end=" ", flush=True)
 
         render = generate_image(
-            prompt, model, keys, eff_format, reference_images=references
+            prompt,
+            model,
+            keys,
+            eff_format,
+            reference_images=references,
+            style_reference_bytes=style_reference_bytes,
         )
         image_bytes, result = render
         selected = render.lane if isinstance(render, ImageRender) else None
         label = f"{selected.served_model} [{selected.lane}]" if selected else model
 
         if image_bytes is None:
-            print(f"FAILED: {result[:100]}")
+            print(f"FAILED: {result[:500]}")
             results.append((label, "FAIL", "-", "-"))
         else:
             ext = mime_to_ext(result)
@@ -1955,7 +2286,7 @@ def _format_slug(fmt):
 def parse_candidates(path):
     """Parse + validate a style-explore candidates.json file.
 
-    Schemas (legacy version 1 and catalog-backed version 2) are documented in
+    The legacy and catalog-backed schemas are documented in
     skills/illustrations/references/style-explore-candidates-schema.md.
 
     Returns the parsed dict. Raises ValueError with an actionable message on a
@@ -1970,12 +2301,16 @@ def parse_candidates(path):
 
     if not isinstance(data, dict):
         raise ValueError(f"{path}: candidates must be a JSON object.")
-    if type(data.get("schema_version")) is int and data["schema_version"] == 2:
+    if (
+        type(data.get("schema_version")) is int
+        and data["schema_version"] in CATALOG_CANDIDATE_VERSIONS
+    ):
         return validate_catalog_candidates(data)
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         raise ValueError(
             f"{path}: unsupported schema_version {data.get('schema_version')!r}; "
-            "expected legacy version 1 or catalog-backed version 2."
+            "expected legacy version 1 or catalog-backed version 2 or 3."
+            " Update speaker-toolkit for a newer schema."
         )
     slides = data.get("slides")
     if not isinstance(slides, dict) or not slides:
@@ -2032,7 +2367,7 @@ def explore_dest(base_dir, style_name, fmt, model, ext):
     )
 
 
-def render_explore_index(candidates, results):
+def render_explore_index(candidates, results, *, model_drawn_footer=False):
     """Render the style-explore/index.md contact sheet.
 
     results: list of dicts with keys style, format, model, status ("OK"/"FAIL"),
@@ -2048,6 +2383,13 @@ def render_explore_index(candidates, results):
         f"Models: {', '.join(candidates.get('models', []))}",
         "",
     ]
+    if model_drawn_footer:
+        lines.extend(
+            [
+                "Footer preview is model-drawn. If chosen, stamping happens during deck application.",
+                "",
+            ]
+        )
     by_style = {}
     for r in results:
         by_style.setdefault(r["style"], []).append(r)
@@ -2114,10 +2456,13 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         os.path.dirname(os.path.abspath(outline_path)), "style-explore"
     )
     os.makedirs(base_dir, exist_ok=True)
-    catalog_backed = candidates["schema_version"] == 2
+    catalog_backed = candidates["schema_version"] in CATALOG_CANDIDATE_VERSIONS
     poster = (
         catalog_backed and candidates["styles"][0]["composition"] == "poster-theatrical"
     )
+    footer_text = outline.get("embedded_footer")
+    if footer_text is None:
+        footer_text = candidates.get("footer")
 
     # Resolve each format's representative scene prompt from the outline.
     targets = []
@@ -2165,7 +2510,7 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 file=sys.stderr,
             )
             continue
-        targets.append((fmt, slide["prompt"], safe_zone, slide.get("text")))
+        targets.append((fmt, slide))
 
     if not targets:
         print(
@@ -2179,7 +2524,8 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
     # Build the full render plan up front so the progress count is exact.
     plan = []
     for style in candidates["styles"]:
-        for fmt, scene_prompt, safe_zone, title_text in targets:
+        for fmt, slide in targets:
+            safe_zone = slide.get("safe_zone")
             eff_format = effective_slide_format(fmt, safe_zone)
             # When a safe zone forces FULL, prefer the style's eff_format anchor
             # so anchor text, substitution, and sizing all agree; fall back to
@@ -2189,20 +2535,25 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
                 continue
             if catalog_backed:
                 anchor = f"{anchor} {style['conventions']}".strip()
-            prompt = resolve_prompt(scene_prompt, eff_format, {eff_format: anchor})
+            prompt = resolve_prompt(slide["prompt"], eff_format, {eff_format: anchor})
+            scene_text_rule = _scene_text_rule(slide)
             if poster:
                 prompt = apply_poster_embed_directive(
                     prompt,
-                    title_text,
-                    outline.get("embedded_footer"),
+                    slide.get("text"),
+                    footer_text,
                     style["text_treatment"],
-                    outline.get("footer_style"),
+                    footer_treatment=style.get("footer_treatment"),
+                    title_cap_height_pct=style.get("title_cap_height_pct"),
+                    footer_cap_height_pct=style.get("footer_cap_height_pct"),
+                    scene_text_rule=scene_text_rule,
                 )
+            else:
+                prompt += scene_text_rule
+            prompt = apply_safe_zone_directive(prompt, safe_zone)
             prompt = apply_compose_only_directive(
-                apply_safe_zone_directive(
-                    prompt,
-                    safe_zone,
-                )
+                _append_declared_labels(prompt, slide),
+                scene_text=bool(slide.get("labels") or slide.get("label_licence")),
             )
             for model in candidates["models"]:
                 plan.append((style["name"], fmt, model, prompt, eff_format))
@@ -2236,7 +2587,7 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         image_bytes, result = render
         provenance = render.provenance() if isinstance(render, ImageRender) else None
         if image_bytes is None:
-            print(f"FAILED: {result[:80]}")
+            print(f"FAILED: {result[:500]}")
             results.append(
                 {
                     "style": style_name,
@@ -2282,7 +2633,11 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
 
     index_path = os.path.join(base_dir, "index.md")
     with open(index_path, "w", encoding="utf-8") as f:
-        f.write(render_explore_index(candidates, results))
+        f.write(
+            render_explore_index(
+                candidates, results, model_drawn_footer=bool(poster and footer_text)
+            )
+        )
 
     manifest_path = write_rendered_manifest(base_dir, outline_path, results)
 
@@ -2299,16 +2654,12 @@ def run_style_explore(outline_path, candidates_path, *, lane_options=None):
         sys.exit(1)
 
 
-def run_edit(outline_path, slide_num, edit_prompt, *, lane_options=None):
+def run_edit(outline_path, slide_num, edit_prompt, *, source=None, lane_options=None):
     """Edit an existing slide illustration via the model's edit endpoint."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
     model = outline["model"]
 
-    input_path = find_base_image(output_dir, slide_num)
-    if not input_path:
-        print(f"ERROR: No existing image found for slide {slide_num} in {output_dir}/")
-        print("Generate the base image first, then edit it.")
-        sys.exit(1)
+    input_path = select_edit_input(output_dir, slide_num, source)
 
     slide = next((s for s in outline["slides"] if s["slide_num"] == slide_num), None)
     eff_format = (
@@ -2324,6 +2675,7 @@ def run_edit(outline_path, slide_num, edit_prompt, *, lane_options=None):
     # Save as versioned output (never overwrite)
     ver = next_version(output_dir, slide_num)
 
+    os.makedirs(output_dir, exist_ok=True)  # --from may name a file elsewhere
     image_bytes, result = edit_image(input_path, edit_prompt, model, keys, eff_format)
 
     if image_bytes is None:
@@ -2342,7 +2694,170 @@ def run_edit(outline_path, slide_num, edit_prompt, *, lane_options=None):
     )
 
 
-def run_build(outline_path, slide_arg, *, lane_options=None):
+@contextmanager
+def _slide_build_lock(directory, slide):
+    lock = Path(directory) / f".slide-{slide:02d}-shift.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        sys.exit(
+            f"Slide lock {lock} exists. Delete it only if no shift or build is running for this slide."
+        )
+    except FileNotFoundError:
+        sys.exit(f"No frames to shift for slide {slide} in {directory}.")
+    try:
+        os.close(fd)
+        yield
+    finally:
+        lock.unlink()
+
+
+def shift_frames(directory, slide, first, direction):
+    with _slide_build_lock(directory, slide):
+        _shift_locked_frames(directory, slide, first, direction)
+
+
+def _shift_locked_frames(directory, slide, first, direction):
+    frames = build_frames(directory, slide)
+    moves = {}
+    for index, source in sorted(frames.items()):
+        if index < first:
+            continue
+        target = index + direction
+        dest = source.with_name(f"slide-{slide:02d}-build-{target:02d}{source.suffix}")
+        temp = source.with_suffix(source.suffix + ".shift")
+        if target < 0 or (target in frames and target < first):
+            sys.exit(f"Clear space at step {target} before shifting slide {slide}.")
+        if os.path.lexists(temp) or (
+            os.path.lexists(dest) and dest not in frames.values()
+        ):
+            sys.exit(f"Resolve the occupied destination for {source} before shifting.")
+        moves[source] = (temp, dest)
+    if not moves:
+        sys.exit(
+            f"No frames to shift for slide {slide} from step {first}. Check the indices."
+        )
+
+    staged = []
+    published = []
+    try:
+        for source, (temp, _) in moves.items():
+            source.rename(temp)
+            staged.append(source)
+        for source, (temp, dest) in moves.items():
+            temp.rename(dest)
+            published.append(source)
+    except OSError:
+        for source in published:
+            temp, dest = moves[source]
+            dest.rename(temp)
+        for source in staged:
+            moves[source][0].rename(source)
+        raise
+    print(json.dumps({source.name: dest.name for source, (_, dest) in moves.items()}))
+
+
+def _check_frame_destination(frames, step, destination):
+    existing = frames.get(step)
+    if existing and existing.name != Path(destination).name:
+        sys.exit(
+            f"Move {existing} aside (e.g. to {existing}.bak) before rendering {destination}."
+        )
+
+
+_PLATE_SCHEMA_VERSION = 1
+
+
+def _master_plate(master_path, master, variants, directory, num, render, edit):
+    """Prepare a staged plate on full builds or read the published cache on repairs."""
+    plate = Path(directory) / f".slide-{num:02d}-empty.png"
+    sidecar = plate.with_suffix(".json")
+    metadata = {
+        "schema_version": _PLATE_SCHEMA_VERSION,
+        "master_sha256": hashlib.sha256(master).hexdigest(),
+        "stations_digest": hashlib.sha256(
+            json.dumps(variants, sort_keys=True).encode()
+        ).hexdigest(),
+        "plate": plate.name,
+    }
+    if not render:
+        try:
+            cached = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            cached = None
+        if (
+            isinstance(cached, dict)
+            and type(cached.get("schema_version")) is int
+            and cached == metadata
+            and plate.is_file()
+        ):
+            return plate
+        sys.exit(f"Slide {num}: render the full build to prepare its empty plate.")
+
+    with _require_pil().open(io.BytesIO(master)) as im:
+        boxes = []
+        for variant in variants:
+            box = _region_to_pixels(variant["erase_region"], *im.size)
+            if any(outline_schema.regions_overlap(box, other) for other in boxes):
+                sys.exit(
+                    f"Slide {num}: leave more space between station regions (pixel overlap)."
+                )
+            boxes.append(box)
+
+    with tempfile.TemporaryDirectory() as scratch:
+        prior = Path(scratch) / Path(master_path).name
+        prior.write_bytes(master)
+        for i, variant in enumerate(variants):
+            data, result = edit(prior, variant["erase"], variant["erase_region"])
+            if data is None:
+                print(
+                    f"Slide {num} station {variant['id']} erase failed: {result}",
+                    file=sys.stderr,
+                )
+                return None
+            prior = Path(scratch) / f"{i}.png"
+            prior.write_bytes(data)
+            time.sleep(RATE_LIMIT_DELAY)
+        shutil.copyfile(prior, plate)
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+    return plate
+
+
+def _publish_build(staging, directory, num, selected_steps, plate):
+    """Validate the complete slide, including provider-chosen frame extensions."""
+    existing = build_frames(directory, num)
+    staged = build_frames(staging, num)
+    for step, source in staged.items():
+        destination = directory / source.name
+        _check_frame_destination(existing, step, destination)
+        if selected_steps is not None and step in existing:
+            sys.exit(f"Move {destination} to {destination}.bak before rendering.")
+
+    for source in staging.iterdir():
+        destination = directory / source.name
+        if os.path.lexists(destination) and not destination.is_file():
+            sys.exit(f"Move {destination} to {destination}.bak before rendering.")
+
+    for source in staged.values():
+        dest = directory / source.name
+        if selected_steps is None:
+            source.replace(dest)
+        else:
+            os.link(source, dest)  # Preserve exclusive creation for selected frames.
+
+    if plate is None or selected_steps is not None:
+        return
+    sidecar = plate.with_suffix(".json")
+    # An interruption between plate and metadata must leave a cache miss.
+    (directory / sidecar.name).unlink(missing_ok=True)
+    plate.replace(directory / plate.name)
+    sidecar.replace(directory / sidecar.name)
+    for old_plate in directory.glob(f"{plate.stem}-*.png"):
+        if re.fullmatch(r"[0-9a-f]{64}", old_plate.stem.removeprefix(f"{plate.stem}-")):
+            old_plate.unlink()
+
+
+def run_build(outline_path, slide_arg, *, selected_steps=None, lane_options=None):
     """Generate progressive-reveal build images using backwards-chaining."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
     model = outline["model"]
@@ -2374,7 +2889,11 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
     # from the baked model too, so this path must not bypass it.
     enforce_render_gate(outline_path)
 
-    total_steps = sum(s["builds"]["count"] for s in to_build)
+    total_steps = (
+        len(selected_steps)
+        if selected_steps is not None
+        else sum(s["builds"]["count"] for s in to_build)
+    )
     build_failed = False
     print(f"Model: {model}")
     print(f"Building {len(to_build)} slide(s), {total_steps} total build steps")
@@ -2383,119 +2902,258 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
 
     for slide in to_build:
         num = slide["slide_num"]
-        builds = slide["builds"]
-        steps = builds["steps"]
+        with (
+            _slide_build_lock(builds_dir, num),
+            tempfile.TemporaryDirectory(
+                dir=builds_dir, prefix=f".slide-{num:02d}-"
+            ) as scratch,
+        ):
+            staging = Path(scratch)
+            builds = slide["builds"]
+            steps = builds["steps"]
 
-        # The full slide image is the starting point
-        full_image = find_base_image(output_dir, num)
-        if not full_image:
-            print(f"Slide {num}: SKIP — no base image found (generate it first)")
-            continue
+            # The full slide image is the starting point
+            full_image = find_base_image(output_dir, num)
+            if not full_image and selected_steps is None:
+                print(f"Slide {num}: SKIP — no base image found (generate it first)")
+                continue
 
-        print(f"Slide {num}: {slide['title']} — {len(steps)} build steps")
+            print(f"Slide {num}: {slide['title']} — {len(steps)} build steps")
 
-        # Defensive: the schema guarantees a non-empty, contiguous-from-0
-        # `builds` list, so this can't fire from a valid outline.yaml — but guard
-        # against an empty sequence rather than crashing on max() of nothing.
-        if not steps:
-            print("  SKIP — builds block has no steps")
-            continue
+            # Defensive: the schema guarantees a non-empty, contiguous-from-0
+            # `builds` list, so this can't fire from a valid outline.yaml — but guard
+            # against an empty sequence rather than crashing on max() of nothing.
+            if not steps:
+                print("  SKIP — builds block has no steps")
+                continue
 
-        # Chain backwards: start from full, remove elements one at a time
-        # Process steps in reverse order (excluding the final full step)
-        edit_steps = [s for s in reversed(steps) if not s["is_full"]]
+            # Chain backwards: start from full, remove elements one at a time
+            # Process steps in reverse order (excluding the final full step)
+            edit_steps = [s for s in reversed(steps) if not s["is_full"]]
 
-        # Edit Prompt Safety component #3 (rules/illustration-rules.md): every
-        # erase step must carry an explicit "Keep ..." preservation list. Without
-        # it the model silently keeps the element that was meant to be erased, so
-        # the chain emits visually identical intermediate stages. Validate before
-        # writing any artifact — a skipped slide must not leave a stray final
-        # build copy (or a "copied" log line) that misleads downstream checks.
-        missing_keep = steps_missing_keep_clause(edit_steps)
-        if missing_keep:
-            build_failed = True
-            print(
-                f"  ERROR: {len(missing_keep)} build step(s) lack an explicit "
-                '"Keep ..." preservation list:',
-                file=sys.stderr,
+            slide_format = effective_slide_format(
+                slide["format"], slide.get("safe_zone")
             )
-            for s in missing_keep:
-                print(
-                    f"    build-{s['step']:02d}: {s['description'][:70]}",
-                    file=sys.stderr,
+            variants = slide.get("master", {}).get("variants", [])
+            inputs = {}
+            frames = build_frames(builds_dir, num)
+            if selected_steps is not None:
+                invalid = selected_steps.difference(s["step"] for s in edit_steps)
+                if invalid:
+                    sys.exit(
+                        f"Slide {num}: choose only non-final outline steps or named master frames; invalid: {sorted(invalid)}"
+                    )
+                occupied = [
+                    str(frames[k]) for k in sorted(selected_steps & frames.keys())
+                ]
+                if occupied:
+                    sys.exit(
+                        f"Slide {num}: selected frames already exist: {', '.join(occupied)}. "
+                        "Move the frames aside or use --shift-frames before rendering. To keep a backup, append .bak to its name."
+                    )
+                edit_steps = [s for s in edit_steps if s["step"] in selected_steps]
+                for step in edit_steps:
+                    if "frame" in step:
+                        continue
+                    try:
+                        _select_edit_lane(
+                            resolve_model_id(model),
+                            lane_options,
+                            slide_format,
+                            step.get("erase_region"),
+                            report=False,
+                        )
+                    except ImageLaneError as error:
+                        print(
+                            f"Slide {num} step {step['step']}: {error}", file=sys.stderr
+                        )
+                        sys.exit(1)
+                for k in selected_steps:
+                    if "frame" in steps[k] or k + 1 in selected_steps:
+                        continue
+                    if k + 1 not in frames:
+                        sys.exit(
+                            f"Slide {num}: restore frame {k + 1} before rendering step {k}."
+                        )
+                    inputs[k] = str(frames[k + 1])
+
+            # Edit Prompt Safety component #3 (skills/illustrations/references/illustration-rules.md): every
+            # erase step must carry an explicit "Keep ..." preservation list. Without
+            # it the model silently keeps the element that was meant to be erased, so
+            # the chain emits visually identical intermediate stages. Validate before
+            # writing any artifact — a skipped slide must not leave a stray final
+            # build copy (or a "copied" log line) that misleads downstream checks.
+            missing_keep = [
+                (f"build-{s['step']:02d}", s["description"])
+                for s in steps_missing_keep_clause(
+                    [s for s in edit_steps if "frame" not in s]
                 )
-            print(
-                "  Phrase each step as an erase instruction naming every element "
-                "that must persist",
-                file=sys.stderr,
-            )
-            print(
-                '  ("Erase X. Keep the Y. Keep the Z.") — see '
-                "rules/illustration-rules.md component #3. Skipping slide.",
-                file=sys.stderr,
-            )
-            continue
-
-        # Copy full image as the final build step. The dest path preserves
-        # the source extension — base images may be .jpg / .png / .webp
-        # depending on the generating vendor.
-        final_step = max(s["step"] for s in steps)
-        final_build = steps[-1]
-        if final_build["is_full"]:
-            dest = final_build_dest(builds_dir, num, final_step, full_image)
-            shutil.copy2(full_image, dest)
-            print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
-
-        prev_image = full_image
-
-        for step in edit_steps:
-            step_num = step["step"]
-            desc = step["description"]
-            region = step.get("erase_region")
-
-            label = "  build-{:02d}{}: {}...".format(
-                step_num, " [masked]" if region else "", desc[:60]
-            )
-            print(label, end=" ", flush=True)
-
-            # An erase_region confines the edit to that box and composites the
-            # rest from prev_image, so the static background stays pixel-stable
-            # down the chain (#90). Without a region, the whole frame is
-            # regenerated (historical behavior; may drift).
-            image_bytes, result = edit_image(
-                prev_image,
-                desc,
-                model,
-                keys,
-                effective_slide_format(slide["format"], slide.get("safe_zone")),
-                erase_region=region,
-            )
-
-            if image_bytes is None:
+            ]
+            if selected_steps is None:
+                missing_keep.extend(
+                    (f"station {v['id']}", v["erase"])
+                    for v in variants
+                    if not _has_keep_clause(v["erase"])
+                )
+            if missing_keep:
                 build_failed = True
-                print("FAILED")  # complete the stdout progress line opened above
                 print(
-                    f"  slide {num} build-{step_num:02d} edit failed: {result[:100]}",
+                    f"  ERROR: {len(missing_keep)} erase prompt(s) lack an explicit "
+                    '"Keep ..." preservation list:',
+                    file=sys.stderr,
+                )
+                for label, description in missing_keep:
+                    print(f"    {label}: {description[:70]}", file=sys.stderr)
+                print(
+                    "  Phrase each step as an erase instruction naming every element "
+                    "that must persist",
                     file=sys.stderr,
                 )
                 print(
-                    f"  Aborting remaining build steps for slide {num} (chain broken)",
+                    '  ("Erase X. Keep the Y. Keep the Z.") — see '
+                    "skills/illustrations/references/illustration-rules.md component #3. Skipping slide.",
                     file=sys.stderr,
                 )
-                break
+                continue
 
-            ext = mime_to_ext(result)
-            filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
-            filepath = os.path.join(builds_dir, filename)
-            with open(filepath, "wb") as f:
-                f.write(image_bytes)
-            size_kb = len(image_bytes) / 1024
-            print(f"OK ({size_kb:.0f} KB)")
+            final_step = steps[-1]["step"]
+            final_dest = None
+            if selected_steps is None and full_image and steps[-1]["is_full"]:
+                final_dest = final_build_dest(builds_dir, num, final_step, full_image)
+                _check_frame_destination(frames, final_step, final_dest)
+            for step in edit_steps:
+                if "frame" in step or step.get("erase_region"):
+                    index = step["step"]
+                    dest = Path(builds_dir) / f"slide-{num:02d}-build-{index:02d}.png"
+                    _check_frame_destination(frames, index, dest)
 
-            # Use this step's output as input for the next (earlier) step
-            prev_image = filepath
+            master_bytes = None
+            if any("frame" in s for s in edit_steps):
+                if not full_image:
+                    sys.exit(
+                        f"Slide {num}: restore the master image before rendering variants."
+                    )
+                master_bytes = Path(full_image).read_bytes()
 
-            time.sleep(RATE_LIMIT_DELAY)
+            geometry_kwargs = {}
+            if (
+                full_image
+                and (
+                    selected_steps is None or any("frame" not in s for s in edit_steps)
+                )
+                and edit_steps
+                and model_family(resolve_model_id(model)) == "gemini"
+            ):
+                geometry = _read_base_geometry(full_image, master_bytes)
+                if geometry is not None:
+                    override = getattr(lane_options, "gemini_image_size", None)
+                    if override is not None and override != geometry[1]:
+                        print(
+                            f"  ERROR: --image-size {override} differs from slide {num}'s "
+                            f"base request ({geometry[1] or 'provider default'}). "
+                            "Omit the build override or regenerate the base at the requested size.",
+                            file=sys.stderr,
+                        )
+                        build_failed = True
+                        continue
+                    geometry_kwargs["gemini_geometry"] = geometry
+
+            # Copy full image as the final build step. The dest path preserves
+            # the source extension — base images may be .jpg / .png / .webp
+            # depending on the generating vendor.
+            if final_dest and full_image:
+                shutil.copy2(full_image, staging / Path(final_dest).name)
+                print(f"  build-{final_step:02d}: copied from slide-{num:02d} (full)")
+
+            plate = None
+            regions = {v["id"]: v["erase_region"] for v in variants}
+            if full_image and master_bytes is not None:
+                plate = _master_plate(
+                    full_image,
+                    master_bytes,
+                    variants,
+                    staging if selected_steps is None else builds_dir,
+                    num,
+                    selected_steps is None,
+                    lambda path, desc, region: edit_image(
+                        str(path),
+                        desc,
+                        model,
+                        keys,
+                        slide_format,
+                        erase_region=region,
+                        **geometry_kwargs,
+                    ),
+                )
+                if plate is None:
+                    build_failed = True
+                    continue
+            prev_image = full_image
+
+            for step in edit_steps:
+                step_num = step["step"]
+                prev_image = inputs.get(step_num, prev_image)
+                desc = step["description"]
+                region = step.get("erase_region")
+
+                label = "  build-{:02d}{}: {}...".format(
+                    step_num,
+                    " [masked]" if region else "",
+                    step.get("frame", desc[:60]),
+                )
+                print(label, end=" ", flush=True)
+
+                # An erase_region confines the edit to that box and composites the
+                # rest from prev_image, so the static background stays pixel-stable
+                # down the chain (#90). Without a region, the whole frame is
+                # regenerated (historical behavior; may drift).
+                if "frame" in step:
+                    assert plate is not None and master_bytes is not None
+                    frame = step["frame"]
+                    if frame == "empty":
+                        image_bytes, result = plate.read_bytes(), "image/png"
+                    else:
+                        image_bytes, result = composite_region(
+                            plate, master_bytes, regions[frame]
+                        )
+                else:
+                    image_bytes, result = edit_image(
+                        prev_image,
+                        desc,
+                        model,
+                        keys,
+                        slide_format,
+                        erase_region=region,
+                        **geometry_kwargs,
+                    )
+
+                if image_bytes is None:
+                    build_failed = True
+                    print("FAILED")  # complete the stdout progress line opened above
+                    print(
+                        f"  slide {num} build-{step_num:02d} edit failed: {result[:500]}",
+                        file=sys.stderr,
+                    )
+                    print(
+                        f"  Aborting remaining build steps for slide {num} (chain broken)",
+                        file=sys.stderr,
+                    )
+                    break
+
+                ext = mime_to_ext(result)
+                filename = f"slide-{num:02d}-build-{step_num:02d}{ext}"
+                filepath = staging / filename
+                filepath.write_bytes(image_bytes)
+                size_kb = len(image_bytes) / 1024
+                print(f"OK ({size_kb:.0f} KB)")
+
+                # Use this step's output as input for the next (earlier) step
+                prev_image = str(filepath)
+
+                if "frame" not in step:
+                    time.sleep(RATE_LIMIT_DELAY)
+            else:
+                _publish_build(staging, Path(builds_dir), num, selected_steps, plate)
 
         print()
 
@@ -2514,15 +3172,12 @@ def run_build(outline_path, slide_arg, *, lane_options=None):
     print("Done. Review build images in:", builds_dir)
 
 
-def run_fix(outline_path, slide_num, fix_prompt, *, lane_options=None):
+def run_fix(outline_path, slide_num, fix_prompt, *, source=None, lane_options=None):
     """Apply a targeted fix to an existing slide image, saving as a new version."""
     keys, outline, output_dir = _load_context(outline_path, lane_options=lane_options)
     model = outline["model"]
 
-    input_path = find_latest_image(output_dir, slide_num)
-    if not input_path:
-        print(f"ERROR: No existing image found for slide {slide_num}")
-        sys.exit(1)
+    input_path = select_edit_input(output_dir, slide_num, source)
 
     slide = next((s for s in outline["slides"] if s["slide_num"] == slide_num), None)
     eff_format = (
@@ -2537,6 +3192,7 @@ def run_fix(outline_path, slide_num, fix_prompt, *, lane_options=None):
     print(f"Fix: {fix_prompt}")
     print(f"Output: slide-{slide_num:02d}-v{ver}")
 
+    os.makedirs(output_dir, exist_ok=True)  # --from may name a file elsewhere
     image_bytes, result = edit_image(input_path, fix_prompt, model, keys, eff_format)
 
     if image_bytes is None:
@@ -2616,6 +3272,13 @@ def main():
         help='Targeted fix pass on a slide (e.g., --fix 5 "Make the road wider")',
     )
     parser.add_argument(
+        "--from",
+        dest="source",
+        metavar="PATH",
+        help="Image --edit / --fix starts from (default: the promoted "
+        "slide-NN base image), e.g. --from illustrations/slide-05-v2.jpg",
+    )
+    parser.add_argument(
         "-v",
         "--version",
         action="store_true",
@@ -2627,12 +3290,56 @@ def main():
         help="Slide selection: 'all', 'remaining', or slide numbers (e.g., 2 5 9, 2-10)",
     )
 
+    parser.add_argument(
+        "--steps",
+        metavar="K[,K...]",
+        help="Render selected erase steps or composite named master frames",
+    )
+    parser.add_argument(
+        "--shift-frames",
+        nargs=3,
+        metavar=("SLIDE", "FIRST", "up|down"),
+        help="Renumber existing frames starting at FIRST",
+    )
     add_image_lane_arguments(parser)
+    add_gemini_image_size_argument(parser)
     args = parser.parse_args()
-    lane_options = ImageProviderOptions(args.image_lane, args.allow_cli_native)
+    actions = [
+        flag
+        for flag in ("edit", "build", "fix", "compare", "style_explore")
+        if getattr(args, flag) is not None
+    ]
+    if args.check_style_explore:
+        actions.append("check_style_explore")
+    if args.steps is not None:
+        if (
+            actions != ["build"]
+            or not args.build.isdecimal()
+            or not re.fullmatch(r"[0-9]+(,[0-9]+)*", args.steps)
+        ):
+            parser.error(
+                "--steps requires --build SLIDE and comma-separated step numbers"
+            )
+    if args.shift_frames:
+        slide, first, direction = args.shift_frames
+        if (
+            actions
+            or args.slides
+            or not slide.isdecimal()
+            or not first.isdecimal()
+            or direction not in ("up", "down")
+        ):
+            parser.error(
+                "use --shift-frames SLIDE FIRST up|down as a standalone action"
+            )
+    if args.source is not None and actions not in (["edit"], ["fix"]):
+        parser.error("--from needs exactly one of --edit or --fix")
+    lane_options = ImageProviderOptions(
+        args.image_lane, args.allow_cli_native, gemini_image_size=args.image_size
+    )
 
     if not os.path.isfile(args.outline):
-        print(f"ERROR: Outline file not found: {args.outline}")
+        print(f"ERROR: Outline file not found: {args.outline}", file=sys.stderr)
         sys.exit(1)
     try:
         outline_schema.require_current_outline(args.outline)
@@ -2659,12 +3366,33 @@ def _dispatch(args, lane_options):
     """Run the one action the command line named."""
     if args.edit:
         run_edit(
-            args.outline, int(args.edit[0]), args.edit[1], lane_options=lane_options
+            args.outline,
+            int(args.edit[0]),
+            args.edit[1],
+            source=args.source,
+            lane_options=lane_options,
+        )
+    elif args.shift_frames:
+        slide, first, direction = args.shift_frames
+        shift_frames(
+            Path(args.outline).absolute().parent / "illustrations" / "builds",
+            int(slide),
+            int(first),
+            1 if direction == "up" else -1,
         )
     elif args.build:
-        run_build(args.outline, args.build, lane_options=lane_options)
+        selected = set(map(int, args.steps.split(","))) if args.steps else None
+        run_build(
+            args.outline, args.build, selected_steps=selected, lane_options=lane_options
+        )
     elif args.fix:
-        run_fix(args.outline, int(args.fix[0]), args.fix[1], lane_options=lane_options)
+        run_fix(
+            args.outline,
+            int(args.fix[0]),
+            args.fix[1],
+            source=args.source,
+            lane_options=lane_options,
+        )
     elif args.compare:
         run_compare(args.outline, args.compare, lane_options=lane_options)
     elif args.style_explore:

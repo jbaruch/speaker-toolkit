@@ -5,9 +5,12 @@ onto the generator's view; these tests drive the canonical fixture.
 """
 
 import copy
+import hashlib
 import io
 import json
 import os
+import urllib.error
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -28,6 +31,10 @@ def _write_outline(
     embedded_footer=None,
     text_treatment=None,
     footer_style=None,
+    footer_treatment=None,
+    title_cap_height_pct=None,
+    footer_cap_height_pct=None,
+    style_references=None,
     name="outline.yaml",
 ):
     """Write a minimal valid outline.yaml (partial view) for parser tests.
@@ -56,6 +63,14 @@ def _write_outline(
             anchor["text_treatment"] = text_treatment
         if footer_style is not None:
             anchor["footer_style"] = footer_style
+        if footer_treatment is not None:
+            anchor["footer_treatment"] = footer_treatment
+        if title_cap_height_pct is not None:
+            anchor["title_cap_height_pct"] = title_cap_height_pct
+        if footer_cap_height_pct is not None:
+            anchor["footer_cap_height_pct"] = footer_cap_height_pct
+        if style_references is not None:
+            anchor["style_references"] = style_references
         data["style_anchor"] = anchor
     p = tmp_path / name
     p.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
@@ -248,7 +263,8 @@ def test_run_build_with_keep_clause_runs_chain(
 
     gi.run_build("ignored.yaml", "60")  # no SystemExit
 
-    assert len(edit_calls) == 1  # the single erase step was edited
+    assert [Path(call[0]) for call in edit_calls] == [tmp_path / "slide-60.png"]
+    assert (tmp_path / "builds" / "slide-60-build-01.png").read_bytes() == b"img"
 
 
 def test_run_build_forwards_erase_region_to_edit(
@@ -912,7 +928,7 @@ def test_parse_candidates_valid(generate_illustrations, tmp_path):
 def test_parse_candidates_bad_version(generate_illustrations, tmp_path):
     import pytest
 
-    path = _write_candidates(tmp_path, _candidates(schema_version=3))
+    path = _write_candidates(tmp_path, _candidates(schema_version=4))
     with pytest.raises(ValueError) as exc:
         generate_illustrations.parse_candidates(path)
     assert "schema_version" in str(exc.value)
@@ -1018,7 +1034,7 @@ def test_run_style_explore_bad_candidates_exits_cleanly(
     # A malformed candidates file surfaces the ValueError as a clean stderr
     # message + non-zero exit, not a traceback.
     p = tmp_path / "candidates.json"
-    p.write_text(json.dumps({"schema_version": 3}))
+    p.write_text(json.dumps({"schema_version": 4}))
     with pytest.raises(SystemExit) as exc:
         generate_illustrations.run_style_explore(str(tmp_path / "outline.yaml"), str(p))
     assert exc.value.code == 1
@@ -1370,6 +1386,7 @@ def _write_poster_outline(
     text: str | None = "One team, one bench",
     text_treatment="glowing hand-script neon on an in-scene surface",
     footer_style: dict | None = None,
+    footer_treatment: str | None = None,
 ):
     """One poster slide; `text=None` omits its text_overlay key entirely."""
     slide = {
@@ -1388,6 +1405,7 @@ def _write_poster_outline(
         embedded_footer=footer,
         text_treatment=text_treatment,
         footer_style=footer_style,
+        footer_treatment=footer_treatment,
         slides=[slide],
     )
 
@@ -1400,6 +1418,94 @@ def test_parse_poster_composition_and_footer(generate_illustrations, tmp_path):
     assert r["embedded_footer"] == "jbaruch • Devoxx 2026"
     assert r["text_treatment"] == "glowing hand-script neon on an in-scene surface"
     assert r["slides"][0]["text"] == "One team, one bench"
+
+
+@pytest.mark.parametrize(
+    "composition,title_free",
+    [("standard", False), ("poster-theatrical", False), ("poster-theatrical", True)],
+)
+def test_prompt_restricts_text_even_without_labels(
+    generate_illustrations, composition, title_free
+):
+    outline = {"anchors": {"FULL": "Ink drawing."}, "composition": composition}
+    slide = {
+        "title": "Slide name",
+        "text": "Case Matters!",
+        "title_free": title_free,
+        "format": "FULL",
+        "prompt": "[STYLE ANCHOR]. A door and a book.",
+    }
+    prompt, _, _ = generate_illustrations._slide_prompt_and_references(outline, slide)
+    assert "Stamps, seals, signage, and form fields are text" in prompt
+    assert "the declared title, declared labels, footer, and corner marking" in prompt
+    assert "Leave writing surfaces blank or use only these declared strings." in prompt
+    assert ('Render the title "Case Matters!"' in prompt) == (
+        composition == "poster-theatrical" and not title_free
+    )
+
+
+@pytest.mark.parametrize("composition", ["standard", "poster-theatrical"])
+def test_generation_uses_verbatim_labels_only_on_the_declaring_slide(
+    generate_illustrations, tmp_path, composition
+):
+    gi = generate_illustrations
+    label = 'Entrée "B" · 9:00'
+    slide = {
+        "n": 1,
+        "chapter": "c",
+        "title": "Planning title",
+        "text_overlay": "Case Matters!",
+        "format": "FULL",
+        "image_prompt": "[STYLE ANCHOR] A wooden door. Warm, wry.",
+    }
+    path = _write_outline(
+        tmp_path,
+        composition=composition,
+        slides=[
+            slide | {"labels": [{"object": "wooden door", "text": label}]},
+            slide | {"n": 2},
+        ],
+    )
+    outline = gi.parse_outline(path)
+    prompt, _, _ = gi._slide_prompt_and_references(outline, outline["slides"][0])
+    next_prompt, _, _ = gi._slide_prompt_and_references(outline, outline["slides"][1])
+
+    assert f"On or pointing to wooden door:\n{label}\n" in prompt
+    assert "explicitly requests these verbatim labels" in prompt
+    assert "The only legible text allowed" in prompt
+    assert "Treat declared labels" in prompt
+    assert "Keep each label outside the title." in prompt
+    assert label not in outline["anchors"]["FULL"]
+    assert label not in next_prompt
+    if composition == "poster-theatrical":
+        assert 'Render the title "Case Matters!"' in prompt
+
+
+@pytest.mark.parametrize(
+    "composition,title_free",
+    [("standard", False), ("poster-theatrical", False), ("poster-theatrical", True)],
+)
+def test_label_licence_bounds_additional_text(
+    generate_illustrations, composition, title_free
+):
+    outline = {"anchors": {}, "composition": composition}
+    slide = {
+        "title": "Case Matters!",
+        "title_free": title_free,
+        "format": "FULL",
+        "prompt": "A door and a book.",
+        "label_licence": 2,
+    }
+    prompt, _, _ = generate_illustrations._slide_prompt_and_references(outline, slide)
+
+    assert (
+        "up to 2 small style-native text elements on things already in this scene"
+        in prompt
+    )
+    assert "Keep them outside the title. Add no new objects." in prompt
+    assert "Stamps, seals, signage, and form fields are text" in prompt
+    assert "use only declared strings and these licensed text elements." in prompt
+    assert "any licensed text elements as part of the scene" in prompt
 
 
 def test_poster_embed_directive_includes_title_and_footer(generate_illustrations):
@@ -1437,7 +1543,8 @@ def test_poster_embed_directive_omits_footer_when_absent(generate_illustrations)
     gi = generate_illustrations
     d = gi.apply_poster_embed_directive("a scene", "Title only", None)
     assert "Title only" in d
-    assert "footer" not in d.lower()
+    assert "FOOTER -- EXACT" not in d
+    assert "FOOTER STRIP" not in d
 
 
 def test_poster_embed_directive_idempotent(generate_illustrations):
@@ -1453,7 +1560,13 @@ def test_run_generate_poster_embeds_text_and_skips_safe_zone(
     # Outcome: in poster mode the generation prompt carries the embedded-text
     # directive (title + footer) and never the safe-zone directive.
     gi = generate_illustrations
-    outline = _write_poster_outline(tmp_path)
+    outline = _write_poster_outline(
+        tmp_path,
+        footer_treatment="use a colour that contrasts with the background of this specific slide; no band",
+    )
+    data = yaml.safe_load(outline.read_text())
+    data["style_anchor"].update(title_cap_height_pct=12, footer_cap_height_pct=2.5)
+    outline.write_text(yaml.safe_dump(data))
     outline_dict = gi.parse_outline(str(outline))
     _write_manifest(tmp_path, ["gemini-3-pro-image"])  # satisfy the render gate
 
@@ -1474,6 +1587,30 @@ def test_run_generate_poster_embeds_text_and_skips_safe_zone(
     assert "EMBEDDED TEXT" in prompts[0]
     assert "One team, one bench" in prompts[0]
     assert "jbaruch • Devoxx 2026" in prompts[0]
+    assert (
+        "use a colour that contrasts with the background of this specific slide; no band"
+        in prompts[0]
+    )
+    assert "Give the title a cap height of about 12% of the frame height" in prompts[0]
+    assert (
+        "Give the footer a cap height of about 2.5% of the frame height" in prompts[0]
+    )
+    for phrase in (
+        "single-line footer",
+        "No wrapping",
+        "Preserve capitalization and spelling exactly",
+        "Do not render any other footer text",
+        gi.POSTER_NO_INVENTED_TEXT,
+    ):
+        assert phrase in prompts[0]
+    for phrase in (
+        "sober sans-serif",
+        "small but clearly legible",
+        "82%",
+        "baseline",
+        "page furniture",
+    ):
+        assert phrase not in prompts[0].split(gi.COMPOSE_ONLY_DIRECTIVE)[0]
     # The anchor's text_treatment rides through run_generate into the prompt.
     assert "glowing hand-script neon on an in-scene surface" in prompts[0]
     assert "TITLE SAFE ZONE" not in prompts[0]
@@ -1521,7 +1658,9 @@ def test_run_generate_poster_none_overlay_embeds_no_title_keeps_footer(
         assert footer not in prompt
     else:
         block = gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-            footer=json.dumps(footer, ensure_ascii=False)
+            footer=json.dumps(footer, ensure_ascii=False),
+            placement=gi.DEFAULT_POSTER_FOOTER_PLACEMENT,
+            styling=gi.DEFAULT_POSTER_FOOTER_STYLING,
         )
         assert block in prompt
         assert "FOOTER STRIP" not in prompt
@@ -1957,13 +2096,42 @@ FOOTER_STYLE = {
 }
 
 
+def test_default_poster_footer_prompt_matches_the_original_bytes(
+    generate_illustrations,
+):
+    original = (
+        'A scene. EMBEDDED TEXT -- CRITICAL COMPOSITION RULE: Render the title "A title" '
+        "as an integral, stylized part of the scene itself — painted, carved, printed, "
+        "lit, woven, or sculpted into the composition in the artwork's own lettering "
+        "and materials — not pasted on as a flat overlay or caption. All text must be "
+        "fully blended and integrated into the illustration as if it belongs there. "
+        "Do NOT reserve blank negative space for a title; the text is part of the artwork."
+        " FOOTER -- EXACT DECK-WIDE SPECIFICATION: Along the extreme bottom edge, "
+        'render one centered single-line footer with the exact literal text "@speaker • Q&A". '
+        "Use the same sober sans-serif type treatment on every slide: medium weight, "
+        "small but clearly legible, off-white ink, no outline, no drop shadow, no box, "
+        "no icon, no logo, no decorative breaks, no perspective distortion, and no wrapping. "
+        "Keep one consistent baseline 3.8% above the lower edge. The footer must occupy "
+        "approximately 82% of the slide width and must look like stable editorial page "
+        "furniture, not part of the scene. Preserve capitalization and spelling exactly. "
+        "Do not render any other footer text."
+        + generate_illustrations.POSTER_NO_INVENTED_TEXT
+    )
+    prompt = generate_illustrations.apply_poster_embed_directive(
+        "A scene.", "A title", "@speaker • Q&A"
+    )
+    assert prompt.encode("utf-8") == original.encode("utf-8")
+
+
 def test_every_slide_carries_the_same_canonical_footer_block(generate_illustrations):
     gi = generate_illustrations
     footer = "@jbaruch    #RoboCoders    speaking.jbaru.ch"
     first = gi.apply_poster_embed_directive("a factory", "Title one", footer)
     second = gi.apply_poster_embed_directive("a vault", "Title two", footer)
     block = gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-        footer=json.dumps(footer, ensure_ascii=False)
+        footer=json.dumps(footer, ensure_ascii=False),
+        placement=gi.DEFAULT_POSTER_FOOTER_PLACEMENT,
+        styling=gi.DEFAULT_POSTER_FOOTER_STYLING,
     )
     assert block in first and block in second
     assert first.index("Title one") < first.index(block)
@@ -1996,13 +2164,8 @@ def test_parse_outline_carries_the_footer_style(generate_illustrations, tmp_path
     assert parsed["footer_style"] == {**FOOTER_STYLE, "target_width_pct": 70.0}
 
 
-@pytest.mark.parametrize(
-    "argv_tail,runner",
-    [(["1"], "run_generate"), (["--style-explore", "c.json"], "run_style_explore")],
-    ids=["generation", "style-exploration"],
-)
 def test_an_unstampable_footer_exits_with_its_fix_not_a_traceback(
-    generate_illustrations, tmp_path, monkeypatch, capsys, argv_tail, runner
+    generate_illustrations, tmp_path, monkeypatch, capsys
 ):
     """reserved_strip_pct refuses an unusable footer_style during prompting."""
     outline = _write_outline(tmp_path, slides=[])
@@ -2012,10 +2175,8 @@ def test_an_unstampable_footer_exits_with_its_fix_not_a_traceback(
             "footer text is too long to fit 82% of a 1600px frame"
         )
 
-    monkeypatch.setattr(generate_illustrations, runner, refuse)
-    monkeypatch.setattr(
-        "sys.argv", ["generate-illustrations.py", str(outline), *argv_tail]
-    )
+    monkeypatch.setattr(generate_illustrations, "run_generate", refuse)
+    monkeypatch.setattr("sys.argv", ["generate-illustrations.py", str(outline), "1"])
 
     with pytest.raises(SystemExit) as exc:
         generate_illustrations.main()
@@ -2046,9 +2207,9 @@ def test_a_title_less_stamped_slide_still_reserves_its_footer_strip(
     assert '"@jbaruch"' in rendered and "FOOTER -- EXACT" in rendered
     assert gi.POSTER_NO_INVENTED_TEXT in rendered
     assert gi.apply_poster_embed_directive(rendered, "", "@jbaruch") == rendered
-    # Nothing to direct without a title or a footer.
+    # A title-free, footer-free plate still gets the text restriction.
     assert gi.apply_poster_embed_directive("A quiet scene.", "", None) == (
-        "A quiet scene."
+        "A quiet scene." + gi.POSTER_NO_INVENTED_TEXT
     )
 
 
@@ -2087,8 +2248,8 @@ def _write_reference_outline(
 ):
     """One bio-plate slide with likeness photos written beside the outline.
 
-    `poster` is None for a standard deck, or "model-footer" / "stamped" for a
-    poster-theatrical deck with an embedded footer.
+    `poster` is None for a standard deck, or "model-footer", "stamped", or
+    "no-footer" for a poster-theatrical deck.
     """
     for rel in references:
         photo = tmp_path / rel
@@ -2107,7 +2268,9 @@ def _write_reference_outline(
         slide["text_overlay"] = "Meet Your Guide"
         poster_args = {
             "composition": "poster-theatrical",
-            "embedded_footer": "@jbaruch • speaking.jbaru.ch",
+            "embedded_footer": (
+                None if poster == "no-footer" else "@jbaruch • speaking.jbaru.ch"
+            ),
             "footer_style": {} if poster == "stamped" else None,
         }
     return _write_outline(tmp_path, model=model, slides=[slide], **poster_args)
@@ -2246,20 +2409,48 @@ def test_openai_generation_sends_the_reference_photos_to_images_edits(
     assert prompt.endswith(gi.COMPOSE_ONLY_DIRECTIVE)
 
 
-def test_gemini_generation_sends_the_reference_photos_as_inline_parts(
-    generate_illustrations, monkeypatch, tmp_path
+@pytest.mark.parametrize(
+    "model,image_size,expected_size",
+    [
+        ("gemini-3-pro-image", None, "2K"),
+        ("gemini-nano-banana-3", None, "2K"),
+        ("gemini-nano-banana-3", "1K", "1K"),
+        ("gemini-nano-banana-3", "4K", "4K"),
+        ("gemini-3.1-flash-image", None, None),
+        ("gemini-3.1-flash-image", "2K", "2K"),
+    ],
+)
+def test_gemini_generation_sends_image_config_and_inline_references(
+    generate_illustrations, monkeypatch, tmp_path, model, image_size, expected_size
 ):
     gi = generate_illustrations
-    model = "gemini-3-pro-image"
     references = ("photos/speaker.jpg", "photos/speaker-side.png")
     outline = _write_reference_outline(tmp_path, model, references)
 
-    req = _render_with_fake_http(
-        gi, monkeypatch, tmp_path, outline, model, _GEMINI_RESPONSE
-    )
+    _write_manifest(tmp_path, [model])
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    requests = []
 
+    def fake_urlopen(req, timeout=None):
+        requests.append(req)
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    argv = ["generate-illustrations.py", "--vault", str(tmp_path)]
+    if image_size:
+        argv += ["--image-size", image_size]
+    monkeypatch.setattr(gi.sys, "argv", argv + [str(outline), "1"])
+    gi.main()
+
+    assert (tmp_path / "illustrations" / "slide-01.png").read_bytes() == _RENDERED
+    (req,) = requests
     assert f"/{model}:generateContent" in req.full_url
-    parts = json.loads(req.data)["contents"][0]["parts"]
+    payload = json.loads(req.data)
+    expected_config = {"aspectRatio": "16:9"}
+    if expected_size:
+        expected_config["imageSize"] = expected_size
+    assert payload["generationConfig"]["imageConfig"] == expected_config
+    parts = payload["contents"][0]["parts"]
     b64 = __import__("base64").b64encode
     assert parts[:-1] == [
         {
@@ -2273,10 +2464,101 @@ def test_gemini_generation_sends_the_reference_photos_as_inline_parts(
     assert gi.LIKENESS_REFERENCE_DIRECTIVE in parts[-1]["text"]
 
 
+@pytest.mark.parametrize(
+    "slide_format,aspect_ratio,reject_size",
+    [("FULL", "16:9", False), ("IMG+TXT", "2:3", True)],
+)
+def test_gemini_build_requests_edit_geometry_and_surfaces_size_rejection(
+    generate_illustrations,
+    monkeypatch,
+    tmp_path,
+    capsys,
+    slide_format,
+    aspect_ratio,
+    reject_size,
+):
+    gi = generate_illustrations
+    model = "gemini-3-pro-image"
+    outline = _write_outline(
+        tmp_path,
+        model=model,
+        slides=[
+            {
+                "n": 1,
+                "chapter": "c",
+                "title": "Panel",
+                "format": slide_format,
+                "image_prompt": "A panel",
+                "builds": [
+                    {
+                        "step": 0,
+                        "desc": "Frame",
+                        "erase": "Erase the label. Keep the frame.",
+                    },
+                    {"step": 1, "desc": "Frame with label"},
+                ],
+            }
+        ],
+    )
+    _write_manifest(tmp_path, [model])
+    output = tmp_path / "illustrations"
+    output.mkdir()
+    (output / "slide-01.png").write_bytes(_RENDERED)
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    monkeypatch.setattr(gi.time, "sleep", lambda *_: None)
+    requests = []
+
+    def fake_urlopen(req, timeout=None):
+        requests.append(json.loads(req.data))
+        if reject_size:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                Message(),
+                io.BytesIO(b'{"error":"Unsupported image size 4K"}'),
+            )
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    argv = [
+        "generate-illustrations.py",
+        str(outline),
+        "--vault",
+        str(tmp_path),
+        "--build",
+        "1",
+    ]
+    expected_config = {"aspectRatio": aspect_ratio, "imageSize": "2K"}
+    if reject_size:
+        argv += ["--image-size", "4K"]
+        expected_config["imageSize"] = "4K"
+    monkeypatch.setattr(gi.sys, "argv", argv)
+
+    if reject_size:
+        with pytest.raises(SystemExit) as exc:
+            gi.main()
+        assert exc.value.code == 1
+        assert (
+            'HTTP 400: {"error":"Unsupported image size 4K"}' in capsys.readouterr().err
+        )
+        assert not list(output.rglob("slide-01-build-00.png"))
+    else:
+        gi.main()
+        (frame,) = output.rglob("slide-01-build-00.png")
+        assert frame.read_bytes() == _RENDERED
+
+    (payload,) = requests
+    assert payload["generationConfig"]["imageConfig"] == expected_config
+    parts = payload["contents"][0]["parts"]
+    assert parts[0]["inlineData"]["data"] == _B64_RENDERED
+    assert "Erase the label" in parts[1]["text"]
+
+
 def test_likeness_directive_frames_composition_not_face_preservation(
     generate_illustrations,
 ):
-    """thumbnail-generation-rules §6: no assertive preservation language."""
+    """skills/illustrations/references/thumbnail-generation-rules.md §6: no assertive preservation language."""
     directive = generate_illustrations.LIKENESS_REFERENCE_DIRECTIVE.lower()
     assert "only as a guide to that person's facial likeness" in directive
     assert "illustration style and medium" in directive
@@ -2316,7 +2598,9 @@ def test_poster_generation_keeps_its_text_directives_with_references(
     else:
         assert (
             gi.POSTER_FOOTER_BLOCK_TEMPLATE.format(
-                footer=json.dumps("@jbaruch • speaking.jbaru.ch", ensure_ascii=False)
+                footer=json.dumps("@jbaruch • speaking.jbaru.ch", ensure_ascii=False),
+                placement=gi.DEFAULT_POSTER_FOOTER_PLACEMENT,
+                styling=gi.DEFAULT_POSTER_FOOTER_STYLING,
             )
             in prompt
         )
@@ -2348,11 +2632,16 @@ def test_imagen_refuses_reference_images_without_calling_any_api(
     assert "remove the slide's reference_images" in render.detail
 
 
-def test_compare_sends_the_slide_references_to_every_model(
+def test_compare_sends_slide_and_deck_references_to_every_model(
     generate_illustrations, monkeypatch, tmp_path
 ):
     gi = generate_illustrations
     outline = _write_reference_outline(tmp_path, "gemini-3-pro-image")
+    hero = tmp_path / "hero.png"
+    hero.write_bytes(_RENDERED)
+    data = yaml.safe_load(outline.read_text())
+    data["style_anchor"]["style_references"] = [hero.name]
+    outline.write_text(yaml.safe_dump(data))
     calls = []
     monkeypatch.setattr(gi.time, "sleep", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -2364,9 +2653,10 @@ def test_compare_sends_the_slide_references_to_every_model(
         )[1],
     )
     gi.run_compare(str(outline), 1)
-    expected = [str(tmp_path / "photos" / "speaker.jpg")]
+    expected = [str(tmp_path / "photos" / "speaker.jpg"), str(hero)]
     assert calls and all(refs == expected for _, _, refs in calls)
     assert all(gi.LIKENESS_REFERENCE_DIRECTIVE in prompt for _, prompt, _ in calls)
+    assert all("another slide from this same deck" in prompt for _, prompt, _ in calls)
 
 
 def test_style_explore_renders_without_references_and_says_so(
@@ -2446,6 +2736,7 @@ def test_openrouter_routes_registry_models_to_vendor_namespace(
     body = json.loads(req.data)
     assert body["model"] == slug
     assert body["aspect_ratio"] == "16:9"
+    assert body.get("resolution") == ("2K" if slug.startswith("google/") else None)
     assert body["prompt"] == "a scene"
 
 
@@ -2648,3 +2939,1098 @@ def test_bake_gate_rejects_openrouter_receipts_that_do_not_prove_the_model(
     }
     verdict = _gate_for(generate_illustrations, tmp_path, {**lane, **tamper})
     assert verdict["gate_passed"] is False
+
+
+def test_style_explore_carries_the_sample_slides_labels_and_licence(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    path = _write_outline(
+        tmp_path,
+        slides=[
+            {
+                "n": 1,
+                "chapter": "c",
+                "title": "First slide",
+                "format": "FULL",
+                "image_prompt": "[STYLE ANCHOR] A coat rack.",
+                "labels": [{"object": "coat rack", "text": "Reserved for winter"}],
+                "label_licence": 1,
+            }
+        ],
+    )
+    candidates = _candidates(
+        slides={"FULL": 1},
+        models=["gemini-3-pro-image"],
+        styles=[{"name": "Engraving", "anchors": {"FULL": "copperplate engraving"}}],
+    )
+    prompts = []
+    monkeypatch.setattr(gi.time, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(
+        gi,
+        "generate_image",
+        lambda prompt, *a, **k: (prompts.append(prompt), (b"x", "image/png"))[1],
+    )
+    gi.run_style_explore(str(path), _write_candidates(tmp_path, candidates))
+
+    assert len(prompts) == 1
+    assert "On or pointing to coat rack:\nReserved for winter\n" in prompts[0]
+    assert "up to 1 small style-native text element on things" in prompts[0]
+    assert "Keep it outside the title." in prompts[0]
+
+
+@pytest.mark.parametrize(
+    "model,style_count,with_likeness,poster",
+    [
+        ("gemini-nano-banana-3", 1, False, "model-footer"),
+        ("gemini-nano-banana-3", 2, True, "model-footer"),
+        ("gpt-image-2.6-flare", 1, True, "model-footer"),
+        ("gemini-nano-banana-3", 1, False, None),
+        ("gemini-nano-banana-3", 1, False, "no-footer"),
+        ("gemini-nano-banana-3", 1, False, "stamped"),
+    ],
+)
+def test_deck_style_references_follow_likeness_in_provider_payload(
+    generate_illustrations,
+    monkeypatch,
+    tmp_path,
+    model,
+    style_count,
+    with_likeness,
+    poster,
+):
+    gi = generate_illustrations
+    likeness = ("photos/speaker.jpg",) if with_likeness else ()
+    outline = _write_reference_outline(tmp_path, model, likeness, poster=poster)
+    heroes = []
+    for i in range(style_count):
+        path = tmp_path / f"hero-{i}.png"
+        path.write_bytes(_photo_bytes("PNG", (i, 20, 0)))
+        heroes.append(path)
+    data = yaml.safe_load(outline.read_text())
+    data["style_anchor"]["style_references"] = [
+        path.name if i == 0 else str(path) for i, path in enumerate(heroes)
+    ]
+    outline.write_text(yaml.safe_dump(data))
+    assert gi.parse_outline(outline)["style_references"] == [str(p) for p in heroes]
+
+    is_openai = model.startswith("gpt-")
+    req = _render_with_fake_http(
+        gi,
+        monkeypatch,
+        tmp_path,
+        outline,
+        model,
+        _OPENAI_RESPONSE if is_openai else _GEMINI_RESPONSE,
+    )
+    expected = [*(tmp_path / rel for rel in likeness), *heroes]
+    if is_openai:
+        assert req.full_url.endswith("/images/edits")
+        parts = _multipart_parts(req)
+        assert [(f, content) for _, f, _, content in parts if f] == [
+            (path.name, path.read_bytes()) for path in expected
+        ]
+        prompt = next(content.decode() for n, _, _, content in parts if n == "prompt")
+    else:
+        parts = json.loads(req.data)["contents"][0]["parts"]
+        assert [part["inlineData"]["data"] for part in parts[:-1]] == [
+            __import__("base64").b64encode(path.read_bytes()).decode()
+            for path in expected
+        ]
+        prompt = parts[-1]["text"]
+
+    assert (gi.LIKENESS_REFERENCE_DIRECTIVE in prompt) is with_likeness
+    if with_likeness:
+        assert f"the first 1 for likeness, followed by {style_count}" in prompt
+    if poster != "model-footer":
+        assert "Match its drawing style and paper" in prompt
+        assert "draw any recurring characters exactly as they appear in it" in prompt
+        assert "Do not render any footer or other text from it." in prompt
+        assert "copy its footer exactly" not in prompt
+        if poster == "stamped":
+            assert "Keep the reserved footer strip clear" in prompt
+    elif style_count == 1:
+        assert (
+            "The attached reference image is another slide from this same deck. Match "
+            "its drawing style and paper, draw any recurring characters exactly as "
+            "they appear in it, and copy its footer exactly: same text, typeface, "
+            "size, colour, alignment and position. Only the scene and title change."
+        ) in prompt
+    else:
+        assert (
+            "The attached reference images are other slides from this same deck."
+            in prompt
+        )
+        assert "they appear in them, and copy their footer exactly" in prompt
+
+
+@pytest.mark.parametrize("model", ["gemini-nano-banana-3", "gpt-image-2.6-flare"])
+def test_regenerating_hero_keeps_original_style_reference_bytes(
+    generate_illustrations, monkeypatch, tmp_path, model
+):
+    gi = generate_illustrations
+    hero = tmp_path / "illustrations" / "slide-01.png"
+    hero.parent.mkdir()
+    original = _PHOTOS["photos/speaker-side.png"]
+    hero.write_bytes(original)
+    outline = _write_outline(
+        tmp_path,
+        model=model,
+        style_references=[str(hero.relative_to(tmp_path))],
+        slides=[
+            {
+                "n": n,
+                "chapter": "c",
+                "title": title,
+                "format": "FULL",
+                "image_prompt": f"Illustrate {title}.",
+            }
+            for n, title in enumerate(("Hero", "Follow-up"), start=1)
+        ],
+    )
+    _write_manifest(tmp_path, [model])
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setattr(gi.time, "sleep", lambda _: None)
+    attached = []
+
+    def fake_urlopen(req, timeout=None):
+        if attached:
+            assert hero.read_bytes() == _RENDERED
+        if model.startswith("gpt-"):
+            attached.extend(
+                content for _, name, _, content in _multipart_parts(req) if name
+            )
+            return _FakeResponse(_OPENAI_RESPONSE)
+        parts = json.loads(req.data)["contents"][0]["parts"]
+        attached.append(__import__("base64").b64decode(parts[0]["inlineData"]["data"]))
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    gi.run_generate(str(outline), ["all"])
+
+    assert attached == [original, original]
+    assert (hero.parent / "slide-02.png").read_bytes() == _RENDERED
+
+
+def test_gemini_build_reuses_base_request_without_attaching_style_references(
+    generate_illustrations,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    gi = generate_illustrations
+    model = "gemini-nano-banana-3"
+    hero = tmp_path / "hero.png"
+    hero.write_bytes(_PHOTOS["photos/speaker-side.png"])
+    outline = _write_outline(
+        tmp_path,
+        model=model,
+        style_references=[hero.name],
+        slides=[
+            {
+                "n": 1,
+                "chapter": "c",
+                "title": "Panel",
+                "format": "IMG+TXT",
+                "image_prompt": "A panel with a label",
+                "builds": [
+                    {
+                        "step": 0,
+                        "desc": "Panel",
+                        "erase": "Erase the label. Keep the panel.",
+                    },
+                    {"step": 1, "desc": "Panel with label"},
+                ],
+            },
+        ],
+    )
+    _write_manifest(tmp_path, [model])
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    requests = []
+
+    def fake_urlopen(req, timeout=None):
+        requests.append(json.loads(req.data))
+        return _FakeResponse(_GEMINI_RESPONSE)
+
+    monkeypatch.setattr(gi.urllib.request, "urlopen", fake_urlopen)
+    gi.run_generate(
+        outline, ["1"], lane_options=gi.ImageProviderOptions(gemini_image_size="4K")
+    )
+    receipt = tmp_path / "illustrations" / ".slide-01.png.gemini-geometry.json"
+    assert json.loads(receipt.read_text()) == {
+        "schema_version": 1,
+        "sha256": hashlib.sha256(_RENDERED).hexdigest(),
+        "geometry": ["2:3", "4K"],
+    }
+
+    # Refreshing the outline's layout cannot change the base frame's geometry.
+    data = yaml.safe_load(outline.read_text())
+    data["slides"][0]["format"] = "FULL"
+    outline.write_text(yaml.safe_dump(data))
+    with pytest.raises(SystemExit) as exc:
+        gi.run_build(
+            outline, "1", lane_options=gi.ImageProviderOptions(gemini_image_size="1K")
+        )
+    assert exc.value.code == 1
+    assert "differs from slide 1's base request (4K)" in capsys.readouterr().err
+
+    gi.run_build(outline, "1")
+    assert [r["generationConfig"]["imageConfig"] for r in requests] == [
+        {"aspectRatio": "2:3", "imageSize": "4K"},
+        {"aspectRatio": "2:3", "imageSize": "4K"},
+    ]
+    parts = requests[-1]["contents"][0]["parts"]
+    assert len(parts) == 2
+    assert parts[0]["inlineData"]["data"] == _B64_RENDERED
+    assert "Erase the label" in parts[1]["text"]
+    assert "style reference" not in parts[1]["text"]
+
+
+@pytest.mark.parametrize(
+    ("version_fields", "warning"),
+    [
+        ({"schema_version": 2}, "unsupported schema_version"),
+        ({"schema_version": True}, "unsupported schema_version"),
+        ({}, "unsupported schema_version"),
+        (None, "Expecting property name"),
+    ],
+    ids=["unknown-version", "boolean-version", "unversioned", "invalid-json"],
+)
+def test_unusable_gemini_geometry_receipt(
+    generate_illustrations, tmp_path, capsys, version_fields, warning
+):
+    image = tmp_path / "slide-01.png"
+    image.write_bytes(_RENDERED)
+    receipt = tmp_path / ".slide-01.png.gemini-geometry.json"
+    record = {
+        "sha256": hashlib.sha256(_RENDERED).hexdigest(),
+        "geometry": ["2:3", "4K"],
+    }
+    receipt.write_text(
+        "{" if version_fields is None else json.dumps(record | version_fields)
+    )
+
+    assert generate_illustrations._read_base_geometry(image) is None
+    diagnostic = capsys.readouterr().err
+    assert str(receipt) in diagnostic
+    assert warning in diagnostic
+
+
+def _stub_edit(gi, monkeypatch, output_dir, inputs):
+    outline = {"model": "gemini-3-pro-image", "slides": []}
+    monkeypatch.setattr(
+        gi, "_load_context", lambda p, **kw: ({}, outline, str(output_dir))
+    )
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda path, *a, **k: (inputs.append(path), (b"edited", "image/png"))[1],
+    )
+
+
+def _base_and_newer_experiment(tmp_path):
+    base = tmp_path / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    experiment = tmp_path / "slide-05-v2.jpg"
+    experiment.write_bytes(b"rejected")
+    os.utime(base, (1_000, 1_000))
+    os.utime(experiment, (2_000, 2_000))
+    return base, experiment
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_fix_and_edit_start_from_base_not_newer_experiment(
+    generate_illustrations, monkeypatch, tmp_path, capsys, mode
+):
+    # #636: a rejected, newer -v2 must not replace the promoted base as input.
+    gi = generate_illustrations
+    base, _ = _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert (tmp_path / "slide-05-v3.png").read_bytes() == b"edited"
+    err = capsys.readouterr().err
+    assert "slide-05-v2.jpg" in err and "--from" in err
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_fix_and_edit_from_uses_named_experiment(
+    generate_illustrations, monkeypatch, tmp_path, capsys, mode
+):
+    gi = generate_illustrations
+    _, experiment = _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat", source=str(experiment))
+
+    assert inputs == [str(experiment)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_fix_base_newer_than_experiments_prints_no_warning(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    # A promoted base (copied over after the experiments) raises no warning.
+    gi = generate_illustrations
+    base, experiment = _base_and_newer_experiment(tmp_path)
+    os.utime(base, (3_000, 3_000))
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("source", [None, "missing.jpg"])
+def test_fix_without_usable_input_exits_before_editing(
+    generate_illustrations, monkeypatch, tmp_path, source
+):
+    # Only an experiment on disk: no base and no valid --from is an error,
+    # never a silent pick of the experiment.
+    gi = generate_illustrations
+    (tmp_path / "slide-05-v2.jpg").write_bytes(b"rejected")
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_fix(
+            "ignored.yaml",
+            5,
+            "change the hat",
+            source=source and str(tmp_path / source),
+        )
+
+    assert exc.value.code == 1
+    assert inputs == []
+
+
+@pytest.mark.parametrize(
+    "arguments,mode",
+    [(["--fix", "5", "hat"], "run_fix"), (["--edit", "5", "hat"], "run_edit")],
+)
+def test_main_forwards_from_to_fix_and_edit(
+    generate_illustrations, monkeypatch, tmp_path, arguments, mode
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    seen = []
+    monkeypatch.setattr(gi, mode, lambda *a, **kw: seen.append(kw["source"]))
+    monkeypatch.setattr(gi, "_cli_vault_path", None)
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), *arguments, "--from", "x.jpg"]
+    )
+
+    gi.main()
+
+    assert seen == ["x.jpg"]
+
+
+def test_main_rejects_from_without_edit_or_fix(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), "all", "--from", "x.jpg"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["run_fix", "run_edit"])
+def test_from_outside_missing_output_dir_saves_result(
+    generate_illustrations, monkeypatch, tmp_path, mode
+):
+    # --from works before illustrations/ exists; the paid edit is not lost.
+    gi = generate_illustrations
+    source = tmp_path / "elsewhere.jpg"
+    source.write_bytes(b"experiment")
+    output_dir = tmp_path / "illustrations"
+    inputs = []
+    _stub_edit(gi, monkeypatch, output_dir, inputs)
+
+    getattr(gi, mode)("ignored.yaml", 5, "change the hat", source=str(source))
+
+    assert inputs == [str(source)]
+    assert (output_dir / "slide-05-v2.png").read_bytes() == b"edited"
+
+
+def test_fix_empty_from_is_an_error_not_the_base(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    _base_and_newer_experiment(tmp_path)
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_fix("ignored.yaml", 5, "change the hat", source="")
+
+    assert exc.value.code == 1
+    assert inputs == []
+
+
+def test_warning_ignores_non_images_and_dangling_links(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    gi = generate_illustrations
+    base = tmp_path / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    os.utime(base, (1_000, 1_000))
+    (tmp_path / "slide-05-v2.json").write_text("{}")
+    (tmp_path / "slide-05-v3.jpg").symlink_to(tmp_path / "gone.jpg")
+    inputs = []
+    _stub_edit(gi, monkeypatch, tmp_path, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(base)]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_main_rejects_empty_from_without_edit_or_fix(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    monkeypatch.setattr(gi.sys, "argv", ["generate", str(outline), "all", "--from", ""])
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+
+
+def test_from_experiment_in_versioned_parent_dir_is_never_overwritten(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    # A "-v1" parent directory and a "-vintage" file are not slide versions.
+    gi = generate_illustrations
+    output_dir = tmp_path / "talk-v1" / "illustrations"
+    output_dir.mkdir(parents=True)
+    base = output_dir / "slide-05.jpg"
+    base.write_bytes(b"approved")
+    os.utime(base, (1_000, 1_000))
+    experiment = output_dir / "slide-05-v2.png"
+    experiment.write_bytes(b"experiment")
+    os.utime(experiment, (500, 500))
+    vintage = output_dir / "slide-05-vintage.jpg"
+    vintage.write_bytes(b"not a version")
+    os.utime(vintage, (2_000, 2_000))
+    inputs = []
+    _stub_edit(gi, monkeypatch, output_dir, inputs)
+
+    gi.run_fix("ignored.yaml", 5, "change the hat", source=str(experiment))
+    gi.run_fix("ignored.yaml", 5, "change the hat")
+
+    assert inputs == [str(experiment), str(base)]
+    assert experiment.read_bytes() == b"experiment"
+    assert (output_dir / "slide-05-v3.png").read_bytes() == b"edited"
+    assert (output_dir / "slide-05-v4.png").read_bytes() == b"edited"
+    warning = capsys.readouterr().err
+    assert "slide-05-v3.png newer" in warning
+    assert "vintage" not in warning
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--fix", "5", "hat", "--build", "5"],
+        ["--edit", "5", "hat", "--fix", "5", "hat"],
+        ["--fix", "5", "hat", "--compare", "5"],
+        ["--fix", "5", "hat", "--compare", "0"],
+        ["--edit", "5", "hat", "--check-style-explore"],
+    ],
+)
+def test_main_rejects_from_with_conflicting_actions(
+    generate_illustrations, monkeypatch, tmp_path, arguments
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    called = []
+    for mode in ("run_fix", "run_edit", "run_build", "run_compare"):
+        monkeypatch.setattr(gi, mode, lambda *a, **kw: called.append(a))
+    monkeypatch.setattr(
+        gi.sys, "argv", ["generate", str(outline), *arguments, "--from", "x.jpg"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        gi.main()
+
+    assert exc.value.code == 2
+    assert called == []
+
+
+@pytest.mark.parametrize("selection", ["0,1,3", "1,8", "1,4", "0,3"])
+def test_selected_build_steps(generate_illustrations, monkeypatch, tmp_path, selection):
+    gi = generate_illustrations
+    steps = [
+        {"step": k, "is_full": k == 4, "description": f"Erase {k}. Keep title."}
+        for k in range(5)
+    ]
+    calls = []
+    _stub_build_deps(gi, monkeypatch, tmp_path, _single_build_slide(steps), calls)
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    full = builds / "slide-60-build-04.gif"
+    middle = builds / "slide-60-build-02.webp"
+    full.write_bytes(b"approved full")
+    middle.write_bytes(b"approved middle")
+    monkeypatch.setattr(
+        gi.sys, "argv", ["gen", str(outline), "--build", "60", "--steps", selection]
+    )
+    if selection != "0,1,3":
+        message = "restore frame 1" if selection == "0,3" else "choose only non-final"
+        with pytest.raises(SystemExit, match=message):
+            gi.main()
+        assert not calls
+        assert set(builds.iterdir()) == {full, middle}
+    else:
+        gi.main()
+        staged_middle = Path(calls[2][0])
+        assert staged_middle.name == "slide-60-build-01.png"
+        assert not staged_middle.exists()
+        assert [(Path(call[0]), call[1]) for call in calls] == [
+            (full, "Erase 3. Keep title."),
+            (middle, "Erase 1. Keep title."),
+            (staged_middle, "Erase 0. Keep title."),
+        ]
+        assert (builds / "slide-60-build-00.png").read_bytes() == b"x"
+    assert full.read_bytes() == b"approved full"
+    assert middle.read_bytes() == b"approved middle"
+
+
+@pytest.mark.parametrize("extension", [".png", ".webp"])
+def test_selected_build_refuses_occupied_index_before_rendering(
+    generate_illustrations, monkeypatch, tmp_path, extension
+):
+    gi = generate_illustrations
+    steps = [
+        {"step": k, "is_full": k == 2, "description": f"Erase {k}. Keep title."}
+        for k in range(3)
+    ]
+    calls = []
+    _stub_build_deps(gi, monkeypatch, tmp_path, _single_build_slide(steps), calls)
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    occupied = builds / f"slide-60-build-00{extension}"
+    full = builds / "slide-60-build-02.png"
+    occupied.write_bytes(b"approved")
+    full.write_bytes(b"full")
+
+    with pytest.raises(
+        SystemExit, match=r"Move the frames aside or use --shift-frames"
+    ):
+        gi.run_build("outline.yaml", "60", selected_steps={0, 1})
+
+    assert calls == []
+    assert set(builds.iterdir()) == {occupied, full}
+    assert occupied.read_bytes() == b"approved"
+
+
+def test_selected_build_preflights_mask_before_unmasked_render(
+    generate_illustrations, tmp_path, monkeypatch, capsys
+):
+    import image_cli
+
+    gi = generate_illustrations
+    steps = [
+        {"step": k, "is_full": k == 2, "description": f"Erase {k}. Keep title."}
+        for k in range(3)
+    ]
+    steps[0]["erase_region"] = [0, 0, 1, 1]
+    outline = _single_build_slide(steps)
+    outline["model"] = "gpt-image-2.5-flare"
+    monkeypatch.setattr(
+        gi,
+        "_load_context",
+        lambda p, *, lane_options: (
+            gi.ImageKeys(options=lane_options),
+            outline,
+            str(tmp_path),
+        ),
+    )
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda p: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        image_cli,
+        "probe_codex",
+        lambda: image_cli.CliProbe(
+            "ready", "/fixture/codex", "0.153.2", auth_mode="chatgpt"
+        ),
+    )
+    calls = []
+
+    def render(lane, prompt, source):
+        calls.append(source)
+        return gi.ImageRender(b"edited", "image/png", lane)
+
+    monkeypatch.setattr(gi, "render_cli", render)
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    full = builds / "slide-60-build-02.png"
+    full.write_bytes(b"full")
+
+    with pytest.raises(SystemExit) as exc:
+        gi.run_build(
+            "outline.yaml",
+            "60",
+            selected_steps={0, 1},
+            lane_options=gi.ImageProviderOptions("cli", True),
+        )
+
+    assert exc.value.code == 1
+    assert "cli_mask_not_supported" in capsys.readouterr().err
+    assert calls == []
+    assert set(builds.iterdir()) == {full}
+
+
+def test_existing_shift_lock_refuses_before_preflight(generate_illustrations, tmp_path):
+    lock = tmp_path / ".slide-60-shift.lock"
+    lock.touch()
+    with pytest.raises(
+        SystemExit,
+        match=r"\.slide-60-shift\.lock.*only if no shift or build is running",
+    ):
+        generate_illustrations.shift_frames(tmp_path, 60, 0, 1)
+    assert set(tmp_path.iterdir()) == {lock}
+
+
+@pytest.fixture
+def build_lock_setup(generate_illustrations, monkeypatch, tmp_path):
+    steps = [
+        {"step": k, "is_full": k == 2, "description": f"Erase {k}. Keep title."}
+        for k in range(3)
+    ]
+    calls = []
+    _stub_build_deps(
+        generate_illustrations, monkeypatch, tmp_path, _single_build_slide(steps), calls
+    )
+    builds = tmp_path / "builds"
+    builds.mkdir()
+    (builds / "slide-60-build-00.png").write_bytes(b"opening")
+    (builds / "slide-60-build-02.png").write_bytes(b"full")
+    return builds, calls
+
+
+@pytest.mark.parametrize("selected_steps", [None, {1}])
+def test_build_refuses_existing_slide_lock(
+    generate_illustrations, build_lock_setup, monkeypatch, selected_steps
+):
+    gi = generate_illustrations
+    builds, calls = build_lock_setup
+    lock = builds / ".slide-60-shift.lock"
+    lock.touch()
+    files = set(builds.iterdir())
+
+    def unexpected_preflight(*args):
+        pytest.fail("Frame preflight must wait until the build acquires the lock")
+
+    monkeypatch.setattr(gi, "build_frames", unexpected_preflight)
+    with pytest.raises(
+        SystemExit,
+        match=r"\.slide-60-shift\.lock.*only if no shift or build is running",
+    ):
+        gi.run_build("outline.yaml", "60", selected_steps=selected_steps)
+
+    assert not calls
+    assert set(builds.iterdir()) == files
+
+
+@pytest.mark.parametrize("selected_steps", [None, {1}])
+@pytest.mark.parametrize("render_succeeds", [True, False])
+def test_build_blocks_shift_and_releases_slide_lock(
+    generate_illustrations,
+    build_lock_setup,
+    monkeypatch,
+    selected_steps,
+    render_succeeds,
+):
+    gi = generate_illustrations
+    builds, _ = build_lock_setup
+    lock = builds / ".slide-60-shift.lock"
+    rendered = builds / "slide-60-build-01.png"
+
+    def render(*args, **kwargs):
+        with pytest.raises(
+            SystemExit,
+            match=r"\.slide-60-shift\.lock.*only if no shift or build is running",
+        ):
+            gi.shift_frames(builds, 60, 0, 1)
+        return (b"rendered", "image/png") if render_succeeds else (None, "edit failed")
+
+    monkeypatch.setattr(gi, "edit_image", render)
+    if render_succeeds:
+        gi.run_build("outline.yaml", "60", selected_steps=selected_steps)
+        assert rendered.read_bytes() == b"rendered"
+    else:
+        with pytest.raises(SystemExit) as error:
+            gi.run_build("outline.yaml", "60", selected_steps=selected_steps)
+        assert error.value.code == 1
+        assert not rendered.exists()
+
+    assert not lock.exists()
+
+
+def test_shift_approved_frames(
+    generate_illustrations, build_expansion_manifest, tmp_path, monkeypatch, capsys
+):
+    gi = generate_illustrations
+    outline = _write_gate_outline(tmp_path, model="gemini-3-pro-image")
+    builds = tmp_path / "illustrations" / "builds"
+    builds.mkdir(parents=True)
+    a, b = [builds / f"slide-60-build-{k:02}.png" for k in range(2)]
+    second = b.with_suffix(".gif")
+    c = builds / "slide-60-build-02.gif"
+
+    def shift(first, direction):
+        monkeypatch.setattr(
+            gi.sys,
+            "argv",
+            ["gen", str(outline), "--shift-frames", "60", str(first), direction],
+        )
+        gi.main()
+
+    with pytest.raises(SystemExit, match="No frames"):
+        shift(0, "up")
+    manifest = tmp_path / "style-explore" / "rendered.json"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text('{"outline_dir": "approved-talk"}', encoding="utf-8")
+    a.write_bytes(b"first")
+    second.write_bytes(b"second")
+    with pytest.raises(SystemExit, match="Clear space"):
+        shift(1, "down")
+
+    # At the first publication both originals must already be staged. Fail
+    # midway through publication to verify the approved files are recoverable.
+    def unsupported_link(*args):
+        pytest.fail("Frame shifts must work without hard links")
+
+    monkeypatch.setattr(os, "link", unsupported_link)
+    rename = Path.rename
+    publications = []
+
+    def interrupted_rename(source, target):
+        if target in (b, c):
+            if not publications:
+                assert not a.exists() and not second.exists()
+            publications.append(target)
+            if len(publications) == 2:
+                raise OSError("interrupted publication")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupted_rename)
+        with pytest.raises(OSError, match="interrupted publication"):
+            shift(0, "up")
+    assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
+    assert set(builds.iterdir()) == {a, second}
+    assert capsys.readouterr().out == ""
+    shift(0, "up")
+    assert json.loads(capsys.readouterr().out) == {a.name: b.name, second.name: c.name}
+    assert not a.exists()
+    assert (b.read_bytes(), c.read_bytes()) == (b"first", b"second")
+    assert build_expansion_manifest.frames_for(builds, 60) == {1: b, 2: c}
+    assert manifest.read_text(encoding="utf-8") == '{"outline_dir": "approved-talk"}'
+    shift(1, "down")
+    assert (a.read_bytes(), second.read_bytes()) == (b"first", b"second")
+    assert set(builds.iterdir()) == {a, second}
+
+
+def test_walk_frames_and_selective_repair(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    variants = [
+        {
+            "id": "left",
+            "erase_region": [0.03, 0.1, 0.29, 0.9],
+            "erase": "Erase left. Keep room.",
+        },
+        {
+            "id": "right",
+            "erase_region": [0.64, 0.1, 0.96, 0.9],
+            "erase": "Erase right. Keep room.",
+        },
+    ]
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide.update(
+        master={"variants": variants},
+        builds=[
+            {"step": 0, "desc": "Start", "erase": "Erase console. Keep room."},
+            {"step": 1, "desc": "Room", "frame": "empty"},
+            {"step": 2, "desc": "Before walk", "erase": "Erase console. Keep left."},
+            {"step": 3, "desc": "Walk", "frame": "left"},
+            {"step": 4, "desc": "Finish", "frame": "right"},
+        ],
+    )
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    num = slide["n"]
+    out = tmp_path / "illustrations"
+    out.mkdir()
+    base = out / f"slide-{num:02d}.png"
+    Image.new("RGB", (19, 13), "red").save(base)
+    blank = io.BytesIO()
+    Image.new("RGB", (19, 13), "blue").save(blank, format="PNG")
+    calls = []
+
+    def edit(prior, desc, *args, erase_region, **kwargs):
+        calls.append((Path(prior).read_bytes(), desc))
+        if erase_region:
+            return gi.composite_region(prior, blank.getvalue(), erase_region)
+        return Path(prior).read_bytes(), "image/png"
+
+    monkeypatch.setattr(gi, "edit_image", edit)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    gi.run_build(path, str(num))
+    frames = gi.build_frames(out / "builds", num)
+    assert set(frames) == set(range(5))
+    assert [desc for _, desc in calls] == [v["erase"] for v in variants] + [
+        "Erase console. Keep left.",
+        "Erase console. Keep room.",
+    ]
+    assert calls[0][0] == base.read_bytes()
+    left_erased, _ = gi.composite_region(
+        base, blank.getvalue(), variants[0]["erase_region"]
+    )
+    right_erased, _ = gi.composite_region(
+        base, blank.getvalue(), variants[1]["erase_region"]
+    )
+    assert calls[1][0] == left_erased
+    assert frames[4].read_bytes() == left_erased
+    assert calls[2][0] == frames[3].read_bytes() == right_erased
+    assert calls[3][0] == frames[1].read_bytes()
+    assert (
+        frames[1].read_bytes()
+        == gi.composite_region(
+            frames[4], blank.getvalue(), variants[1]["erase_region"]
+        )[0]
+    )
+
+    frames[4].unlink()
+    gi.run_build(path, str(num), selected_steps={4})
+    assert frames[4].read_bytes() == left_erased
+    with pytest.raises(SystemExit, match="already exist"):
+        gi.run_build(path, str(num), selected_steps={4})
+    assert len(calls) == 4
+
+    old_final = frames[4].with_suffix(".jpg")
+    frames[4].rename(old_final)
+    with pytest.raises(SystemExit, match=f"Move .*{old_final.name} aside"):
+        gi.run_build(path, str(num))
+    assert old_final.read_bytes() == left_erased
+    assert not frames[4].exists()
+    assert len(calls) == 4
+
+
+def test_walk_build_uses_one_master_snapshot_and_replaces_cache(
+    generate_illustrations, monkeypatch, tmp_path, capsys
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    variant = {
+        "id": "left",
+        "erase_region": [0, 0, 0.5, 1],
+        "erase": "Erase left. Keep room.",
+    }
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide.update(
+        master={"variants": [variant]},
+        builds=[{"step": 0, "desc": "Visit left", "frame": "left"}],
+    )
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    num = slide["n"]
+    out = tmp_path / "illustrations"
+    builds = out / "builds"
+    builds.mkdir(parents=True)
+    base = out / f"slide-{num:02d}.png"
+    Image.new("RGB", (8, 6), "red").save(base)
+    blank = io.BytesIO()
+    Image.new("RGB", (8, 6), "white").save(blank, format="PNG")
+    old_plate = builds / f".slide-{num:02d}-empty-{'a' * 64}.png"
+    old_plate.write_bytes(b"legacy plate")
+    plate = builds / f".slide-{num:02d}-empty.png"
+    sidecar = plate.with_suffix(".json")
+    frame = builds / f"slide-{num:02d}-build-00.png"
+    calls = []
+
+    def edit(prior, desc, *args, erase_region, **kwargs):
+        if not calls:
+            Image.new("RGB", (8, 6), "blue").save(base)
+        calls.append(desc)
+        return gi.composite_region(prior, blank.getvalue(), erase_region)
+
+    monkeypatch.setattr(gi, "edit_image", edit)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    gi.run_build(path, str(num))
+    with Image.open(frame) as image:
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+        assert image.getpixel((7, 0)) == (255, 0, 0)
+    assert set(builds.iterdir()) == {plate, sidecar, frame}
+
+    frame.unlink()
+    with pytest.raises(SystemExit, match="render the full build"):
+        gi.run_build(path, str(num), selected_steps={0})
+    gi.run_build(path, str(num))
+    with Image.open(frame) as image:
+        assert image.getpixel((7, 0)) == (0, 0, 255)
+    assert set(builds.iterdir()) == {plate, sidecar, frame}
+    metadata = json.loads(sidecar.read_text())
+    assert metadata["schema_version"] == 1
+    assert metadata["plate"] == plate.name
+    metadata["schema_version"] = 2
+    sidecar.write_text(json.dumps(metadata))
+    frame.unlink()
+    with pytest.raises(SystemExit, match="render the full build"):
+        gi.run_build(path, str(num), selected_steps={0})
+    assert len(calls) == 2
+
+    variant["erase"] = "Erase the left station."
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    with pytest.raises(SystemExit, match="1"):
+        gi.run_build(path, str(num))
+    assert "station left: Erase the left station." in capsys.readouterr().err
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "change,match",
+    [
+        ({"id": "left"}, "unique"),
+        ({"id": "empty"}, "reserved"),
+        ({"erase_region": [0.1, 0, 0.8, 1]}, "overlap"),
+        ({"erase_region": [0.5, 0, 1.1, 1]}, "normalized"),
+    ],
+)
+def test_master_rejects_invalid_stations(generate_illustrations, change, match):
+    station = {
+        "id": "left",
+        "erase": "Erase left. Keep room.",
+        "erase_region": [0, 0, 0.3, 1],
+    }
+    other = {**station, "id": "right", "erase_region": [0.6, 0, 1, 1], **change}
+    with pytest.raises(ValueError, match=match):
+        generate_illustrations.outline_schema.BuildMaster.model_validate(
+            {"variants": [station, other]}
+        )
+
+
+def test_legacy_build_bytes_survive_restamp(
+    generate_illustrations, monkeypatch, tmp_path
+):
+    gi = generate_illustrations
+    data = copy.deepcopy(_FIXTURE_DATA)
+    path = tmp_path / "outline.yaml"
+    data["schema_version"] = 6
+    for step in data["slides"][1]["builds"][:-1]:
+        step["erase"] = f"Erase terminal {step['step']}. Keep the room."
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    output = tmp_path / "illustrations"
+    output.mkdir()
+    (output / "slide-02.jpg").write_bytes(b"legacy base")
+
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda path, desc, *args, **kwargs: (
+            Path(path).read_bytes() + desc.encode(),
+            "image/png",
+        ),
+    )
+
+    def render():
+        gi.run_build(path, "2")
+        frames = gi.build_frames(output / "builds", 2)
+        result = {frame.name: frame.read_bytes() for frame in frames.values()}
+        for frame in frames.values():
+            frame.unlink()
+        return result
+
+    before = render()
+    assert before["slide-02-build-03.jpg"] == b"legacy base"
+    assert len(before) == 4
+    assert gi.outline_schema.migrate_outline(path)["to"] == 7
+    assert render() == before
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["ordinary", "walk-around"])
+def test_late_extension_conflict_preserves_whole_slide(
+    generate_illustrations, monkeypatch, tmp_path, walk
+):
+    from PIL import Image
+
+    gi = generate_illustrations
+    slide = copy.deepcopy(_FIXTURE_DATA["slides"][1])
+    slide["builds"] = [
+        {"step": 0, "desc": "Start", "erase": "Erase console. Keep walls."},
+        {"step": 1, "desc": "Middle", "erase": "Erase sign. Keep walls."},
+        {"step": 2, "desc": "End"},
+    ]
+    if walk:
+        slide["master"] = {
+            "variants": [
+                {
+                    "id": "left",
+                    "erase_region": [0, 0, 0.5, 1],
+                    "erase": "Erase left. Keep walls.",
+                }
+            ]
+        }
+        slide["builds"][2]["frame"] = "left"
+    path = _write_outline(tmp_path, slides=[slide], model="gemini-3-pro-image")
+    builds = tmp_path / "illustrations" / "builds"
+    builds.mkdir(parents=True)
+    base = builds.parent / "slide-02.png"
+    Image.new("RGB", (8, 6), "red").save(base)
+    originals = {f"slide-02-build-{i:02d}.png": bytes([i]) for i in range(3)}
+    if walk:
+        originals.update(
+            {
+                ".slide-02-empty.png": b"old plate",
+                ".slide-02-empty.json": b"old metadata",
+            }
+        )
+    for name, content in originals.items():
+        (builds / name).write_bytes(content)
+    monkeypatch.setattr(gi, "enforce_render_gate", lambda path: None)
+    monkeypatch.setattr(gi.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        gi,
+        "edit_image",
+        lambda prior, desc, *args, **kw: (
+            base.read_bytes(),
+            "image/jpeg" if desc.startswith("Erase console") else "image/png",
+        ),
+    )
+    with pytest.raises(SystemExit, match="slide-02-build-00.jpg"):
+        gi.run_build(path, "2")
+    assert {p.name: p.read_bytes() for p in builds.iterdir()} == originals
+
+
+def test_illustration_rules_describe_build_authoring_contract():
+    rules = (
+        Path(__file__).resolve().parents[1]
+        / "skills/illustrations/references/illustration-rules.md"
+    ).read_text()
+    assert "each build step's description" not in rules.lower()
+    assert "slide-NN-build-MM.<ext>" in rules
+    assert "walk-around" in rules.lower()
+    assert "named" in rules.lower() and "`frame`" in rules

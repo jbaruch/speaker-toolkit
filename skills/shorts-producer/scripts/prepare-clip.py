@@ -39,7 +39,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 SCRIPTS = Path(__file__).resolve().parent
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = SCRIPTS.parent
 INGRESS = (
     _SKILL.with_name(_SKILL.name.replace("shorts-producer", "vault-ingress"))

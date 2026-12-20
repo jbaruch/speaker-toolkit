@@ -114,6 +114,11 @@ See [schemas-db.md](schemas-db.md) for the full schema and
 [schemas-config.md](../../vault-profile/references/schemas-config.md) for
 field-by-field semantics and migration notes.
 
+When switching `pptx_source_dir`, use a separate `set_config` plan from owner
+decisions and attested deck updates. Include `expect_pointers` for the absolute
+talk pointers under the old root so the switch clears them in the same write.
+Review the removal entries in the dry run before applying.
+
 `python_path` is the interpreter authority for every operational command below;
 never fall back to whichever `python3` happens to be on `PATH`. Installed plugin
 bundles do not include `pyproject.toml`, so immediately probe the configured
@@ -155,7 +160,10 @@ pinned. Generic audio/video acquisition uses `source-media`;
 its runtime and owner boundaries are documented in
 [Bounded Local-Media Acquisition](local-media-acquisition.md).
 The `youtube-download` lane also requires psutil and resolves `yt-dlp`
-from the configured interpreter before PATH. A missing optional lane is reported as degraded and must not erase a healthy
+from the configured interpreter before PATH. Shorts use the separate
+`youtube-download-module` lane, which requires psutil and records yt-dlp under
+`modules` after probing `"{python_path}" -m yt_dlp --version`.
+A missing optional lane is reported as degraded and must not erase a healthy
 transcript or alternate slide lane.
 Require a lane before using it, for example `--require-lanes core,pdf`. Remote
 Drive acquisition additionally needs the `gdown` module; captions need
@@ -224,6 +232,12 @@ accepts a single-deck extraction result.
 
 For directory extraction, use the bounded discovery entrypoint. It owns
 symlink/reparse-point rejection and aggregate file/input/output/wall budgets.
+Pass the resolved vault root with `--vault-root`. When the vault is a strict
+descendant of `pptx_source_dir` after resolving symlinks and filesystem case
+aliases, discovery prunes that exact subtree before descending into it. If
+the vault and source roots resolve to the same directory, the vault option
+does not prune it. Sibling directories remain eligible even if they share the
+vault directory's name.
 
 Read the exact `config.template_skip_patterns` and
 `config.pptx_directory_exclusions` arrays from the strict owner-read result.
@@ -242,7 +256,7 @@ names without an explicit speaker-specific customization.
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/pptx-extraction.py" \
-  --directory "{pptx_source_dir}" {template_skip_arguments} \
+  --directory "{pptx_source_dir}" --vault-root "{vault_root}" {template_skip_arguments} \
   {directory_exclusion_arguments}
 ```
 
@@ -273,9 +287,11 @@ Directory intent must remain explicit:
 do not omit `--directory` or
 pre-probe the root with `find`, a recursive glob, or a per-file loop. The bounded
 authenticated discovery worker owns root validation and enumeration. Report counts,
-then persist each reviewed result with a `record_pptx`
-mutation and `schema_version: 3`, including the exact prior catalog record and, for
-a match, the talk's exact prior `pptx_path` expectation. A record whose deck has
+then use `catalog-pptx-deck.py` to plan the reviewed writes. The owner catalog
+command emits `record_pptx` mutations with schema version 3 for ordinary
+records and version 4 for copies. Never hand-build either shape. The command
+includes the exact prior catalog record and, for a match, the talk's exact
+prior `pptx_path` expectation. A record whose deck has
 had no extraction attempt carries `visual_evidence: null`; a record claiming
 visual evidence carries the receipt binding extractor schema, pipeline version,
 exact source fingerprint, and artifact identity.
@@ -299,8 +315,20 @@ that from the saved extraction output:
 - Input: a schema-v1 `--directory` envelope or one deck's result, every result at
   the current extraction schema and pipeline. Anything else is refused.
 - Selection: without `--deck`, every uncataloged deck in the input and every
-  cataloged one the classifier reports `needs_extraction`. A `current` row is
-  selected only by `--deck`, and reports `already_cataloged` with nothing planned.
+  cataloged one the classifier reports `needs_extraction`. The default also selects
+  current rows in the input in the following cases.
+  - The latest owner decision assigns a stored copy a non-copy role.
+  - The latest owner decision marks a stored non-copy as a copy.
+  - A stored copy no longer matches a cataloged original and has no owner copy decision.
+  - A stored unbound non-copy now matches a cataloged original and has no owner
+    decision or an owner delivery decision.
+
+  Other current rows require `--deck`. With `--deck`, only selected decks
+  are opened. Matching fingerprints in the extraction input can still flag
+  a possible copy among unselected decks for review.
+  A selected online-only deck or catalog extraction artifact reports
+  `deck_unreadable` with reason `artifact_dataless` and a download inventory.
+  Download the listed file and rerun before applying a refresh.
 - Side effect: unless `--dry-run`, each planned deck's extraction result is written
   to `<artifact-dir>/<sha256>.json` under the vault (default `pptx-extractions`).
   Content addressing makes a rerun write nothing new. A symlinked component below the
@@ -318,8 +346,13 @@ review; the dispositions and their reason codes are in the script's module docst
 A new talk's folder often holds several revisions, and each one proves the same talk,
 so name the delivered one with `--deck`. A `refresh` replaces the stored row's
 receipt and the assessment behind the binding it already has, expecting that exact
-row; it never binds, rebinds or severs. Those decisions about rows already in the
-catalog belong to the sweep below.
+row. A live [owner decision](pptx-followup.md#owner-review) can instead bind,
+rebind or unbind during receipt renewal. Use the sweep for other current rows.
+Both scripts assess every talk record. Evidence from an explicit duplicate
+`source_relation` counts toward its target regardless of talk status. An
+existing deck claim through either record holds a new binding for review.
+Missing, unknown, or cyclic duplicate targets stop assessment with
+`pptx_duplicate_target_invalid`.
 The writer rejects an assessment that does not authorize the binding; the
 predicate is `binding_refusal` in
 `skills/vault-ingress/scripts/pptx_talk_identity.py`, shared with preflight. Route a rejected deck to owner review
@@ -348,25 +381,28 @@ is owner-review work before any reparse; `binding_confirmed` supplies the
 assessment a `record_pptx` write carries. `--dispositions` narrows the reported
 rows without changing the counts.
 
-`--emit-mutations` adds two owner plans, each built from the whole catalog and
-never from the `--dispositions` view. `mutation_plan` severs every binding the
-sweep could not prove, through the `sever_pptx_talk_binding` mutation, which
-clears the catalog row's `talk_filename` and the talk's own `pptx_path`
-together. `proof_plan` stores the assessment behind every confirmed binding
-through `record_pptx`.
+`--emit-mutations` builds owner plans from the whole catalog.
+`move_plan` moves a duplicate's binding when fresh proof selects its target and
+the target is available. It also enacts an attested move between unrelated
+talks or a first binding on an unbound row. Apply the sever and `record_pptx` together as one plan.
+`mutation_plan` severs the remaining unproven bindings and clears a talk's
+`pptx_path` when it points to the severed deck. `proof_plan` stores confirmation
+through `record_pptx`. Moves and confirmations preserve a visual receipt when
+the resolved delivery is unchanged and its source fingerprint matches the
+current deck. Otherwise they clear the receipt so it can be regenerated.
 
-Each plan is exactly the `{schema_version, mutations}` envelope
+Discard v1 plans and re-run the sweep to account for duplicate pointers.
+Each v2 plan is exactly the `{schema_version, mutations}` envelope
 `mutate-tracking-database.py` accepts, so lift one out of the report and apply
 it as-is. The report's own `unseverable[]` sits beside them, never inside:
 it names every row no plan could address, so a complete-looking plan cannot
 hide a binding it left in place. A nonempty `unseverable[]` is owner work
 before the reparse, not something to apply.
 
-Apply one plan, re-run the sweep, then apply the next. Both plans carry
-exact-old-value preconditions on both sides of each binding, so a plan built
-before the other was applied fails loudly rather than severing a binding nobody
-assessed. Review each plan before applying it: severing is how a wrong binding
-stops feeding a talk, and the sweep decides nothing.
+Review and dry-run one plan at a time. Use the sweep's `sha256` as the expected
+input digest to pin the duplicate links and other assessed state. Each plan
+also pins the exact catalog rows and talk paths it writes. Re-run the sweep
+after applying a plan.
 Never decide from
 `visual_extracted` alone whether a deck needs extraction. Run:
 
@@ -375,11 +411,12 @@ Never decide from
   "{vault_root}"
 ```
 
-It fingerprints each deck and each extraction artifact on disk, classifies
-every catalog record, and prints one JSON object; extract exactly the records
-whose `needs_extraction` is true. Argument, output shape, and exit codes are in
-the script's module docstring. A legacy record's bare claim reads as
-unknown-generation evidence, and an unreadable deck or a deleted artifact reads
+It classifies every catalog record and prints one JSON object. Extract the records
+whose `needs_extraction` is true. For a `dataless` row, review its
+`cloud_artifacts` inventory, download the listed file with the cloud provider,
+and rerun classification before scheduling extraction. See the script's
+module docstring for arguments, output shape, and exit codes. A legacy record's
+bare claim reads as unknown-generation evidence, and an unreadable deck or a deleted artifact reads
 as unverified — never as current (see [schemas-db.md](schemas-db.md) —
 `pptx_catalog` v1 -> v2). See
 [schemas-db.md](schemas-db.md) for the PPTX extraction output
@@ -488,7 +525,18 @@ If shownotes reported a source conflict for a selected talk, add
 `--candidates-from "{scan_report_path}"` to that same command.
 
 Only after that human review, write a source-repair plan containing supported
-facts and exact old-value preconditions, then dry-run it before applying:
+facts and exact old-value preconditions. If any repair in the plan sets
+`video_local_path` or `video_path`, require both runtime lanes before dry-run
+and apply, including when the current database has no local video locator:
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/check-runtime.py" \
+  --lanes core,source-video --require-lanes core,source-video
+```
+
+Repair any failed required lane before running the source repair. If the repair
+reports `video_dependency_unavailable`, use the runtime check to identify and
+restore the missing dependency. Then dry-run the plan before applying:
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" \
@@ -496,6 +544,14 @@ facts and exact old-value preconditions, then dry-run it before applying:
 "{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/apply-source-repairs.py" \
   {vault_root}/tracking-database.json source-repair-plan.json --apply
 ```
+
+To register a local recording, place a copy (for example, at 720p with the
+original timeline) under the vault's `recordings/` directory. Set
+`video_local_path` to the vault-relative path in the source-repair plan. Repair
+and preflight also accept absolute `video_local_path` and `video_path` locators
+within the vault. Both forms must stay within the vault and avoid symlinks below
+its root. Repair refuses invalid locators, and preflight reports them as
+blocking findings for the affected talks.
 
 The apply command validates the whole plan before mutation, refuses active queue
 claims, writes a byte-for-byte backup under `{vault_root}/.backups/`, and replaces
@@ -604,17 +660,19 @@ free text and never goes through a shell string.
 
 Every listed run is opened or dismissed; none is left for a later run to
 hide.
-`pending` lists runs owing downstream steps, an answer, or a report: before
+`pending` lists runs owing an answer, downstream steps, or a report: before
 selecting any new work, resume each at the earliest step its `next_action`
-names, using that run's recorded `run_id` — `complete_downstream_steps` at
-Step 4's rendering (when that batch's returns are still on disk; otherwise
-note the missing analyses for the end report) and then Steps 5–8, ending with
-`record-downstream`; `offer_clarification`, `await_disposition`, and
-`complete_clarification_session` at Step 9 through
-[clarification-handoff.md](clarification-handoff.md); `deliver_end_report` at
-Step 11 through [end-report.md](end-report.md). `deferred_offers` lists offers
+names, using that run's recorded `run_id` — `offer_clarification`,
+`await_disposition`, and `complete_clarification_session` at Step 5 through
+[clarification-handoff.md](clarification-handoff.md);
+`complete_downstream_steps` at Step 4's rendering (when that batch's returns
+are still on disk; otherwise note the missing analyses for the end report) and
+then Steps 6–9, ending with `record-downstream`; `deliver_end_report` at
+Step 11 through [end-report.md](end-report.md). `next_action` names the
+interview before the downstream steps, so a resumed run asks the speaker
+first. `deferred_offers` lists offers
 the speaker deferred with their return conditions; one whose condition is now
-met is raised again at Step 9, and the rest stay listed for their conditions
+met is raised again at Step 5, and the rest stay listed for their conditions
 without blocking anything. A pending run with nothing left to process still
 owes the speaker its answer or its report; a completed processing claim never
 stands in for either. Proceed to Step 2 once `pending` and `open_required` are

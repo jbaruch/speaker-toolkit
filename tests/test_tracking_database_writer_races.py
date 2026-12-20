@@ -196,7 +196,7 @@ def test_owner_mutation_cli_preserves_final_window_generation(
     _write(
         plan,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mutations": [
                 {
                     "kind": "set_config",

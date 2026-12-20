@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import hashlib
 import importlib.util
 import io
@@ -23,6 +24,7 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, cast
 from zlib import error as ZlibError
@@ -73,7 +75,7 @@ from pdf_evidence import (
 
 
 PPTX_EXTRACTION_SCHEMA_VERSION = 4
-PPTX_EXTRACTION_PIPELINE_VERSION = "1.5.0"
+PPTX_EXTRACTION_PIPELINE_VERSION = "1.6.0"
 ARCHIVE_RECOVERY_SCHEMA_VERSION = 1
 NATIVE_DECK_AUDIT_SCHEMA_VERSION = 1
 RENDER_INSPECTION_SCHEMA_VERSION = 1
@@ -419,6 +421,55 @@ _PPTX_NATIVE_AUDIT_CACHE: dict[
 ] = {}
 
 
+@lru_cache(maxsize=128)
+def _case_insensitive_root(root: Path) -> bool:
+    """Probe the source volume once, even when the deck itself is gone."""
+    try:
+        root = root.resolve(strict=True)
+        swapped = root.name.swapcase()
+        if swapped != root.name:
+            return root.samefile(root.with_name(swapped))
+        # A numeric directory has no case variant. Probe an existing child.
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name.swapcase() != entry.name and not entry.is_symlink():
+                    return os.path.samefile(entry.path, root / entry.name.swapcase())
+    except (OSError, RuntimeError):
+        pass
+    return False
+
+
+def deck_locator_key(value: object, source: object) -> tuple[int, int] | str | None:
+    """Identify a deck without changing the policy for reading its bytes."""
+    try:
+        path = materialize_artifact_locator(value, source)
+    except ArtifactLocatorError:
+        # Preserve invalid text as a distinct claim, including foreign locators.
+        return value if isinstance(value, str) else None
+    try:
+        info = path.stat()
+    except OSError:
+        fallback = os.path.normcase(os.path.realpath(path))
+        root = materialize_native_root(source) if source is not None else path.parent
+        return fallback.casefold() if _case_insensitive_root(root) else fallback
+    return info.st_dev, info.st_ino
+
+
+def refers_to(pointer_or_locator: object, deck: object, source_root: object) -> bool:
+    """Compare a stored locator with a deck under the configured source root.
+
+    The key uses file identity for live paths and a normalized path for missing
+    paths. A missing path key cannot match the identity of a different live file.
+    """
+    if not isinstance(pointer_or_locator, str) or not pointer_or_locator:
+        return False
+    if not isinstance(deck, (str, Path)) or not deck:
+        return False
+    return deck_locator_key(pointer_or_locator, source_root) == deck_locator_key(
+        deck, source_root
+    )
+
+
 def sha256_bytes(blob: bytes) -> str:
     """Return the lowercase SHA-256 digest for exact bytes."""
     return hashlib.sha256(blob).hexdigest()
@@ -487,6 +538,8 @@ def snapshot_regular_file(path: str | Path, *, label: str) -> bytes:
     except PptxEvidenceError:
         raise
     except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise _probe_failure("pptx_cloud_placeholder_unavailable") from exc
         raise PptxEvidenceError(
             f"cannot read {label} at {artifact}: {exc}",
             reason_code="pptx_artifact_unavailable",
@@ -920,6 +973,7 @@ _CHILD_PROBE_REASON_CODES = frozenset(
     {
         "pptx_artifact_changed",
         "pptx_artifact_unavailable",
+        "pptx_cloud_placeholder_unavailable",
         "pptx_archive_recovery_required",
         "pptx_dependency_unavailable",
         "pptx_evidence_invalid",
@@ -1694,6 +1748,11 @@ def _run_bounded_private_worker(
     except (TypeError, ValueError, UnicodeError) as exc:
         raise _probe_failure("pptx_probe_malformed_result") from exc
     return decoder(raw)
+
+
+def validate_pptx_pointer_root(path: Path, trusted_root: Path) -> None:
+    """Apply the native evidence reader's bounded path checks without parsing slides."""
+    _run_bounded_metadata_worker(path, trusted_root=trusted_root)
 
 
 def _supervised_file_generation(
@@ -4294,6 +4353,14 @@ def _valid_slide_visual(
             elif statuses == {"unavailable"}:
                 expected_method = "shapes+ocr_unavailable"
 
+    if typed_reasons != sorted(expected_reasons):
+        print(
+            f"ERROR: slide {slide_number} render_required_reasons mismatch; "
+            "check the worker's render classification",
+            file=sys.stderr,
+        )
+        return False
+
     expected_has_text_frames = any(
         shape["has_text_frame"] is True for shape in typed_shapes
     )
@@ -4304,7 +4371,6 @@ def _valid_slide_visual(
         and value["has_image"] is expected_has_image
         and (expected_has_image or value["image_area_ratio"] == 0)
         and value["has_unsupported_content"] is bool(typed_unsupported)
-        and typed_reasons == sorted(expected_reasons)
         and value["render_required"] is bool(expected_reasons)
         and value["text_extraction_confidence"]
         == ("low" if expected_reasons else "high")

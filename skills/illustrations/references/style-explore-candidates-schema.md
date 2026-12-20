@@ -8,10 +8,27 @@ and `rendered.json` (output the script writes). One doc owns both.
 
 ## candidates.json — input
 
-- **Writers**: the catalog owner script emits v2 from selected catalog entries;
-  legacy agent-authored v1 files remain readable. Both follow Step 7 proposals
-  and the Step 6 model shortlist.
+- **Writers**. The catalog owner script emits v3 from selected catalog entries.
+  The illustrations skill adds optional poster text fields for the talk.
 - **Reader**: `generate-illustrations.py --style-explore`
+
+## Catalog-backed schema (schema_version 3)
+
+The root requires `schema_version: 3`, `slides`, `models`, and `styles`. It
+accepts optional `footer`, the talk-wide literal footer text. Each style
+preserves the closed catalog-v1 entry and `catalog_source` receipt. It accepts
+optional `footer_treatment`, a non-blank string that replaces the default
+model-drawn footer styling. Optional `title_cap_height_pct` and
+`footer_cap_height_pct` request cap heights as percentages of the frame height.
+Use numbers greater than 0 and at most 20.
+
+Poster grids render the outline's `style_anchor.embedded_footer` when set and
+fall back to `footer` before bake. Each cell uses its candidate's footer treatment
+and cap heights when supplied. The contact sheet labels the preview as
+model-drawn. Deck application handles stamping.
+
+The reader accepts v1, v2, and v3 without rewriting input. Use a new v3
+projection to add poster text fields to an older grid. Older toolkits refuse v3.
 
 ## Legacy schema (schema_version 1)
 
@@ -34,7 +51,7 @@ and `rendered.json` (output the script writes). One doc owns both.
 
 ## Fields
 
-- `schema_version` — integer, must be `1`. The reader rejects other values.
+- `schema_version` — integer `1` for legacy hand-authored inputs.
 - `slides` — maps each format to one representative slide number from the
   outline. The render pulls that slide's scene prompt and substitutes each
   style's anchor for the `[STYLE ANCHOR]` token. A format whose slide has no
@@ -45,26 +62,21 @@ and `rendered.json` (output the script writes). One doc owns both.
 - `styles` — candidate styles. Each needs a `name` and an `anchors` map of
   format → anchor text. A style that omits a format is skipped for that format.
 
-The reader accepts legacy v1 and catalog-backed v2 — other versions are refused.
-`candidates.json` is a transient per-talk input, not a persisted record, so
-there is no on-read migration. A future schema change bumps the version and
-teaches the reader to handle the new shape.
-
-## Catalog-backed schema (schema_version 2)
+## Legacy catalog-backed schema (schema_version 2)
 
 The root has exactly `schema_version: 2`, `slides`, `models`, and `styles`.
 Every style is a complete closed catalog-v1 entry plus its versioned
 `catalog_source` receipt. The entry retains both anchors, conventions,
 composition, text treatment, tags, sample, and provenance; none is dropped
-during projection. The exact shape, bounds, and selection command are owned by
+during projection. The entry, receipt, and selection command are owned by
 [skills/illustrations/references/style-catalog.md](style-catalog.md).
 
-The generator validates the v2 shape before loading credentials or rendering.
+The generator validates catalog-backed candidates before loading credentials or rendering.
 One grid uses one composition; posters use FULL only, require an actual
 representative-slide `text_overlay` (never `"none"`), and reject safe zones.
 Poster prompts use the candidate's text treatment, not a previously baked
 style's lettering. The normal compose-only guard and render-before-bake gate
-still apply. Reads of either version do not migrate or rewrite the input.
+still apply.
 
 ## rendered.json — output
 

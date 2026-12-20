@@ -21,11 +21,13 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from datetime import date, datetime
+from functools import partial
 import json
 import math
 import os
 from pathlib import Path
 import re
+from shlex import quote
 import sys
 from typing import Any, Mapping
 
@@ -38,6 +40,7 @@ from artifact_locator import (
 from artifact_metadata import canonicalize_trusted_artifact_locator
 from cloud_artifacts import (
     ARTIFACT_DATALESS,
+    ArtifactDatalessError,
     cloud_artifacts,
     summarize_cloud_artifacts,
 )
@@ -76,6 +79,7 @@ from pattern_evidence import (
     PatternEvidenceError,
     assess_talk_artifact_capabilities,
     resolve_video_extraction_source,
+    validate_registered_video_locator,
     validate_transcript_path,
     validate_transcript_quality_for_owner,
 )
@@ -96,8 +100,27 @@ from source_identity_matching import (
     titles_agree,
     upload_predates_catalog,
 )
-from pptx_catalog_selection import classify_catalog, observed_source_fingerprint
+from pptx_catalog_assessment import (
+    copy_owner_disagreement,
+    deck_is_missing,
+    active_attestations,
+    attestation_conflicts,
+    deck_claim_conflicts,
+    deck_locator_key,
+    DeckKey,
+    latest_attestations,
+    recorded_deck_pointers,
+    resolve_pptx_source_dir,
+    resolve_talk_filename,
+    talks_by_filename,
+)
+from pptx_catalog_selection import (
+    classify_catalog,
+    observed_source_fingerprint,
+    summarize_dataless_pptx,
+)
 from pptx_talk_identity import (
+    REASON_INVALIDATED_BY_VOCABULARY_CHANGE,
     VERDICT_MATCHED,
     binding_refusal,
 )
@@ -331,6 +354,7 @@ class VaultPreflight:
         self.database_path = Path(database_path)
         self.evidence_filenames = evidence_filenames
         self.findings: list[dict[str, Any]] = []
+        self.pptx_inventories: list[dict[str, Any]] = []
         self.talks: list[dict[str, Any]] = []
         self.source_indexes: list[int] = []
         self.config: dict[str, Any] = {}
@@ -360,25 +384,45 @@ class VaultPreflight:
             self._artifact_root = admitted_root or self.vault_root
         return self._artifact_root
 
-    def _check_pptx_visual_evidence(self) -> None:
+    def _check_pptx_visual_evidence(self) -> dict[DeckKey, dict[str, Any]]:
         """Report catalog decks whose visual evidence is not current (#229).
 
         The observation and classification live in
         `pptx_catalog_selection.classify_catalog`, shared with
         `classify-pptx-evidence.py`, so preflight and the ingress workflow
-        cannot disagree about which decks need regeneration. Findings are
-        warnings — a stale or unverifiable extraction is work to schedule, not
-        a reason to refuse the vault.
+        cannot disagree about which decks need regeneration. Extraction
+        findings are warnings. An online-only deck blocks verification of a
+        bound catalog row.
         """
+        source = resolve_pptx_source_dir(self.database, vault_root=self.vault_root)
+        dataless_decks: dict[DeckKey, dict[str, Any]] = {}
         for row in classify_catalog(
             self.database,
             vault_root=self.vault_root,
-            pptx_source_dir=self.config.get("pptx_source_dir"),
+            pptx_source_dir=source,
             talk_filenames=self.evidence_filenames,
         ):
+            index = row["index"]
+            if row.get("reason_code") == ARTIFACT_DATALESS:
+                inventory = row["cloud_artifacts"]
+                self.pptx_inventories.append(inventory)
+                deck_unavailable = "pptx" in inventory["artifacts"][0]["sources"]
+                if deck_unavailable:
+                    dataless_decks[deck_locator_key(row["pptx_path"], source)] = (
+                        inventory
+                    )
+                field = "pptx_path" if deck_unavailable else "visual_evidence"
+                bound = self.database["pptx_catalog"][index].get("talk_filename")
+                self.add(
+                    "blocking" if bound and deck_unavailable else "warning",
+                    ARTIFACT_DATALESS,
+                    str(row["error"]),
+                    field=f"pptx_catalog[{index}].{field}",
+                    actual=inventory,
+                )
+                continue
             if not row["needs_extraction"]:
                 continue
-            index = row["index"]
             if row["classification"] is None:
                 self.add(
                     "warning",
@@ -406,8 +450,14 @@ class VaultPreflight:
                     "pipeline_version": PPTX_EXTRACTION_PIPELINE_VERSION,
                 },
             )
+        return dataless_decks
 
-    def _check_pptx_talk_identity(self) -> None:
+    def _check_pptx_talk_identity(
+        self,
+        *,
+        ledger_validated: bool = True,
+        dataless_decks: Mapping[DeckKey, dict[str, Any]] | None = None,
+    ) -> None:
         """Report catalog rows whose talk binding is not proven (#176).
 
         This is the catalog-wide sweep. The writer refuses a NEW unproven
@@ -430,14 +480,136 @@ class VaultPreflight:
         it is evidence filed against the wrong talk.
         """
         records = self.database.get("pptx_catalog")
-        if not isinstance(records, list):
-            return
-        for index, record in enumerate(records):
+        source = resolve_pptx_source_dir(self.database, vault_root=self.vault_root)
+        decisions = (
+            latest_attestations(self.database, source) if ledger_validated else {}
+        )
+        observations: dict[str, dict[str, object] | None] = {}
+        unavailable_decks = dict(dataless_decks or {})
+        ledger = self.database.get("pptx_attestations", []) if ledger_validated else []
+        active_decision_ids = (
+            {id(decision) for decision in active_attestations(self.database)}
+            if ledger_validated
+            else set()
+        )
+        talks = talks_by_filename(self.database)
+        resolve_evidence_talk = partial(resolve_talk_filename, talks, resolved={})
+        owner_conflicts = (
+            attestation_conflicts(self.database, resolve_evidence_talk, source)
+            if ledger_validated
+            else {}
+        )
+        for filename, conflict in owner_conflicts.items():
+            self.add(
+                "blocking",
+                conflict["reason_code"],
+                conflict["message"],
+                filename=filename,
+                field="pptx_attestations",
+                actual=conflict["pptx_paths"],
+            )
+        corrections, conflicting_bindings, reviews = deck_claim_conflicts(
+            self.database, decisions, source
+        )
+        for review in reviews:
+            for name in review["talk_filenames"]:
+                self.add(
+                    "blocking",
+                    review["reason_code"],
+                    review["message"],
+                    filename=name,
+                    field="pptx_path",
+                    actual=review["pptx_path"],
+                )
+        for conflict in corrections:
+            for name, pointer in conflict["expect_pointers"].items():
+                self.add(
+                    "blocking",
+                    "pptx_pointer_conflict",
+                    f"{name!r} points to {pointer!r}, which conflicts with another PPTX claim. "
+                    "Run sweep-pptx-talk-identity.py --emit-mutations and review the sever plan.",
+                    filename=name,
+                    field="pptx_path",
+                    actual=conflict["pptx_path"],
+                )
+        for index, decision in enumerate(ledger):
+            path = decision["pptx_path"]
+            if id(decision) not in active_decision_ids:
+                continue
+            key = deck_locator_key(path, source)
+            talk_filename = decision.get("talk_filename")
+            if key in unavailable_decks and talk_filename is not None:
+                cached = unavailable_decks[key]
+                attested_artifacts = [
+                    {**artifact, "filenames": [talk_filename], "sources": ["pptx"]}
+                    for artifact in cached["artifacts"]
+                    if "pptx" in artifact["sources"]
+                ]
+                inventory = summarize_cloud_artifacts(
+                    (), inventories=(cached, {"artifacts": attested_artifacts})
+                )
+                self.pptx_inventories.append(inventory)
+                unavailable_decks[key] = inventory
+            elif key not in unavailable_decks:
+                try:
+                    observations[path] = observed_source_fingerprint(
+                        path, source, refuse_dataless=True
+                    )
+                except ArtifactDatalessError as exc:
+                    inventory = summarize_dataless_pptx(exc, filename=talk_filename)
+                    self.pptx_inventories.append(inventory)
+                    unavailable_decks[key] = inventory
+            if key in unavailable_decks:
+                self.add(
+                    "blocking",
+                    ARTIFACT_DATALESS,
+                    "Download the online-only deck with your cloud provider, "
+                    "then rerun preflight to verify the owner decision.",
+                    field=f"pptx_attestations[{index}].source_identity",
+                    actual=unavailable_decks[key],
+                )
+                continue
+            if observations[path] != decision["source_identity"]:
+                pointers = recorded_deck_pointers(
+                    path,
+                    talks,
+                    source=source,
+                ).values()
+                self.add(
+                    "blocking",
+                    "pptx_attestation_lapsed",
+                    f"Deck is missing. Use attest-pptx-deck.py --retire --deck {quote(path)} "
+                    "to retire the owner decision."
+                    if deck_is_missing(path, source, pointers)
+                    else "Deck changed or is unreadable. Review the owner decision again.",
+                    field=f"pptx_attestations[{index}].source_identity",
+                    actual=path,
+                )
+        for index, record in enumerate(records if isinstance(records, list) else []):
             if not isinstance(record, dict):
                 continue
+            path = record.get("pptx_path")
+            key = deck_locator_key(path, source)
+            disagreement = copy_owner_disagreement(record, decisions.get(key))
+            if disagreement is not None:
+                self.add(
+                    "blocking",
+                    disagreement,
+                    "The cataloged copy has a different owner decision. Rerun catalog-pptx-deck.py and apply its plan.",
+                    field=f"pptx_catalog[{index}].artifact_role",
+                    actual=path,
+                )
             talk_filename = record.get("talk_filename")
             if talk_filename is None:
                 continue
+            if index in conflicting_bindings:
+                self.add(
+                    "blocking",
+                    "pptx_delivery_claim_conflict",
+                    "This deck is claimed by multiple deliveries. Review the sweep sever plan.",
+                    field=f"pptx_catalog[{index}].pptx_path",
+                    actual=record.get("pptx_path"),
+                )
             if self.evidence_filenames is not None and (
                 not isinstance(talk_filename, str)
                 or talk_filename not in self.evidence_filenames
@@ -466,13 +638,31 @@ class VaultPreflight:
             if not isinstance(pptx_path, str) or not isinstance(talk_filename, str):
                 refusal = "identity_assessment_incomplete"
             else:
+                if key in unavailable_decks:
+                    continue
                 # Observed here rather than read off the row: the row's own
                 # fingerprint is what a changed deck would have to update, so
                 # trusting it would compare the record against itself. The deck
                 # on disk is the only authority for which bytes exist now.
-                observed = observed_source_fingerprint(
-                    pptx_path, self.config.get("pptx_source_dir")
-                )
+                try:
+                    observed = (
+                        observations[pptx_path]
+                        if pptx_path in observations
+                        else observed_source_fingerprint(
+                            pptx_path, source, refuse_dataless=True
+                        )
+                    )
+                except ArtifactDatalessError as exc:
+                    inventory = summarize_dataless_pptx(exc, filename=talk_filename)
+                    self.pptx_inventories.append(inventory)
+                    self.add(
+                        "blocking",
+                        ARTIFACT_DATALESS,
+                        str(exc),
+                        field=f"pptx_catalog[{index}].pptx_path",
+                        actual=inventory,
+                    )
+                    continue
                 if observed is None:
                     # Distinct from passing `None` down. `binding_refusal`
                     # reads `None` as "this caller has no observation", which
@@ -497,16 +687,33 @@ class VaultPreflight:
                     pptx_path=pptx_path,
                     talk_filename=talk_filename,
                     observed_source_identity=observed,
+                    attestation=decisions.get(deck_locator_key(pptx_path, source)),
+                    pptx_source_dir=source,
+                    resolve_evidence_talk=resolve_evidence_talk,
                 )
             if refusal is None:
                 continue
             reason_codes = assessment.get("reason_codes")
             codes = reason_codes if isinstance(reason_codes, list) else []
+            if refusal == REASON_INVALIDATED_BY_VOCABULARY_CHANGE:
+                message = (
+                    "talk identity metadata changed after this deck was assessed. "
+                    "Run the PPTX talk identity sweep to reassess the binding"
+                )
+            elif refusal == "identity_assessment_schema_unsupported":
+                message = (
+                    "catalog row uses an unsupported identity assessment schema. "
+                    "Run the PPTX talk identity sweep to reassess the binding"
+                )
+            else:
+                message = (
+                    "catalog row binds a talk its identity assessment does not "
+                    "prove; review before its contents become that talk's evidence"
+                )
             self.add(
                 "blocking",
                 "pptx_talk_binding_unproven",
-                "catalog row binds a talk its identity assessment does not "
-                "prove; review before its contents become that talk's evidence",
+                message,
                 field=f"pptx_catalog[{index}].identity_assessment",
                 expected=VERDICT_MATCHED,
                 actual={
@@ -588,6 +795,7 @@ class VaultPreflight:
             )
             return self.report(0)
 
+        ledger_validated = False
         try:
             assessment = assess_tracking_database(self.database)
         except TrackingDatabaseError as exc:
@@ -637,6 +845,7 @@ class VaultPreflight:
                     actual=actual,
                 )
                 return self.report(0)
+            ledger_validated = True
 
         config = self.database.get("config", {})
         try:
@@ -702,8 +911,10 @@ class VaultPreflight:
                     actual=filename,
                 )
         if self.evidence_filenames is None or self.evidence_filenames:
-            self._check_pptx_visual_evidence()
-            self._check_pptx_talk_identity()
+            dataless_decks = self._check_pptx_visual_evidence()
+            self._check_pptx_talk_identity(
+                ledger_validated=ledger_validated, dataless_decks=dataless_decks
+            )
 
         for index in range(len(self.talks)):
             self._validate_sources(index)
@@ -1185,6 +1396,21 @@ class VaultPreflight:
 
     def _validate_artifacts(self, index: int) -> None:
         talk = self.talks[index]
+        for field in ("video_local_path", "video_path"):
+            locator = talk.get(field)
+            if locator is None or locator == "":
+                continue
+            try:
+                validate_registered_video_locator(self.vault_root, locator, label=field)
+            except PatternEvidenceError as exc:
+                self.talk_add(
+                    index,
+                    "blocking",
+                    "local_video_locator_invalid",
+                    str(exc),
+                    field=field,
+                    actual=locator,
+                )
         if not self._needs_artifact_checks(talk):
             return
 
@@ -2672,11 +2898,14 @@ class VaultPreflight:
             "warning_count": warnings,
             "cloud_artifacts": summarize_cloud_artifacts(
                 (
-                    _nonempty_string(self.talks[index].get("filename"))
-                    or f"talk[{index}]",
-                    assessment,
-                )
-                for index, assessment in self.artifact_capabilities.items()
+                    (
+                        _nonempty_string(self.talks[index].get("filename"))
+                        or f"talk[{index}]",
+                        assessment,
+                    )
+                    for index, assessment in self.artifact_capabilities.items()
+                ),
+                inventories=self.pptx_inventories,
             ),
             "summary": {
                 "by_severity": {

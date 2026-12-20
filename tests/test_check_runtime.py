@@ -408,8 +408,14 @@ def test_lane_requirements_match_the_configured_interpreter_contract() -> None:
     }
     assert requirements["google-drive"]["modules"] == {"gdown": "gdown"}
     assert requirements["captions"]["commands"] == {}
-    assert requirements["youtube-download"]["commands"] == {"yt-dlp": "yt-dlp"}
-    assert requirements["youtube-download"]["modules"] == {"psutil": "psutil"}
+    assert requirements["youtube-download-module"] == {
+        "modules": {"yt-dlp": "yt_dlp", "psutil": "psutil"},
+        "commands": {},
+    }
+    assert requirements["youtube-download"] == {
+        "modules": {"psutil": "psutil"},
+        "commands": {"yt-dlp": "yt-dlp"},
+    }
     assert requirements["whisper"] == {
         "modules": {"mlx-whisper": "mlx_whisper", "psutil": "psutil"},
         "commands": {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"},
@@ -502,18 +508,46 @@ def test_an_absent_markdown_deck_lane_degrades_rather_than_blocks() -> None:
         assert "markdown-deck-slidev" not in report["blocking_lanes"]
 
 
-def test_resolved_ytdlp_makes_the_download_lane_available(monkeypatch) -> None:
-    monkeypatch.setattr(
-        check_runtime, "_probe_module", lambda _name: _available_probe()
-    )
-    monkeypatch.setattr(
-        check_runtime, "resolve_ytdlp", lambda: Path("/runtime/bin/yt-dlp")
-    )
+@pytest.mark.parametrize("module_available", [False, True])
+def test_ytdlp_module_and_console_lanes_check_their_own_entry_points(
+    tmp_path, monkeypatch, module_available
+) -> None:
+    console = tmp_path / "yt-dlp"
+    monkeypatch.setenv("YT_DLP", str(console))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    if module_available:
+        (tmp_path / "yt_dlp.py").write_text(
+            "import sys\nassert sys.argv[1:] == ['--version']\n",
+            encoding="utf-8",
+        )
+    else:
+        console.write_text("#!/bin/sh\nprintf 'test version\\n'\n", encoding="utf-8")
+        console.chmod(0o755)
 
-    report = check_runtime.build_report(("youtube-download",), ("core",))
+    real_probe = check_runtime._probe_module
 
-    assert report["lanes"]["youtube-download"]["available"] is True
-    assert report["degraded_lanes"] == []
+    def isolated_run(command, **kwargs):
+        # Ignore installed packages so only the fixture controls yt_dlp.
+        return subprocess.run([command[0], "-S", *command[1:]], **kwargs)
+
+    def probe(name):
+        if name == "yt_dlp":
+            return real_probe(name, runner=isolated_run)
+        return _available_probe()
+
+    monkeypatch.setattr(check_runtime, "_probe_module", probe)
+    report = check_runtime.build_report(
+        ("youtube-download",), ("youtube-download-module",)
+    )
+    assert report["ok"] is module_available
+    assert report["lanes"]["youtube-download-module"]["modules"] == {
+        "yt-dlp": module_available,
+        "psutil": True,
+    }
+    assert report["lanes"]["youtube-download"]["available"] is (not module_available)
+    assert report["blocking_lanes"] == (
+        [] if module_available else ["youtube-download-module"]
+    )
 
 
 def test_unresolvable_ytdlp_degrades_the_download_lane(monkeypatch) -> None:

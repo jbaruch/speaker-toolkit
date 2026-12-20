@@ -38,6 +38,9 @@ from ingress_contract import (
     LOCAL_ARTIFACT_FIELDS,
     REMOTE_ACQUISITION_FIELDS,
 )
+from pattern_evidence import PatternEvidenceError, validate_registered_video_locator
+from pptx_catalog_assessment import pptx_identity_inputs_fingerprint
+from pptx_talk_identity import clear_pptx_identity_assessments
 from tracking_database import (
     TrackingDatabaseError,
     require_current_tracking_database,
@@ -247,6 +250,8 @@ def _matches_expected(talk: dict[str, Any], field: str, expected: Any) -> bool:
 def build_repaired_database(
     database: dict[str, Any],
     repairs: list[dict[str, Any]],
+    *,
+    cleared_decks: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     talks = database.get("talks")
     if not isinstance(talks, list) or any(not isinstance(talk, dict) for talk in talks):
@@ -329,6 +334,12 @@ def build_repaired_database(
                     "after": after,
                 }
             )
+    if pptx_identity_inputs_fingerprint(result) != pptx_identity_inputs_fingerprint(
+        database
+    ):
+        cleared = clear_pptx_identity_assessments(result)
+        if cleared_decks is not None:
+            cleared_decks.extend(row["pptx_path"] for row, _ in cleared)
     return result, changes
 
 
@@ -365,7 +376,22 @@ def execute(
         raise SourceRepairError(str(exc)) from exc
     plan, _ = load_object(plan_path, "repair plan")
     repairs = validate_plan(plan)
-    repaired, changes = build_repaired_database(database, repairs)
+    for repair in repairs:
+        set_values = repair.get("set", {})
+        for field in ("video_local_path", "video_path"):
+            if field in set_values:
+                try:
+                    validate_registered_video_locator(
+                        database_snapshot.path.parent,
+                        set_values[field],
+                        label=f"{repair['filename']}.{field}",
+                    )
+                except PatternEvidenceError as exc:
+                    raise SourceRepairError(str(exc)) from exc
+    cleared_decks: list[str] = []
+    repaired, changes = build_repaired_database(
+        database, repairs, cleared_decks=cleared_decks
+    )
     if changes:
         try:
             rendered = render_json_object(repaired)
@@ -417,6 +443,7 @@ def execute(
         "durability_state": durability_state,
         "warnings": warnings,
         "changes": changes,
+        "cleared_pptx_identity_assessments": cleared_decks,
     }
 
 

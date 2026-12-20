@@ -6,7 +6,8 @@ routes its human progress output to stderr, and confirms the image it wrote.
 
 Usage:
     compose-thumbnail.py --slide-image <png> --speaker-photo <path> --title "<TITLE>"
-        --aesthetic <photo|comic_book> --vault <vault_root> --output thumbnail.png
+        --aesthetic <photo|comic_book> [--expression "<text>"] --vault <vault_root>
+        --output thumbnail.png
 
 Stdout: {"thumbnail": path, "format": "png" | "jpg", "width", "height", "bytes"}.
 Over YouTube's 2 MB limit the generator writes a JPEG; the file is renamed to
@@ -23,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 GENERATOR = (
     _SKILL.with_name(_SKILL.name.replace("screencast-editor", "illustrations"))
@@ -116,6 +117,11 @@ def main(argv: list[str] | None = None, generator: Path = GENERATOR) -> int:
     parser.add_argument("--speaker-photo", required=True)
     parser.add_argument("--title", type=title_words, required=True)
     parser.add_argument("--aesthetic", choices=["photo", "comic_book"], required=True)
+    parser.add_argument(
+        "--expression",
+        default=None,
+        help="Mood for a comic-book thumbnail. Forwarded only when given.",
+    )
     parser.add_argument("--vault", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -131,6 +137,8 @@ def main(argv: list[str] | None = None, generator: Path = GENERATOR) -> int:
         "--vault",
         args.vault,
     ]
+    if args.expression is not None:
+        forwarded.extend(["--expression", args.expression])
     try:
         receipt = compose(generator, forwarded, args.output)
     except (ValueError, OSError) as e:

@@ -8,7 +8,7 @@ ExpandBuilds VBA pass (via expand-builds.sh) which replaces each parent slide
 with its frames.
 
 Why a manifest (not direct deck edits): structural deck edits go through real
-PowerPoint / RunDeckOps, never python-pptx — see rules/deck-editing-rules.md.
+PowerPoint / RunDeckOps, never python-pptx — see skills/presentation-builder/references/deck-editing-rules.md.
 This script never touches the deck. Its writes besides ``--out`` are the
 ``--notes-out`` map and the stamped frame copies described below, when the
 outline stamps its footer.
@@ -75,6 +75,7 @@ import sys
 from pathlib import Path
 
 # Sibling modules: this script's own directory is already importable.
+from build_frames import build_frames as frames_for
 from build_notes import (
     BuildNotesError,
     expanded_notes_map,
@@ -83,11 +84,10 @@ from build_notes import (
     split_note,
 )
 from footer_stamp import (
-    FRAME_RE,
     FooterStampError,
     deck_stamp_set,
     require_one_geometry,
-    stamp_footer_file,
+    stamp_footer_file_with_ink,
     stamp_spec,
     stamped_slide,
     unusable_image,
@@ -95,7 +95,7 @@ from footer_stamp import (
 
 # outline.yaml is the single source of truth; its schema + loader live with the
 # presentation-creator scripts. A sibling skill shares this skill directory's
-# naming under Tessl and ACR alike.
+# naming.
 _SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(
     0,
@@ -144,16 +144,6 @@ def parse_build_specs(outline_path: Path) -> list[dict]:
     return specs
 
 
-def frames_for(builds_dir: Path, parent: int) -> dict[int, Path]:
-    """Map step number -> build frame file for a parent (slide-NN-build-MM.<ext>)."""
-    found = {}
-    for p in builds_dir.glob(f"slide-{parent:02d}-build-*"):
-        fm = FRAME_RE.search(p.name)
-        if fm:
-            found[int(fm.group(1))] = p
-    return found
-
-
 def _require_usable_frames(specs: list[dict], builds_dir: Path) -> None:
     """Every declared frame is on disk and decodes, before any is stamped or listed.
 
@@ -163,7 +153,7 @@ def _require_usable_frames(specs: list[dict], builds_dir: Path) -> None:
     """
     for spec in specs:
         parent, steps = spec["parent"], spec["steps"]
-        found = frames_for(builds_dir, parent)
+        found = frames_for(builds_dir, parent, steps)
         missing = [s for s in steps if s not in found]
         if missing:
             raise SystemExit(
@@ -230,7 +220,7 @@ def build_manifest(
     builds = []
     for spec in specs:
         parent, steps = spec["parent"], spec["steps"]
-        found = frames_for(builds_dir, parent)
+        found = frames_for(builds_dir, parent, steps)
         position = positions[parent]
         try:
             frame_notes, warnings = split_note(
@@ -250,7 +240,9 @@ def build_manifest(
             stamped: list[Path] = []
             for frame in frames:
                 try:
-                    stamped.append(stamp_footer_file(frame, stamped_dir, text, style))
+                    path, ink = stamp_footer_file_with_ink(
+                        frame, stamped_dir, text, style
+                    )
                 except FooterStampError as exc:
                     raise SystemExit(
                         f"ERROR: cannot stamp the footer on slide {parent}'s build "
@@ -263,6 +255,8 @@ def build_manifest(
                         "or replace that frame if it is unreadable, or make the "
                         "directory writable, then re-run"
                     ) from exc
+                stamped.append(path)
+                print(f"  {frame.name}: footer stamped in {ink}", file=sys.stderr)
             frames = stamped
         builds.append(
             {

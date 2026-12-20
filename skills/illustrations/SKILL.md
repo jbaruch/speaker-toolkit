@@ -30,16 +30,16 @@ chains, and thumbnails. Reads the vault for visual history, `outline.yaml` for
 the style anchor and slide-level prompts, and the `speaker-profile.json`
 for `visual_style_history` and `publishing_process.thumbnail` config.
 
-The auto-loaded steering rules are the constitution: `illustration-rules`
-(edit vs regenerate, build chains, iteration hygiene), `title-overlay-rules`
-(safe-zone composition), and `thumbnail-generation-rules` (thumbnail composition).
-Do not restate them here — apply them.
+Before each affected step, read the applicable contracts in full.
+- [illustration-rules](references/illustration-rules.md) covers edits, build chains and iteration.
+- [title-overlay-rules](references/title-overlay-rules.md) covers title placement.
+- [thumbnail-generation-rules](references/thumbnail-generation-rules.md) covers thumbnail composition.
 
 ## Key Files & References
 
 | File / Reference | Purpose |
 |------------------|---------|
-| `outline.yaml` | Source of truth — `style_anchor` (model, per-format anchors, composition, embedded_footer, text_treatment) + per-slide `format` / `image_prompt` / `text_overlay` / `safe_zone` / `reference_images` / `builds` |
+| `outline.yaml` | Source of truth — `style_anchor` + per-slide `format` / `image_prompt` / `text_overlay` / `labels` / `label_licence` / `safe_zone` / `reference_images` / `builds` |
 | `speaker-profile.json` → `visual_style_history` | Default style, departures, mode profiles, confirmed visual intents |
 | `speaker-profile.json` → `publishing_process.thumbnail` | Speaker photo path + aesthetic preference |
 | `illustrations/` (alongside outline) | Generated images, builds, model-comparison output |
@@ -59,7 +59,7 @@ Do not restate them here — apply them.
 ## Step 1 — Route by Mode
 
 Determine which of three modes applies and execute only the matching steps.
-The illustration scripts read outline schema 3 only and never migrate or edit
+The illustration scripts read outline schema 7 only and never migrate or edit
 `outline.yaml`. When a refusal says to hand off, stop: invoke
 `Skill(skill: "presentation-creator")` for its outline handoff, then re-run the
 refused script. For any other refusal, apply the fix it names.
@@ -71,7 +71,7 @@ refused script. For any other refusal, apply the fix it names.
   Step 2 (freshness), Step 10 (illustrations), Step 11 (builds, if any slides
   have a `builds:` block), and Step 12 (apply to deck, if a .pptx exists).
 - **Thumbnail** — a delivered talk with a video URL, or a
-  `thumbnail_scope: source_only` handoff from shownotes-publisher.
+  `thumbnail_scope: source_only` handoff from a publisher skill.
   Skip to Step 13.
 
 ### Multi-mode chaining
@@ -88,25 +88,28 @@ chained invocation.
 
 ## Step 2 — Check Image-Model Freshness
 
-Run the deterministic precheck first, then report its verdict in one line —
-never skip this step silently:
+Run the freshness precheck.
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/model_registry.py" --check-freshness
 ```
 
-The script emits JSON: `last_reviewed`, `age_days`, `stale`, and the full
-`models` roster (ids, aliases, attributes). State the verdict before
-proceeding (e.g. "Registry reviewed 2026-06-02, 0 days old — fresh").
+Report `last_reviewed`, `age_days`, and the `stale` verdict from the JSON in
+one line before proceeding.
 
-- **`stale: true`** — use `WebSearch` to identify the current flagship image
-  models from Google (Gemini image) and OpenAI (`gpt-image-*`), plus
-  any other vendor with a public image API. Reconcile the registry in
-  `{speaker_toolkit_root}/skills/illustrations/scripts/model_registry.py`: add new flagships, drop
-  discontinued ones, refresh the attribute tiers, bump `REGISTRY_LAST_REVIEWED`.
-  "Nano Banana" is Google's codename for the Gemini image line (Nano Banana
-  Pro = Gemini 3 Pro Image) — fold a codename into the matching entry's
-  `aliases`, never add it as a separate model. The speaker approves the edits.
+- **`stale: true`**
+  - Use `WebSearch` across all vendors for image models released after `last_reviewed`.
+  - For each, research repeatable small text (e.g., identical slide footers
+    without `footer_style` stamping), style and layout across separate
+    generations, reference-image limits, masked or object-level edit stability,
+    and native sizes and aspect ratios (16:9).
+  - Report vendor claims as unverified pending a real render. Promote edit
+    tiers only after a successful chained build.
+  - List models without an API or a family adapter in the report only.
+  - Propose registry edits. Add supported flagships, drop discontinued models,
+    refresh tiers, and bump `REGISTRY_LAST_REVIEWED`. Fold codenames into the
+    matching entry's `aliases` (Nano Banana Pro = Gemini 3 Pro Image). The
+    speaker approves the edits.
 - **`stale: false`** — the roster is current; do not web-search.
 
 For Generation mode entering an existing outline, also confirm the outline's
@@ -161,20 +164,17 @@ Proceed immediately to Step 5.
 
 ## Step 5 — Define Format Vocabulary + Composition
 
-Ask the speaker — `AskUserQuestion`, never infer — how titles and footers are rendered:
+Use `AskUserQuestion` to choose a composition with the speaker:
 
-- **Bleed** — title + footer baked into every image, stylized to the art (the
-  example noir deck). Striking and consistent, but **not editable** after
-  generation. Sets `style_anchor.composition: poster-theatrical` and locks every
-  **illustrated** slide to **FULL** (no IMG+TXT, no safe zones — EXCEPTION/screenshot
-  slides without an `image_prompt` are exempt); the text treatment + footer are
-  recorded in the anchor at Step 9.
-- **Bleed, stamped footer** — Bleed, but the footer is stamped onto every
-  illustrated slide after generation in one exact font, so it is identical on
-  every slide instead of model-drawn. Step 9 also sets `style_anchor.footer_style`.
-- **Overlay** — titles + footers added by PowerPoint over a per-slide safe zone.
-  Editable, uniform font, less integrated. Standard composition; the format
-  vocabulary is FULL / IMG+TXT / EXCEPTION + any talk-specific additions.
+- **Bleed** — the model embeds titles and footers into the art.
+- **Bleed, stamped footer** — the model embeds titles. Deck application stamps
+  footers with identical geometry (identical ink too, unless `color: auto`).
+- **Overlay** — PowerPoint adds editable text over per-slide safe zones.
+  Use FULL / IMG+TXT / EXCEPTION and any talk-specific formats.
+
+Both Bleed options use `poster-theatrical`. Every slide with an `image_prompt`
+is FULL with no safe zone. Capture the footer text and confirm the footer mode
+with the speaker after showing the Step 8 model-drawn preview.
 
 Detail: [skills/illustrations/references/strategy.md](references/strategy.md).
 
@@ -216,7 +216,8 @@ Proceed immediately to Step 8.
 For catalog styles, generate `style-explore/candidates.json` with the catalog
 owner's selection command in
 [skills/illustrations/references/style-catalog.md](references/style-catalog.md).
-Use the Step 6 shortlist and representative slides, then render:
+Use the Step 6 shortlist and representative slides. For posters, set `footer`
+in `candidates.json` and set candidate `footer_treatment` and cap heights as needed:
 
 ```bash
 python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
@@ -240,24 +241,16 @@ continuity devices (`conventions`) — into `outline.yaml`. For poster-theatrica
 composition, also set `style_anchor.composition: poster-theatrical`,
 `style_anchor.embedded_footer: <text>`, and `style_anchor.text_treatment: <how
 the baked title is rendered>` (e.g. "glowing hand-script neon on an in-scene
-surface"). For the Step 5 stamped-footer choice, also set
-`style_anchor.footer_style` (`{}` takes the defaults), then read the footer
-passage of this step's strategy reference:
+surface"). Copy the chosen candidate's `footer_treatment`, `title_cap_height_pct`,
+and `footer_cap_height_pct` when set. For a stamped footer, set
+`style_anchor.footer_style` (`{}` takes the defaults) per
+[the strategy](references/strategy.md).
 
-```text
-skills/illustrations/references/strategy.md
-```
-
-Anchor vs per-slide split — everything that must look identical across slides
-lives in the anchor; only the scene and the literal title vary per slide:
-
-- **Anchor**: visual style (per-format anchors), `text_treatment` (the title's
-  rendering style), `embedded_footer` (the full footer text, model-rendered in
-  one fixed editorial style), and `footer_style` for a stamped footer. These
-  keep every baked title/footer consistent.
-- **Per slide**: `image_prompt` carries only the scene; `text_overlay` carries
-  only the literal title string for that slide — never the text styling.
-  `text_overlay: "none"` makes a title-free plate; the footer still applies.
+Lock style, cast, and footer by listing an approved hero slide under
+`style_anchor.style_references`. With a hero slide, `footer_treatment` may say
+"copy the footer from the reference". Keep per-slide briefs short. Put the scene
+in `image_prompt` and the literal title in `text_overlay`. Use
+`text_overlay: "none"` for a title-free plate with the footer.
 
 Then run the deterministic precheck and report its verdict in one line; never
 skip this step silently:
@@ -282,23 +275,27 @@ Proceed immediately to Step 10 if generation was also requested; otherwise finis
 
 ## Step 10 — Generate Deck Illustrations
 
+Before generating, resolve `python_path` in the
+[runtime preflight](references/generation.md#runtime-preflight).
+
 Batch-generate every missing slide illustration from the outline:
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml remaining
 ```
 
-A slide with `reference_images` sends those photos as likeness references
-(OpenAI or Gemini models, API lane only). Re-render one such slide with
-`outline.yaml -v N`. Contract and limits:
-[skills/illustrations/references/generation.md](references/generation.md).
+Use the 2K default for Nano Banana 3 and Gemini 3 Pro Image. Pass
+`--image-size 4K` only when the speaker asks. For references, sizes, and
+versioned renders, see [generation.md](references/generation.md).
 
-Review with the author. For targeted corrections use `--fix` (preserves the
+Run the [post-render text check](references/generation.md#post-render-text-check)
+before reviewing the illustrations with the author. Bring reported differences
+and any OCR failure to that review. For targeted corrections use `--fix` (preserves the
 near-good output); for additions use full regeneration; for removals use
-`--edit`. The edit-vs-regenerate asymmetry rule (`illustration-rules` §1)
+`--edit`. The edit-vs-regenerate asymmetry rule ([illustration-rules](references/illustration-rules.md) §1)
 governs which to pick. Save iteration versions (`v2`, `v3`) instead of
-overwriting — see `illustration-rules` Iteration Hygiene.
+overwriting — see [illustration-rules](references/illustration-rules.md) Iteration Hygiene.
 
 Operational detail (compare modes, prompt patterns, retry ladder):
 [skills/illustrations/references/generation.md](references/generation.md).
@@ -307,23 +304,19 @@ Proceed immediately to Step 11.
 
 ## Step 11 — Generate Builds
 
-If any slides in the outline have a `builds:` block, generate the
-backwards-chained build images. Each step's input is the previous step's
-output — never regenerate independently from prompts. The edit prompt for each
-step comes from `builds[].erase` (the additive `builds[].desc` is the
-human-facing reveal); `--build` skips any non-final step whose `erase` prompt
-lacks a "Keep ..." clause.
+For slides with `builds:`, follow [build authoring](references/builds.md).
+Include a "Keep ..." clause in every erase prompt.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" \
   outline.yaml --build all
 ```
 
-Output: `illustrations/builds/slide-NN-build-MM.<ext>` where `<ext>` is
-the MIME-derived extension for each step (`.jpg` / `.png` / `.webp`
-depending on the model and source image). Build-00 is the empty frame;
-build-N is the full image. Detail and the per-step contract:
-[skills/illustrations/references/builds.md](references/builds.md).
+Output files are `illustrations/builds/slide-NN-build-MM.<ext>` with a
+MIME-derived extension. Ordinary chains start empty and end on the full
+parent image. [Walk-around builds](references/builds.md#walk-around-builds)
+emit the declared station, empty plate, or erase result. Insert every numbered
+frame in order, including the last.
 
 If no slides specify builds, proceed silently to Step 12.
 
@@ -336,11 +329,16 @@ frame carries the notes spoken over it, split at its `[BUILD NN]` cues
 
 The script contract is `DECK ILLUSTRATIONS_DIR OUTLINE_YAML` (positional, in
 that order), with optional `--out`, `--image-ext`, `--scrim-color`,
-`--scrim-alpha`. It writes a new `<stem>-with-titles.pptx` next to the
-input deck unless `--out` is given.
+`--scrim-alpha` and `--layout-graphics hide|show`. It writes a new
+`<stem>-with-titles.pptx` next to the input deck unless `--out` is given.
+Layout graphics (the template's texture overlay, slide number, footer and
+date) are hidden by default. `show` records the setting in the backgrounds
+manifest and requires at least one slide with `safe_zone`, a non-empty
+`image_prompt`, and no builds. Otherwise the script exits 1.
+Poster-theatrical decks always hide layout graphics and reject `show` with exit 1.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
   deck.pptx illustrations/ outline.yaml
 ```
 
@@ -368,7 +366,7 @@ speaker pick, then compose:
   --aesthetic <photo|comic_book>
 ```
 
-Aesthetic precedence (`thumbnail-generation-rules` §7): explicit speaker
+Aesthetic precedence ([thumbnail-generation-rules](references/thumbnail-generation-rules.md) §7): explicit speaker
 preference → `default_illustration_style` → confirmed intents → `photo`.
 For illustrated decks, also pass `--portrait-style "<anchor>"` so the
 portrait is pre-stylized to match the deck.

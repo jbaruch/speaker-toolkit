@@ -120,12 +120,12 @@ def test_delivered_audit_covers_twenty_decks_and_every_new_style(catalog):
     audit = (
         Path(SCRIPTS_ILL).parent / "references" / "delivered-style-seeds.md"
     ).read_text(encoding="utf-8")
-    coverage = re.findall(
+    row = (
         r"^\| \[(2026-[^\]]+)\]\((https://speaking\.jbaru\.ch/[^)]+)\)"
-        r" \| (\d+) \| ([^|]+) \|",
-        audit,
-        re.MULTILINE,
+        r" \| (\d+) \| ([^|]+) \|"
     )
+    original, _, later = audit.partition("### Later correction")
+    coverage = re.findall(row, original, re.MULTILINE)
     assert len(coverage) == 20
     assert len({url for _, url, _, _ in coverage}) == 20
     assert sum(int(pages) for _, _, pages, _ in coverage) == 819
@@ -141,7 +141,13 @@ def test_delivered_audit_covers_twenty_decks_and_every_new_style(catalog):
         r"\]\((https://drive\.google\.com/file/d/[^)]+)\) \| `([0-9a-f]{64})`",
         audit,
     )
-    assert len(fingerprints) == len({url for url, _ in fingerprints}) == 20
+    assert len(fingerprints) == len({url for url, _ in fingerprints}) == 21
+    corrections = re.findall(
+        row, later.partition("## Source fingerprints")[0], re.MULTILINE
+    )
+    assert [
+        (label[:10], pages, entries.strip()) for label, _, pages, entries in corrections
+    ] == [("2026-10-15", "42", "`wartime-technical-manual`")]
     references = {url for url, _ in fingerprints}
     for style in catalog.load_merged()["styles"]:
         if style["slug"] in DELIVERED_SLUGS:
@@ -492,15 +498,18 @@ def test_bad_selection_refused(catalog, updates):
         catalog.seed_candidates(catalog.load_merged(), selection(**updates))
 
 
+@pytest.mark.parametrize("version", [2, 3])
 def test_candidate_projection_preserves_style_and_source(
-    catalog, generate_illustrations, tmp_path
+    catalog, generate_illustrations, tmp_path, version
 ):
     merged = catalog.load_merged()
     projected = catalog.seed_candidates(merged, selection())
+    assert projected["schema_version"] == 3
+    projected["schema_version"] = version
     path = write_json(tmp_path / "candidates.json", projected)
     parsed = generate_illustrations.parse_candidates(str(path))
     assert parsed == projected
-    assert parsed["schema_version"] == 2
+    assert parsed["schema_version"] == version
     assert parsed["styles"][0] == merged["styles"][0]
     assert "text_treatment" in parsed["styles"][0]
 
@@ -563,6 +572,83 @@ def test_real_exploration_adapter_uses_catalog_prompt(
     assert (style["text_treatment"] in prompt) if poster else True
     manifest = json.loads((tmp_path / "style-explore" / "rendered.json").read_text())
     assert manifest["cells"][0]["status"] == "OK"
+
+
+@pytest.mark.parametrize("baked", [False, True], ids=["pre-bake", "post-bake"])
+def test_poster_grid_previews_each_candidates_footer_treatment(
+    catalog, generate_illustrations, tmp_path, monkeypatch, baked
+):
+    gi = generate_illustrations
+    projected = catalog.seed_candidates(
+        catalog.load_merged(),
+        selection(["comic-book-hero", "wartime-technical-manual"]),
+    )
+    projected["footer"] = "@candidate • Q&A"
+    inks = ["black ink", "deep navy ink"]
+    for i, (style, ink) in enumerate(zip(projected["styles"], inks), start=1):
+        style.update(
+            footer_treatment=ink, title_cap_height_pct=i + 10, footer_cap_height_pct=i
+        )
+    cpath = write_json(tmp_path / "candidates.json", projected)
+    original = cpath.read_bytes()
+    outline = _write_outline(
+        tmp_path,
+        model="gemini-3-pro-image" if baked else None,
+        composition="poster-theatrical",
+        embedded_footer="@baked • Q&A",
+        footer_style={},
+        footer_treatment="baked gray ink",
+        slides=[
+            {
+                "n": 3,
+                "chapter": "c",
+                "title": "Title",
+                "format": "FULL",
+                "text_overlay": "Title",
+                "image_prompt": "[STYLE ANCHOR] A single ladder.",
+            }
+        ],
+    )
+    prompts = []
+
+    def generate(prompt, model, keys, fmt):
+        prompts.append(prompt)
+        return b"synthetic image transport", "image/png"
+
+    monkeypatch.setattr(gi, "generate_image", generate)
+    monkeypatch.setattr(gi, "RATE_LIMIT_DELAY", 0)
+    gi.run_style_explore(str(outline), str(cpath))
+
+    assert len(prompts) == len(inks)
+    expected, absent = ("@baked", "@candidate") if baked else ("@candidate", "@baked")
+    for i, (prompt, ink) in enumerate(zip(prompts, inks), start=1):
+        assert f'exact literal text "{expected} • Q&A"' in prompt
+        assert f"Footer treatment: {ink}." in prompt
+        assert (
+            f"Give the title a cap height of about {i + 10}% of the frame height"
+            in prompt
+        )
+        assert (
+            f"Give the footer a cap height of about {i}% of the frame height" in prompt
+        )
+        assert absent not in prompt
+        assert "FOOTER STRIP" not in prompt
+    assert cpath.read_bytes() == original
+    index = (tmp_path / "style-explore" / "index.md").read_text()
+    assert "Footer preview is model-drawn" in index
+
+
+@pytest.mark.parametrize("field", ["footer", "footer_treatment"])
+@pytest.mark.parametrize("invalid", [None, 23, "", " \t"])
+def test_candidate_footer_fields_require_non_empty_strings(
+    catalog, generate_illustrations, tmp_path, field, invalid
+):
+    candidate = catalog.seed_candidates(catalog.load_merged(), selection())
+    record = candidate if field == "footer" else candidate["styles"][0]
+    record[field] = invalid
+    path = write_json(tmp_path / "candidates.json", candidate)
+    with pytest.raises(ValueError, match=rf"non-empty plain-text string for .*{field}"):
+        generate_illustrations.parse_candidates(str(path))
 
 
 def test_poster_missing_title_refuses_before_render(
@@ -700,10 +786,12 @@ def test_outer_boundary_redacts_unexpected_and_preserves_interrupts(
     "damage",
     ["root-bool", "style-future", "missing-source", "extra-field", "duplicate-key"],
 )
-def test_malformed_v2_candidates_are_not_legacy_fallback(
-    catalog, generate_illustrations, tmp_path, damage
+@pytest.mark.parametrize("version", [2, 3])
+def test_malformed_catalog_candidates_are_not_legacy_fallback(
+    catalog, generate_illustrations, tmp_path, damage, version
 ):
     candidate = catalog.seed_candidates(catalog.load_merged(), selection())
+    candidate["schema_version"] = version
     if damage == "root-bool":
         candidate["schema_version"] = True
     elif damage == "style-future":
@@ -716,7 +804,9 @@ def test_malformed_v2_candidates_are_not_legacy_fallback(
     if damage == "duplicate-key":
         path.write_text(
             path.read_text().replace(
-                '"schema_version": 2', '"schema_version": 1, "schema_version": 2', 1
+                f'"schema_version": {version}',
+                f'"schema_version": 1, "schema_version": {version}',
+                1,
             )
         )
     original = path.read_bytes()
@@ -807,3 +897,12 @@ def test_contribution_form_requires_complete_payload_and_consent():
     assert all(
         option["required"] for option in inputs["consent"]["attributes"]["options"]
     )
+
+
+@pytest.mark.parametrize("field", ["title_cap_height_pct", "footer_cap_height_pct"])
+@pytest.mark.parametrize("invalid", [0, -1, 21, "2", True, None, []])
+def test_candidate_cap_heights_require_numbers_in_range(catalog, field, invalid):
+    candidate = catalog.seed_candidates(catalog.load_merged(), selection())
+    candidate["styles"][0][field] = invalid
+    with pytest.raises(catalog.CatalogError, match=field):
+        catalog.validate_candidates(candidate)

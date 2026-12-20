@@ -25,8 +25,21 @@ this action explicitly. Follow the provider/domain choices below:
 **MCP path (preferred when Bitly or Rebrandly MCP server is installed):**
 - Bitly MCP: `npx @bitly/mcp` — covers link creation, update, QR, and analytics
 - Rebrandly MCP: see rebrandly.com MCP documentation
-- Agent creates or updates the short link via MCP tools, then passes the resolved
-  URL to `generate-qr.py` via `--short-url`
+- For an update, inspect the existing link read-only and use its exact short
+  URL. For creation, confirm the domain decision ([§8](qr-generation-rules.md#8-first-short-link--ask--save-the-custom-domain)) and use
+  `https://<domain>/<talk_slug>`. The confirmed slug is the Bitly custom
+  back-half or Rebrandly slashtag. Use `publishing_process.qr_code.bitly_domain`
+  (`null` means `bit.ly`) or `publishing_process.qr_code.rebrandly_domain`
+  (`null` means the provider default). Resolve any uncertain domain or URL
+  through a read-only MCP lookup. Stop if the exact slug URL cannot be known
+  before mutation.
+- Run `generate-qr.py` with `--dry-run --short-url SHORT_URL` using that exact
+  prospective URL and the same deck, `--talk-slug`, `--shownotes-url`, `--slides`
+  and `--rect` arguments as the real run. This identifies existing QRs even
+  without a catalog record. Stop on a nonzero exit.
+- Only after success, create or update that link via MCP. Verify the returned
+  URL matches the preflight URL before running the same command without
+  `--dry-run`. Stop on a mismatch.
 - `--shownotes-url` is ALWAYS required — it is the canonical redirect target the
   catalog records. Passing only the short URL would make the record claim the
   short link redirects to itself
@@ -42,19 +55,24 @@ this action explicitly. Follow the provider/domain choices below:
   ```
 - The example is for Bitly; Rebrandly uses `rebrandly.api_key` instead.
 - Script reads `secrets.json` and calls the chosen shortener's REST API directly
-- The `shortener` field in the profile controls which service to use
+- The `shortener` field in the profile controls which service to use.
+- Before creating a Rebrandly link for a deck with `rebrandly_domain: null`,
+  the script checks the default domain through a read-only API request and uses
+  the prospective URL for collision checks. If the lookup fails, the run stops
+  before creating a link (exit 1): retry, set `rebrandly_domain` explicitly, or
+  pass the exact URL with `--short-url`.
 
 **None path (no shortening):**
 - Requires an explicit `"shortener": "none"` in the profile
 - Script encodes the raw shownotes URL directly into the QR code
 - Any other resolution failure exits non-zero without generating a QR
-  (`rules/qr-generation-rules.md` §2, §6, §7)
+  ([qr-generation-rules](qr-generation-rules.md) §2, §6, §7)
 
 **First short link — confirm the custom domain:** before a short link is created
 for the first time, ensure `publishing_process.qr_code.{shortener}_domain` is
 recorded in the profile. If the key is absent, ASK the user whether they have a
 custom domain (e.g. `jbaru.ch`) and SAVE the answer — the domain, or `null` for
-"no custom domain" — then proceed. See `rules/qr-generation-rules.md` §8. The
+"no custom domain" — then proceed. See [qr-generation-rules](qr-generation-rules.md) §8. The
 Direct API path enforces this (the script STOPS if the key is absent); on the MCP
 path make the check before resolving the link.
 
@@ -74,15 +92,33 @@ path make the check before resolving the link.
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/generate-qr.py" deck.pptx \
      --talk-slug SLUG --shownotes-url SHOWNOTES_URL
 
-   # Explicit 1-based slides, when detection picks the wrong ones:
+   # Poster-theatrical example with measured boxes on slides 4 and 17:
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/generate-qr.py" deck.pptx \
-     --talk-slug SLUG --shownotes-url SHOWNOTES_URL --slides 4,17
+     --talk-slug SLUG --shownotes-url SHOWNOTES_URL --slides 4,17 \
+     --rect 4:1.25,2,1.5 --rect 17:6,3,1.75,345
 
    # PNG-only (no deck — for presenterm, PDF, or standalone use):
    "{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/generate-qr.py" --png-only \
      --talk-slug SLUG --shownotes-url SHOWNOTES_URL \
      --output /path/to/qr.png --bg-color 128,0,128
    ```
+
+   Measure each square's unrotated left and top from the slide's top-left
+   corner, and its side length, in inches. Supply those values as
+   `--rect SLIDE:x,y,size[,rotation]`. Rotation is clockwise in degrees about
+   the square's center and defaults to zero.
+   Use one `--rect` per new insertion. The entire rotated square must fit
+   inside the slide. Omit `--rect` on slides with a tracked QR to preserve
+   its position, size and rotation. Invalid rectangles and overrides on
+   tracked or untargeted slides exit 1 before shortening or writing.
+   Combining `--rect` with `--png-only` exits 2.
+
+   Use the current DeckOps VBA module for rectangle placement. Follow the
+   re-import steps in [DeckOps setup](../../presentation-builder/references/deck-editing-setup.md)
+   if the module is stale. To verify placement in PowerPoint, run the deck
+   command on a disposable copy with a rotated reserved box and inspect the QR's
+   position, size and rotation. Run it again without `--rect` and confirm
+   that each box still contains exactly one QR at the requested geometry.
 
    The script is a non-owner dual reader and a current-schema writer. Dry-run
    accepts every readable database generation without changing it; the generations
@@ -96,14 +132,15 @@ path make the check before resolving the link.
      for solid fill; falls back to white with a warning for theme-colored fills)
    - Auto-select foreground color (black on light backgrounds, white on dark) using
      WCAG relative luminance
-   - Replace each tracked QR in place, and leave every other QR with a warning
+   - Replace tracked QRs in place at their existing size and rotation,
+     and leave every other QR with a warning
      naming its slide, per §9 of the QR generation rules
    - Exit 1 before any shortener call, naming the slides, when the new QR would
      overlap a QR it doesn't track or a replacement would delete another picture
      at the tracked QR's position and size; nothing is written
    - Exit 1 before any shortener call when the deck can't be read as a .pptx;
      re-save or re-export it from PowerPoint
-   - Otherwise insert the QR as a 2" square in the bottom-right corner
+   - Insert a new QR at the supplied rectangle or default to a 2" square in the bottom-right corner
    - Serialize concurrent publication of the same talk and hold that
      serialization across the external effects — see
      `skills/presentation-creator/scripts/generate-qr.py` (`qr_publication_lock`

@@ -1346,6 +1346,46 @@ def test_compose_thumbnail_emits_a_receipt_and_moves_chatter_to_stderr(
     assert "Thumbnail saved" in captured.err
 
 
+def test_compose_thumbnail_forwards_expression_only_when_given(tmp_path, capsys):
+    compose_thumbnail = load("compose-thumbnail")
+    seen = tmp_path / "argv.txt"
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I4sII", 13, b"IHDR", 1280, 720)
+        + b"\x00" * 16
+    )
+    generator = fake_generator(
+        tmp_path,
+        "import sys\n"
+        f"open({str(seen)!r}, 'w').write('\\n'.join(sys.argv))\n"
+        "out = sys.argv[sys.argv.index('--output') + 1]\n"
+        f"open(out, 'wb').write({png!r})\n",
+    )
+    base = [
+        "--slide-image",
+        "s.png",
+        "--speaker-photo",
+        "p.png",
+        "--title",
+        "GOOD BEATS PERFECT",
+        "--aesthetic",
+        "comic_book",
+        "--vault",
+        str(tmp_path),
+        "--output",
+        str(tmp_path / "thumbnail.png"),
+    ]
+    assert compose_thumbnail.main(base, generator=generator) == 0
+    assert "--expression" not in seen.read_text().splitlines()
+    mood = "disappointment and exasperation"
+    assert (
+        compose_thumbnail.main([*base, "--expression", mood], generator=generator) == 0
+    )
+    argv = seen.read_text().splitlines()
+    assert argv[argv.index("--expression") + 1] == mood
+    capsys.readouterr()
+
+
 def test_compose_thumbnail_fails_when_no_png_is_written(tmp_path, capsys):
     compose_thumbnail = load("compose-thumbnail")
     generator = fake_generator(tmp_path, "print('pretending')\n")

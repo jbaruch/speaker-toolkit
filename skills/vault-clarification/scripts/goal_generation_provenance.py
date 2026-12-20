@@ -37,7 +37,7 @@ from collections.abc import Mapping
 from typing import cast
 
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = pathlib.Path(__file__).resolve().parents[1]
 INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("vault-clarification", "vault-ingress"))

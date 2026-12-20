@@ -60,6 +60,44 @@ def _refused(database: Path, reason_code: str) -> str:
     return payload["error"]
 
 
+def test_python39_host_gets_a_json_refusal(tmp_path):
+    database = tmp_path / "tracking-database.json"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import ast
+from pathlib import Path
+import runpy
+import sys
+import typing
+
+script = sys.argv.pop(1)
+ast.parse(Path(script).read_text(encoding="utf-8"), feature_version=(3, 9))
+sys.version_info = (3, 9, 0, "final", 0)
+del typing.TypeGuard
+runpy.run_path(script, run_name="__main__")
+""",
+            str(SCRIPT),
+            "--database",
+            str(database),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 1
+    assert completed.stdout, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is False
+    assert payload["reason_code"] == "host_interpreter_unsupported"
+    assert payload["handoff"] == "vault-ingress Step 1"
+    assert payload["database"] == str(database)
+    assert "Python 3.10" in payload["error"]
+    assert completed.stderr == f"FAIL: {payload['error']}\n"
+
+
 def test_the_documented_symlinked_locator_resolves_the_configured_interpreter(
     tmp_path,
 ):
@@ -76,6 +114,47 @@ def test_the_documented_symlinked_locator_resolves_the_configured_interpreter(
     # The root is the locator's directory, as the caller spelled it.
     assert payload["vault_root"] == str(link)
     assert len(payload["database_sha256"]) == 64
+
+
+def test_source_video_can_return_the_verified_tracking_database(tmp_path):
+    database = _database(tmp_path, python_path=sys.executable)
+    code, payload, stderr = _resolve(
+        database, "--read-only", "--lane", "source-video", "--include-database"
+    )
+    assert code == 0, stderr
+    assert payload["lane"] == "source-video"
+    assert payload["database"] == str(database)
+    assert payload["tracking_database"] == json.loads(database.read_text())
+
+
+def test_core_returns_the_verified_database_without_media_tools(tmp_path, monkeypatch):
+    database = _database(tmp_path, python_path=sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    code, payload, stderr = _resolve(
+        database, "--read-only", "--lane", "core", "--include-database"
+    )
+
+    assert code == 0, stderr
+    assert payload["lane"] == "core"
+    assert payload["python_path"] == sys.executable
+    assert payload["tracking_database"] == json.loads(database.read_text())
+
+
+def test_core_routes_missing_pyyaml_to_runtime_repair(tmp_path, monkeypatch):
+    database = _database(tmp_path, python_path=sys.executable)
+    (tmp_path / "yaml.py").write_text("raise ImportError('PyYAML absent')\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    code, payload, stderr = _resolve(
+        database, "--read-only", "--lane", "core", "--include-database"
+    )
+
+    assert code == 1
+    assert payload["reason_code"] == "runtime_lane_unavailable"
+    assert payload["handoff"] == "vault-ingress Step 1"
+    assert payload["database"] == str(database)
+    assert "install the toolkit requirements" in stderr
 
 
 @pytest.mark.parametrize("value", [None, "", "   "])

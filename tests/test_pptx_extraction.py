@@ -39,7 +39,7 @@ def _use_in_process_directory_discovery(pptx_extraction, monkeypatch):
 
     def discover(directory, patterns, directory_exclusions, *, deadline):
         assert deadline > 0
-        files, skipped, _started = pptx_extraction._discover_pptx_files(
+        files, skipped, _pruned = pptx_extraction._discover_pptx_files(
             directory,
             patterns,
             directory_exclusions,
@@ -329,8 +329,8 @@ def test_bounded_discovery_rejects_symlinks_and_is_deterministic(
     (root / "linked.pptx").symlink_to(outside)
     (root / "linked-directory").symlink_to(tmp_path, target_is_directory=True)
 
-    first, first_skipped, _started = pptx_extraction._discover_pptx_files(root, [])
-    second, second_skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    first, first_skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
+    second, second_skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
 
     assert [item[1] for item in first] == ["z.pptx", "nested/a.pptx"]
     assert [item[1] for item in second] == ["z.pptx", "nested/a.pptx"]
@@ -370,7 +370,7 @@ def test_directory_exclusion_prunes_before_scandir_and_keeps_authored_default_de
 
     monkeypatch.setattr(pptx_extraction.os, "scandir", guarded_scandir)
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(
         root,
         [],
         [".VENV"],
@@ -393,7 +393,7 @@ def test_excluded_directory_cannot_starve_authored_sibling_at_entry_cap(
     (root / "talk.pptx").write_bytes(b"authored")
     monkeypatch.setattr(pptx_extraction, "_BATCH_MAX_ENTRIES", 1)
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(
         root,
         [],
         [".venv"],
@@ -417,7 +417,7 @@ def test_policy_exclusion_enumeration_has_its_own_closed_cap(
         0,
     )
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(
         root,
         [],
         [".venv"],
@@ -441,7 +441,7 @@ def test_named_exclusion_keeps_symlink_rejection_precedence(
     outside.mkdir()
     (root / ".venv").symlink_to(outside, target_is_directory=True)
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(
         root,
         [],
         [".venv"],
@@ -466,7 +466,7 @@ def test_named_exclusion_keeps_reparse_rejection_precedence(
         lambda value: value.st_ino == excluded_inode,
     )
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(
         root,
         [],
         [".venv"],
@@ -488,10 +488,10 @@ def test_excluded_directories_do_not_consume_directory_budget(
     excluded.mkdir()
     monkeypatch.setattr(pptx_extraction, "_BATCH_MAX_DIRECTORIES", 2)
 
-    _files, exact_skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    _files, exact_skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
     assert exact_skipped == [{"path": ".", "reason": "pptx_batch_directory_limit"}]
 
-    _files, excluded_skipped, _started = pptx_extraction._discover_pptx_files(
+    _files, excluded_skipped, _pruned = pptx_extraction._discover_pptx_files(
         root,
         [],
         [".venv"],
@@ -512,11 +512,11 @@ def test_exact_directory_budget_is_complete_but_one_more_directory_is_partial(
     first.mkdir(parents=True)
     monkeypatch.setattr(pptx_extraction, "_BATCH_MAX_DIRECTORIES", 2)
 
-    _files, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    _files, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
     assert skipped == []
 
     (root / "second").mkdir()
-    _files, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    _files, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
     assert skipped == [{"path": ".", "reason": "pptx_batch_directory_limit"}]
 
 
@@ -530,11 +530,11 @@ def test_depth_budget_marks_only_unvisited_descendants_partial(
     child.mkdir(parents=True)
     monkeypatch.setattr(pptx_extraction, "_BATCH_MAX_DEPTH", 1)
 
-    _files, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    _files, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
     assert skipped == []
 
     (child / "grandchild").mkdir()
-    _files, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    _files, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
     assert skipped == [{"path": "child/grandchild", "reason": "pptx_batch_depth_limit"}]
 
 
@@ -587,7 +587,7 @@ def test_bounded_discovery_rejects_reparse_directory_and_leaf(
         lambda value: value.st_ino in rejected_inodes,
     )
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
 
     assert discovered == []
     assert skipped == [
@@ -766,6 +766,40 @@ def test_directory_manifest_binds_exclusions_and_rejects_descendant_claims(
     assert caught.value.reason_code == "pptx_batch_manifest_invalid"
 
 
+@pytest.mark.parametrize(
+    ("requested", "files", "skipped"),
+    [
+        (False, [], [{"path": "vault", "reason": "pptx_batch_directory_excluded"}]),
+        (True, [], []),
+        (
+            True,
+            [{"path": "vault/deck.pptx"}],
+            [{"path": "vault", "reason": "pptx_batch_directory_excluded"}],
+        ),
+        (
+            True,
+            [],
+            [
+                {"path": "vault", "reason": "pptx_batch_directory_excluded"},
+                {"path": "vault/deck.pptx", "reason": "pptx_batch_skip_pattern"},
+            ],
+        ),
+    ],
+)
+def test_directory_manifest_requires_a_consistent_requested_vault_receipt(
+    pptx_extraction, requested, files, skipped
+):
+    manifest = _directory_manifest(
+        files=files, skipped=skipped, pruned_vault_subtree="vault"
+    )
+    with pytest.raises(pptx_extraction.PptxEvidenceError) as caught:
+        pptx_extraction._decode_directory_manifest(
+            manifest, vault_pruning_requested=requested
+        )
+
+    assert caught.value.reason_code == "pptx_batch_manifest_invalid"
+
+
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="backslash is a path separator rather than a legal filename",
@@ -779,7 +813,7 @@ def test_directory_discovery_deduplicates_collapsed_invalid_path_receipts(
     (root / "one\\bad.pptx").write_bytes(b"one")
     (root / "two\\bad.pptx").write_bytes(b"two")
 
-    files, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    files, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
     manifest = _directory_manifest(
         files=[{"path": relative} for _path, relative in files],
         skipped=skipped,
@@ -795,10 +829,12 @@ def test_directory_discovery_deduplicates_collapsed_invalid_path_receipts(
     )
 
 
+@pytest.mark.parametrize("vault_root", [None, "/vault-alias"])
 def test_directory_owner_never_touches_root_before_authenticated_manifest(
     pptx_extraction,
     monkeypatch,
     capsys,
+    vault_root,
 ):
     root = "/untrusted/root-that-need-not-exist"
     calls = []
@@ -806,18 +842,23 @@ def test_directory_owner_never_touches_root_before_authenticated_manifest(
     def forbidden(*_args, **_kwargs):
         pytest.fail("directory owner touched the filesystem")
 
-    for name in ("lstat", "stat", "is_dir", "is_file", "resolve"):
+    for name in ("lstat", "stat", "is_dir", "is_file", "resolve", "samefile"):
         monkeypatch.setattr(pptx_extraction.Path, name, forbidden)
     monkeypatch.setattr(pptx_extraction.os, "scandir", forbidden)
     monkeypatch.setattr(pptx_extraction.os, "lstat", forbidden)
+    monkeypatch.setattr(pptx_extraction.os.path, "realpath", forbidden)
 
     def authenticated_worker(
         command, operation, generations, payload, limits, **kwargs
     ):
         calls.append((command, operation, generations, payload, limits, kwargs))
-        return SimpleNamespace(
-            payload=_directory_manifest(files=[{"path": "nested/deck.pptx"}])
-        )
+        manifest = _directory_manifest(files=[{"path": "nested/deck.pptx"}])
+        if vault_root is not None:
+            manifest["pruned_vault_subtree"] = "nested/Vault"
+            manifest["skipped"] = [
+                {"path": "nested/Vault", "reason": "pptx_batch_directory_excluded"}
+            ]
+        return SimpleNamespace(payload=manifest)
 
     monkeypatch.setattr(
         pptx_extraction, "run_authenticated_worker", authenticated_worker
@@ -832,7 +873,10 @@ def test_directory_owner_never_touches_root_before_authenticated_manifest(
         },
     )
 
-    assert pptx_extraction.main(["--directory", root, "--no-ocr"]) == 0
+    args = ["--directory", root, "--no-ocr"]
+    if vault_root is not None:
+        args += ["--vault-root", vault_root]
+    assert pptx_extraction.main(args) == 0
 
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -849,6 +893,7 @@ def test_directory_owner_never_touches_root_before_authenticated_manifest(
         "root_path": root,
         "skip_patterns": [],
         "directory_exclusions": [],
+        **({"vault_root": vault_root} if vault_root is not None else {}),
     }
     assert limits.profile_id == "pptx-directory-discovery-v2"
     assert kwargs["schema_generation"] == pptx_extraction.SCHEMA_VERSION
@@ -1089,11 +1134,12 @@ def test_directory_worker_revalidates_root_before_discovery(
 
     observed = {}
 
-    def discover(root, patterns, exclusions):
+    def discover(root, patterns, exclusions, *, vault_root):
         observed["root"] = root
         observed["patterns"] = patterns
         observed["exclusions"] = exclusions
-        return [], [], 0.0
+        observed["vault_root"] = vault_root
+        return [], [], None
 
     monkeypatch.setattr(pptx_extraction, "_discover_pptx_files", discover)
     payload = pptx_extraction._dispatch_directory_worker(
@@ -1103,6 +1149,7 @@ def test_directory_worker_revalidates_root_before_discovery(
                 "root_path": str(tmp_path),
                 "skip_patterns": [],
                 "directory_exclusions": [".venv"],
+                "vault_root": "relative-vault-alias",
             },
         )
     )
@@ -1111,6 +1158,7 @@ def test_directory_worker_revalidates_root_before_discovery(
         "root": str(tmp_path),
         "patterns": [],
         "exclusions": [".venv"],
+        "vault_root": "relative-vault-alias",
     }
     assert payload == _directory_manifest(directory_exclusions=[".venv"])
 
@@ -1319,7 +1367,7 @@ def test_directory_identity_zero_is_reported_instead_of_silently_deduplicated(
         lambda _value: None,
     )
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
 
     assert discovered == []
     assert skipped == [
@@ -1350,7 +1398,7 @@ def test_directory_identity_collision_is_reported_not_silently_omitted(
         colliding_identity,
     )
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
 
     assert discovered == []
     assert skipped == [
@@ -1521,7 +1569,7 @@ def test_directory_entry_budget_stops_before_sorting_unbounded_listing(
     (root / "b.pptx").write_bytes(b"b")
     monkeypatch.setattr(pptx_extraction, "_BATCH_MAX_ENTRIES", 1)
 
-    discovered, skipped, _started = pptx_extraction._discover_pptx_files(root, [])
+    discovered, skipped, _pruned = pptx_extraction._discover_pptx_files(root, [])
 
     assert discovered == []
     assert skipped == [{"path": ".", "reason": "pptx_batch_entry_limit"}]
@@ -2757,6 +2805,70 @@ def _set_background_image(slide, image_path):
     return r_id
 
 
+@pytest.fixture
+def picture_over_background_payload(pptx_extraction, pptx_evidence, tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    background = tmp_path / "background.png"
+    picture = tmp_path / "picture.png"
+    _png_with_text(background, text="BACKGROUND")
+    _png_with_text(picture, text="PICTURE")
+    _set_background_image(slide, background)
+    slide.shapes.add_picture(
+        str(picture), Inches(0), Inches(0), Inches(9), Inches(7.125)
+    )
+    path = tmp_path / "deck.pptx"
+    prs.save(str(path))
+    labels = {picture.read_bytes(): "PICTURE", background.read_bytes(): "BACKGROUND"}
+    extraction = pptx_extraction._extract_pptx_in_process(
+        str(path),
+        ocr_fn=lambda blobs: {
+            "engine": "tesseract",
+            "engine_version": "5.3.0",
+            "result_confidence": 95.0,
+            "recovered_text": labels[blobs[0]],
+        },
+    )
+    return {
+        "schema_version": pptx_evidence.PPTX_ARTIFACT_PROBE_SCHEMA_VERSION,
+        "status": "available",
+        "extraction": extraction,
+    }
+
+
+def test_picture_over_background_validates_both_ocr_channels(
+    pptx_evidence, picture_over_background_payload
+):
+    extraction = pptx_evidence._decode_extraction_worker_payload(
+        picture_over_background_payload, expected_ocr=True
+    )
+    slide = extraction["per_slide_visual"][0]
+    assert slide["ocr_text"] == "PICTURE | BACKGROUND"
+    assert slide["render_required_reasons"] == ["background_image", "large_picture"]
+
+
+def test_picture_over_background_rejects_missing_render_reason(
+    pptx_evidence, picture_over_background_payload, capsys
+):
+    extraction = picture_over_background_payload["extraction"]
+    # Reproduce the worker bug with an internally consistent audit.
+    reasons = ["background_image"]
+    extraction["per_slide_visual"][0]["render_required_reasons"] = reasons
+    fingerprint = extraction["input_fingerprint"]
+    extraction["native_deck_audit"] = pptx_evidence.build_native_deck_audit(
+        source_pptx_sha256=fingerprint["digest"],
+        source_pptx_size_bytes=fingerprint["size_bytes"],
+        slide_count=1,
+        render_required_reasons={1: reasons},
+    )
+    with pytest.raises(pptx_evidence.PptxEvidenceError) as caught:
+        pptx_evidence._decode_extraction_worker_payload(
+            picture_over_background_payload, expected_ocr=True
+        )
+    assert caught.value.reason_code == "pptx_probe_malformed_result"
+    assert "slide 1 render_required_reasons mismatch" in capsys.readouterr().err
+
+
 def test_background_image_blob_is_ocrd_with_distinct_provenance(
     pptx_extraction,
     tmp_path,
@@ -3126,7 +3238,7 @@ def test_versions_and_input_fingerprint_are_stable_and_content_addressed(
     changed = pptx_extraction._extract_pptx_in_process(str(modified), ocr=False)
 
     assert pptx_extraction.SCHEMA_VERSION == 4
-    assert pptx_extraction.PIPELINE_VERSION == "1.5.0"
+    assert pptx_extraction.PIPELINE_VERSION == "1.6.0"
     assert first["schema_version"] == pptx_extraction.SCHEMA_VERSION
     assert first["pipeline_version"] == pptx_extraction.PIPELINE_VERSION
     assert first["input_fingerprint"] == second["input_fingerprint"]
@@ -3584,3 +3696,59 @@ def test_directory_worker_main_preserves_success_output_contract(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "vault_locator", ["direct", "symlink", "case_variant", "relative"]
+)
+def test_directory_cli_prunes_the_nested_vault_and_keeps_siblings(
+    pptx_extraction, tmp_path, capsys, monkeypatch, vault_locator
+):
+    vault = tmp_path / "client" / "vault"
+    for relative in (
+        "client/vault/slides/working.pptx",
+        "client/delivered.pptx",
+        "another/vault/delivered.pptx",
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        make_deck(1).save(path)
+
+    configured_vault = vault
+    if vault_locator == "symlink":
+        configured_vault = tmp_path / "vault-link"
+        configured_vault.symlink_to(vault, target_is_directory=True)
+    elif vault_locator == "case_variant":
+        configured_vault = tmp_path / "CLIENT" / "VAULT"
+        if not configured_vault.is_dir():
+            pytest.skip("requires a case-insensitive filesystem")
+    elif vault_locator == "relative":
+        monkeypatch.chdir(vault)
+        configured_vault = Path(".")
+
+    assert (
+        pptx_extraction.main(
+            [
+                "--directory",
+                str(tmp_path),
+                "--vault-root",
+                str(configured_vault),
+                "--no-ocr",
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["complete"] is True
+    assert {row["pptx_path"] for row in report["results"]} == {
+        "client/delivered.pptx",
+        "another/vault/delivered.pptx",
+    }
+    expected_skips = [
+        {"path": "client/vault", "reason": "pptx_batch_directory_excluded"}
+    ]
+    if vault_locator == "symlink":
+        expected_skips.insert(
+            0, {"path": "vault-link", "reason": "pptx_batch_symlink_rejected"}
+        )
+    assert report["skipped"] == expected_skips

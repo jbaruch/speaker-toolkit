@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills/vault-clarification/SKILL.md"
 HANDOFF = ROOT / "skills/vault-ingress/references/clarification-handoff.md"
 LEDGER_SCHEMA = ROOT / "skills/vault-ingress/references/schemas-obligations.md"
-RESOURCES_RULE = ROOT / "rules/resources-gathering-rules.md"
+RESOURCES_RULE = (
+    ROOT / "skills/presentation-publisher/references/resources-gathering-rules.md"
+)
 CONFIG_SCHEMA = ROOT / "skills/vault-clarification/references/schemas-config.md"
 PROFILE_CONFIG_SCHEMA = ROOT / "skills/vault-profile/references/schemas-config.md"
 
@@ -181,7 +183,7 @@ def test_handoff_invokes_the_skill_with_run_id_in_both_branches() -> None:
     steps = _steps(_read(SKILL))
 
     resumption = _bullet(
-        handoff, "- `complete_clarification_session` —", "- `deliver_end_report`"
+        handoff, "- `complete_clarification_session` —", "- `complete_downstream_steps`"
     )
     acceptance = _bullet(handoff, "- **accepted** —", "- **declined** —")
     for branch in (resumption, acceptance):

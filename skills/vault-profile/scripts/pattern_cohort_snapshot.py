@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from typing import Any, TypedDict
 
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = pathlib.Path(__file__).resolve().parents[1]
 _INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("vault-profile", "vault-ingress")) / "scripts"
@@ -71,6 +71,7 @@ def configured_evidence_freshness_assessor(
     *,
     catalog: Any | None = None,
     local_audio: Mapping[str, str] | None = None,
+    refuse_dataless: bool = False,
 ) -> EvidenceFreshnessAssessor:
     """Bind the shared evidence-freshness check to trusted live source roots.
 
@@ -100,6 +101,7 @@ def configured_evidence_freshness_assessor(
                     source_roots=source_roots,
                     catalog=catalog,
                     video_evidence_assessment=video_evidence_assessment,
+                    refuse_dataless=refuse_dataless,
                 )
             )
         return freshness_cache[identity]

@@ -2672,6 +2672,8 @@ def test_transcript_context_retries_a_concurrent_bundle_replacement(
     def replace_bundle_then_load(
         transcript_path: Path,
         text: str,
+        *,
+        refuse_dataless: bool = False,
     ) -> tuple[dict[str, object] | None, str]:
         nonlocal replacement_count
         if replacement_count == 0:
@@ -2688,7 +2690,7 @@ def test_transcript_context_retries_a_concurrent_bundle_replacement(
                 quality_policy_provenance={"kind": "fixed_default"},
                 force=True,
             )
-        return original_loader(transcript_path, text)
+        return original_loader(transcript_path, text, refuse_dataless=refuse_dataless)
 
     monkeypatch.setattr(
         pattern_evidence,

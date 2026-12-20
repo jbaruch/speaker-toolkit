@@ -1,11 +1,10 @@
 """Guard: skill scripts must never be invoked in a way that needs the exec bit.
 
-`tessl install` strips the executable bit from every script it packages — all 41
-installed `.sh` / `.py` files arrive mode 644 in a consumer install, including
-the 33 that are `100755` in git. So `./scripts/foo.sh` works in this checkout
-and fails only for consumers, which is the same shape as the 0.18.43-0.18.61
-packaging regression: correct in the repo, broken in the package, silent until
-someone else trips on it.
+ACR preserves committed file modes, but an install or copy that drops the
+executable bit still leaves every packaged script mode 644, including the ones
+that are `100755` in git. So `./scripts/foo.sh` works in this checkout and
+fails only for those consumers: correct in the repo, broken after the copy,
+silent until someone else trips on it.
 
 The outcome under test is "no invocation consults the exec bit" — NOT "the
 string `./` never appears". `bash ./scripts/foo.sh` names an interpreter and is
@@ -248,8 +247,8 @@ def _scan_bare(skill_files: list[Path]) -> list[str]:
 def skill_files() -> list[Path]:
     """Every skill doc and skill script — the surfaces a consumer executes."""
     files = _tracked("skills/**/*.md", "skills/*/scripts/*")
-    # .txt files are inert mirrors of the drivers tessl install strips; they are
-    # read and rewritten by ensure-drivers.sh, never executed.
+    # Real .txt content under scripts/ (smoke-test-ops.txt) is data, never
+    # executed, so it is not an invocation surface.
     return [f for f in files if f.suffix != ".txt"]
 
 
@@ -274,9 +273,10 @@ def test_no_exec_bit_dependent_dot_slash_invocations(skill_files: list[Path]) ->
     """`./foo.sh` needs an exec bit the consumer's install does not have."""
     offenders = _scan(skill_files, DOT_SLASH_REFERENCE)
     assert not offenders, (
-        "Scripts executed via a './' path with no interpreter. tessl install "
-        "strips the executable bit, so these work in this checkout and fail "
-        "for consumers. Prefix with `bash` / `python3`.\n" + "\n".join(offenders)
+        "Scripts executed via a './' path with no interpreter. An install or "
+        "copy that drops the executable bit makes these work in this checkout "
+        "and fail for consumers. Prefix with `bash` / `python3`.\n"
+        + "\n".join(offenders)
     )
 
 
@@ -284,9 +284,9 @@ def test_no_exec_bit_dependent_sibling_invocations(skill_files: list[Path]) -> N
     """A `$HERE/foo.sh` execution must be sourced or given an interpreter."""
     offenders = _scan(skill_files, VAR_PATH_REFERENCE)
     assert not offenders, (
-        "Sibling scripts executed directly through a variable path. tessl "
-        'install strips the executable bit; use `source "$HERE/x.sh"` or '
-        '`bash "$HERE/x.sh"`.\n' + "\n".join(offenders)
+        "Sibling scripts executed directly through a variable path. An install "
+        "or copy that drops the executable bit leaves them unrunnable; use "
+        '`source "$HERE/x.sh"` or `bash "$HERE/x.sh"`.\n' + "\n".join(offenders)
     )
 
 
@@ -300,8 +300,8 @@ def test_no_exec_bit_dependent_bare_path_invocations(skill_files: list[Path]) ->
     offenders = _scan_bare(skill_files)
     assert not offenders, (
         "Scripts invoked through a bare repo-relative path with no interpreter. "
-        "tessl install strips the executable bit, so these work in this checkout "
-        "and fail for consumers. Prefix with `bash` / `python3`.\n"
+        "An install or copy that drops the executable bit makes these work in "
+        "this checkout and fail for consumers. Prefix with `bash` / `python3`.\n"
         + "\n".join(offenders)
     )
 

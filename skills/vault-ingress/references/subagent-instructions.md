@@ -24,10 +24,10 @@ what wrote four Python tracebacks into `transcripts/` when the upstream library
 renamed a method, and nothing noticed because nothing validated the output.
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" {youtube_id} \
+"{python_path}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/fetch-transcript.py" \
   --out "{vault_root}/transcripts/{youtube_id}.txt" \
   --existing-source "{talk.transcript_source|unknown}" \
-  [--duration-seconds {seconds}]
+  [--duration-seconds {seconds}] -- "{youtube_id}"
 ```
 
 The script owns the whole chain — caption track first, local Whisper fallback,
@@ -196,7 +196,9 @@ text.
   IDs and builds YouTube URLs, and no script here acquires from another
   provider. Do not hand-place a file to work around that — a talk published
   elsewhere takes the pre-registered lane instead. Register the recording on
-  the talk as `video_local_path` and set `slide_source` from the deck you
+  the talk as `video_local_path` using the
+  [vault-relative registration workflow](bootstrap-and-preflight.md).
+  Set `slide_source` from the deck you
   actually have (`pdf`, `both`, or `pptx`). The bounded video owner validates
   that recording and reports `source_video_artifact_missing` /
   `_unavailable` / `_unreadable` against it, so the check stays a script's,
@@ -747,7 +749,8 @@ Before returning, run the deterministic gate:
 
 Fix every reported error. Do not weaken a catalog ID, polarity, observability,
 evidence, confidence, score, or status error into a prose caveat.
-For newly emitted work, also require the validator report's matching
-`pattern_scoring_generations` entry to have `status: "current"` and an empty
-reasons array. `legacy_unbaselineable` is replay compatibility, not an accepted
-new-work outcome.
+For newly emitted analyses, expect `not_assessed_pre_admission` in the
+validator report's matching `pattern_scoring_generations` entry. If it reports
+`legacy_unbaselineable`, check that the return uses the schema required by the
+claim. The engine reports the final generation during
+[batch persistence](batch-persistence.md).

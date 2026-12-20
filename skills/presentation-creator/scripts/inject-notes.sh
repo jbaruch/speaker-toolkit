@@ -3,7 +3,7 @@
 # (inject-notes.applescript, through PowerPoint's AppleScript object model),
 # retiring inject-speaker-notes.py. Real PowerPoint serializes valid notes OOXML,
 # so the <p:notesMasterIdLst> Keynote-compat patch the python-pptx path needed is
-# no longer required. See rules/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
+# no longer required. See skills/presentation-builder/references/deck-editing-rules.md. macOS + Microsoft PowerPoint only.
 #
 # Run this in the build pipeline AFTER the structural walk + illustrations apply
 # and BEFORE apply-backgrounds.sh (the VBA background pass must be the final write).
@@ -24,7 +24,6 @@ if [[ $# -lt 3 ]]; then
 fi
 BASE="$1"; OUT="$2"; NOTES="$3"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/ensure-drivers.sh"   # restore .applescript/.bas drivers tessl install strips
 source "$HERE/container-stage.sh"  # stage Google-Drive inputs into the container (no Powerbox prompts)
 DRIVER="$HERE/inject-notes.applescript"
 

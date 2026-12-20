@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -162,9 +162,10 @@ def test_the_declared_lookup_resolves_the_plugin_root(tmp_path, layout) -> None:
     if layout == "clone":
         root = REPO_ROOT
     else:
-        root = tmp_path / ".tessl" / "plugins" / "jbaruch" / "speaker-toolkit"
-        for shipped in ("skills", "rules", ".tessl-plugin"):
+        root = tmp_path / "plugins" / "speaker-toolkit"
+        for shipped in ("skills", "rules"):
             shutil.copytree(REPO_ROOT / shipped, root / shipped, symlinks=True)
+        shutil.copy2(REPO_ROOT / "agent-plugin.yaml", root / "agent-plugin.yaml")
     targets = _rooted_targets()
     kinds = {
         "file" if (REPO_ROOT / target).is_file() else "directory" for target in targets
@@ -175,11 +176,13 @@ def test_the_declared_lookup_resolves_the_plugin_root(tmp_path, layout) -> None:
     for skill_md in sorted((root / "skills").glob("*/SKILL.md")):
         resolved = _declared_lookup(skill_md)
         assert resolved == root.resolve(), skill_md
-        manifest = json.loads(
-            (resolved / ".tessl-plugin" / "plugin.json").read_text(encoding="utf-8")
+        manifest = yaml.safe_load(
+            (resolved / "agent-plugin.yaml").read_text(encoding="utf-8")
         )
         assert manifest["name"] == "jbaruch/speaker-toolkit"
-        assert f"skills/{skill_md.parent.name}" in manifest["skills"]
+        assert f"skills/{skill_md.parent.name}" in {
+            entry["path"] for entry in manifest["artifacts"]["skills"]
+        }
         missing = sorted(
             target for target in targets if not (resolved / target).exists()
         )

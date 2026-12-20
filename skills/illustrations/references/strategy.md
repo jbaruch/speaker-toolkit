@@ -43,7 +43,8 @@ Usual + one Mode Match + one Wild Card).
 against one sensible shortlisted model immediately, writes `style-explore/` +
 `rendered.json` + `index.md`, and shows the result — deferring deeper refinement.
 It is the sanctioned way to go fast: it still renders and shows, never silently
-bakes. Mechanically it is a one-style, one-model `candidates.json` fed to the same
+bakes. A poster-theatrical quick default still runs the Step 5 footer
+check before it renders. Mechanically it is a one-style, one-model `candidates.json` fed to the same
 `--style-explore`, so it flows through the same Step 9 gate — no separate path.
 
 **No-profile / summary-only.** When `visual_style_history` is null or absent,
@@ -103,7 +104,7 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
 
 - **Standard overlay** (default) — titles and footers are overlaid at apply time;
   generation reserves a `Safe zone:` per slide (sections 1–7 of
-  `rules/title-overlay-rules.md`).
+  [title-overlay-rules](title-overlay-rules.md)).
 - **Poster-theatrical** — every slide is full-bleed and the title is rendered
   INTO the image, stylized and blended in the deck's own visual vocabulary;
   nothing is overlaid except the QR code. No safe zones. Choose this when the
@@ -112,7 +113,28 @@ formats (e.g., DIAGRAM for technical slides, QUOTE for attributed quotations).
   modes: **model-rendered** (Bleed) bakes it into every image, so exact small
   text may be approximated and need a re-roll or `--edit` touch-up;
   **stamped** (Bleed, stamped footer) leaves it out of generation and stamps it
-  identically after, per Step 9.
+  identically after, per Step 9. Confirm the footer mode with the speaker
+  after they see the Step 8 model-drawn preview.
+
+For poster-theatrical composition, check the captured text before any image
+generation, including the Step 8 exploration grid. Pass the exact proposed
+`style_anchor.embedded_footer` as one argument and the resolved
+`speaker-profile.json` path (`-` when no profile is available). Run it with
+the configured `python_path`, resolved through the tracking database owner
+reader as in [thumbnails.md](thumbnails.md) Pre-Flight item 5; never fall back
+to a PATH interpreter.
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/guardrail-check.py" \
+  --embedded-footer "<captured footer text>" "<speaker-profile.json>"
+```
+
+The check writes no files. Exit 0 reports JSON `status` and `detail`. Surface
+a `WARN` when no requirements are configured. Exit 1 lists missing required
+elements on stderr. Stop, correct the footer with the speaker, and rerun the
+check until it exits 0. A different footer convention belongs in the profile:
+hand it to `Skill(skill: "vault-profile")`, then rerun the check against the
+regenerated profile. Exit 2 indicates invalid inputs. Correct them and rerun before rendering.
 
 ## Step 6: Narrow the Model Shortlist
 
@@ -210,7 +232,14 @@ and model are picked together.
    candidate styles with their per-format anchor paragraphs, and one
    representative slide per format (central to the deck's concept, not the title
    slide, not an edge case; each slide must already have a complete `[STYLE
-   ANCHOR]. <scene description>` Image prompt). Schema:
+   ANCHOR]. <scene description>` Image prompt). For poster grids, set the
+   checked text from Step 5 as `footer` and each candidate's `footer_treatment` to suit its
+   palette, such as deep navy ink on cream paper. The render prefers an existing
+   `style_anchor.embedded_footer` in the outline over `footer`. When the outline
+   already has a `style_anchor` (an adapted or revised outline may carry a stale
+   footer), set that field to the checked text; never remove it, since a stamped
+   footer's `footer_style` requires it. Without an anchor, leave it absent and
+   rely on `footer`. See
    [style-explore-candidates-schema.md](style-explore-candidates-schema.md).
 2. **Render the grid:**
    ```bash
@@ -239,12 +268,13 @@ prompts, aspect-ratio tokens, reserved keywords) into the anchor at the same tim
 
 When the composition is poster-theatrical, also set
 `style_anchor.composition: poster-theatrical`,
-`style_anchor.embedded_footer: <footer text>`, and
+`style_anchor.embedded_footer: <checked footer text from Step 5>`, and
 `style_anchor.text_treatment: <how the baked title renders>` (e.g. "glowing
-hand-script neon on an in-scene surface"). Generation reads these to embed the
-title (and a model-rendered footer, in one fixed editorial style) into each
-image and skip safe zones; apply and deck-build read them to
-leave titles/footers off the slide (QR only). Standard-overlay decks omit all three.
+hand-script neon on an in-scene surface"). Copy the chosen candidate's
+`footer_treatment` and any cap heights into `style_anchor`. Generation embeds the
+title and any model-rendered footer in each image without safe zones. Apply
+and deck-build use the images as backgrounds and add only the QR code as a
+shape. Standard-overlay decks omit these fields.
 
 The anchor owns everything that must stay consistent: the per-format style, the
 `text_treatment`, and the full `embedded_footer`. The per-slide `image_prompt`
@@ -253,12 +283,13 @@ string — never the text styling. `text_overlay: "none"` bakes no title (a
 title-free plate such as a speaker bio) while the footer is still applied,
 model-rendered or stamped; an absent `text_overlay` bakes the slide's `title`.
 Putting the treatment in the anchor is what keeps every baked title consistent
-across the deck. A model-rendered footer uses one fixed editorial style instead,
-and a stamped footer takes its styling from `footer_style`.
+across the deck. `footer_treatment` replaces the default model-rendered footer
+styling. A stamped footer uses `footer_style`. If the footer text changes after Step 5,
+repeat its check before the next render.
 
 An image model rendering the same literal footer still varies its font, size,
 spacing and baseline from slide to slide. To take the footer out of its hands
-(Step 5's "Bleed, stamped footer" choice), also set `style_anchor.footer_style` (fields and defaults:
+(the confirmed "Bleed, stamped footer" choice), also set `style_anchor.footer_style` (fields and defaults:
 `skills/presentation-creator/scripts/outline_schema.py` `FooterStyle`; `{}`
 takes them all). Generation then reserves a quiet strip at the bottom and
 renders no footer, and `{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py`
@@ -266,9 +297,11 @@ stamps `embedded_footer` onto a PNG copy of every poster slide in
 `illustrations/footer-stamped/` with that font and geometry, verifying each
 stamp; `{speaker_toolkit_root}/skills/illustrations/scripts/build-expansion-manifest.py` does the same
 for those slides' build frames in `illustrations/builds/footer-stamped/`.
-Glyphs are drawn without antialiasing, so every footer pixel is identical across
-the deck whatever the scene, and regenerating a slide cannot change it; the
-generated images stay footer-free for edits and builds. A strip too close to
+Glyphs are drawn without antialiasing, so the footer's glyph geometry is
+identical across the deck whatever the scene, and regenerating a slide cannot
+change it. With a fixed `color` every footer pixel is identical; with
+`color: auto` each slide and build frame gets the higher-contrast ink of the
+pair. The generated images stay footer-free for edits and builds. A strip too close to
 the footer colour to read it, or a geometry that would push glyphs off the
 frame, is refused with the fix (`{speaker_toolkit_root}/skills/illustrations/scripts/footer_stamp.py`,
 module docstring). Point `font_path` at a TrueType/OpenType file
@@ -283,7 +316,7 @@ inventories, step strips, numbered stations, exploded diagrams, callouts) out
 of it and in the slide's own `image_prompt`; otherwise the whole deck's
 furniture renders on every slide. This is acute for document-style aesthetics
 (instruction booklet, blueprint, newspaper) where furniture masquerades as a
-style convention. See *Style-Anchor Discipline* in `rules/illustration-rules.md`.
+style convention. See *Style-Anchor Discipline* in [illustration-rules](illustration-rules.md).
 
 Then run the render-before-bake gate and report its one-line verdict:
 

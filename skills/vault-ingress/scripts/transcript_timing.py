@@ -59,6 +59,7 @@ import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable
 
+from artifact_metadata import artifact_content_read
 from transcript_quality import (
     build_quality_policy,
     normalize_duration,
@@ -180,11 +181,14 @@ def transcript_sha256(text: str) -> str:
 
 def transcript_file_sha256(
     transcript_path: str | os.PathLike[str],
+    *,
+    refuse_dataless: bool = False,
 ) -> tuple[str | None, str]:
     """Hash exact on-disk bytes without newline or decoding normalization."""
     path = Path(transcript_path)
     try:
-        raw = path.read_bytes()
+        with artifact_content_read(path, refuse_dataless=refuse_dataless):
+            raw = path.read_bytes()
     except FileNotFoundError:
         return None, f"transcript artifact is missing: {path}"
     except OSError as exc:
@@ -976,12 +980,16 @@ def _build_quality_receipt(
 
 
 def load_verified_quality_receipt(
-    transcript_path: str | os.PathLike[str], _text: str
+    transcript_path: str | os.PathLike[str],
+    _text: str,
+    *,
+    refuse_dataless: bool = False,
 ) -> tuple[dict[str, object] | None, str]:
     """Read policy plus provenance iff the receipt matches the exact text."""
     receipt_path = quality_sidecar_path(transcript_path)
     try:
-        payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+        with artifact_content_read(receipt_path, refuse_dataless=refuse_dataless):
+            payload = json.loads(receipt_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, f"transcript quality sidecar is missing: {receipt_path}"
     except OSError as exc:
@@ -998,7 +1006,9 @@ def load_verified_quality_receipt(
         return None, (
             f"transcript quality sidecar {receipt_path} has unsupported schema"
         )
-    transcript_digest, digest_reason = transcript_file_sha256(transcript_path)
+    transcript_digest, digest_reason = transcript_file_sha256(
+        transcript_path, refuse_dataless=refuse_dataless
+    )
     if transcript_digest is None:
         return None, digest_reason
     if payload.get("transcript_sha256") != transcript_digest:
@@ -1051,9 +1061,12 @@ def load_verified_transcript_source(
     owner_video_id: str | None = None,
     owner_media_sha256: str | None = None,
     owner_duration_seconds: int | float | None = None,
+    refuse_dataless: bool = False,
 ) -> tuple[str | None, str]:
     """Return acquisition provenance only when the recorded owner agrees."""
-    payload, reason = _load_verified_timing_receipt(transcript_path)
+    payload, reason = _load_verified_timing_receipt(
+        transcript_path, refuse_dataless=refuse_dataless
+    )
     if payload is None:
         return None, reason
     owner_ok, owner_reason = _timing_owner_matches(
@@ -1073,10 +1086,11 @@ def derive_youtube_transcript_source(
     *,
     owner_video_id: str | None,
     owner_duration_seconds: int | float | None,
+    refuse_dataless: bool = False,
 ) -> str | None:
     """The provenance a fetcher's receipt establishes for a talk that recorded none.
 
-    Absent-only, per `rules/transcript-fetch-authority.md`: a YouTube caption or
+    Absent-only, per `skills/vault-ingress/references/transcript-fetch-authority.md`: a YouTube caption or
     Whisper receipt bound to the transcript's exact bytes establishes the source it
     names when it passes the same owner check that confirms recorded provenance,
     so the talk's own video ID and its trusted provider duration are both required.
@@ -1085,7 +1099,9 @@ def derive_youtube_transcript_source(
     """
     if owner_video_id is None:
         return None
-    payload, _reason = _load_verified_timing_receipt(transcript_path)
+    payload, _reason = _load_verified_timing_receipt(
+        transcript_path, refuse_dataless=refuse_dataless
+    )
     if payload is None:
         return None
     provenance = payload["provenance"]
@@ -1115,6 +1131,7 @@ def load_verified_segments(
     owner_video_id: str | None = None,
     owner_media_sha256: str | None = None,
     owner_duration_seconds: int | float | None = None,
+    refuse_dataless: bool = False,
 ) -> tuple[list[dict[str, object]], str]:
     """Load timing iff schema, text, source artifact, and owner are current.
 
@@ -1122,7 +1139,9 @@ def load_verified_segments(
     ``reason`` states whether timing is absent, stale, malformed, or simply
     unavailable from the source.
     """
-    payload, reason = _load_verified_timing_receipt(transcript_path)
+    payload, reason = _load_verified_timing_receipt(
+        transcript_path, refuse_dataless=refuse_dataless
+    )
     if payload is None:
         return [], reason
     owner_ok, owner_reason = _timing_owner_matches(
@@ -1148,13 +1167,17 @@ def load_verified_segments(
 
 def verified_timing_local_media_sha256(
     transcript_path: str | os.PathLike[str],
+    *,
+    refuse_dataless: bool = False,
 ) -> str | None:
     """The media digest a valid local-Whisper timing receipt names, else None.
 
     Readers use it to pick which owner-bound local medium the timing binds; the
     full owner check still runs afterwards through ``load_verified_segments``.
     """
-    payload, _reason = _load_verified_timing_receipt(transcript_path)
+    payload, _reason = _load_verified_timing_receipt(
+        transcript_path, refuse_dataless=refuse_dataless
+    )
     provenance = payload.get("provenance") if payload is not None else None
     if not isinstance(provenance, dict):
         return None
@@ -1166,11 +1189,14 @@ def verified_timing_local_media_sha256(
 
 def _load_verified_timing_receipt(
     transcript_path: str | os.PathLike[str],
+    *,
+    refuse_dataless: bool = False,
 ) -> tuple[dict[str, object] | None, str]:
     """Load one exact schema-v2 timing receipt and validate its artifact."""
     timing_path = sidecar_path(transcript_path)
     try:
-        payload = json.loads(timing_path.read_text(encoding="utf-8"))
+        with artifact_content_read(timing_path, refuse_dataless=refuse_dataless):
+            payload = json.loads(timing_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, f"timed transcript sidecar is missing: {timing_path}"
     except OSError as exc:
@@ -1196,7 +1222,8 @@ def _load_verified_timing_receipt(
         )
     transcript = Path(transcript_path)
     try:
-        transcript_bytes = transcript.read_bytes()
+        with artifact_content_read(transcript, refuse_dataless=refuse_dataless):
+            transcript_bytes = transcript.read_bytes()
     except FileNotFoundError:
         return None, f"transcript artifact is missing: {transcript}"
     except OSError as exc:
@@ -1251,7 +1278,12 @@ def _load_verified_timing_receipt(
         except ValueError as exc:
             return None, f"VTT timing source artifact is unsafe: {exc}"
         try:
-            artifact_digest = hashlib.sha256(resolved_artifact.read_bytes()).hexdigest()
+            with artifact_content_read(
+                resolved_artifact, refuse_dataless=refuse_dataless
+            ):
+                artifact_digest = hashlib.sha256(
+                    resolved_artifact.read_bytes()
+                ).hexdigest()
         except OSError as exc:
             return None, (
                 f"cannot read VTT timing source artifact {resolved_artifact}: {exc}"

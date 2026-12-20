@@ -19,19 +19,14 @@ Side effects, stated plainly rather than as a blanket "read-only" claim:
 
   * Never touches a deck, a template, the macro container, or PowerPoint's state.
     It opens no document, saves no document, and never launches PowerPoint.
-  * DOES restore missing drivers into the PLUGIN's own scripts directory, via
-    sync-deck-drivers.py materialize — the same install-restore every `.sh`
-    wrapper performs. This runs in --offline mode too. Without it a fresh
-    `tessl install` (mirrors, no sources) reads as ten orphan mirrors and a valid
-    installation is told to reinstall itself. Existing drivers are never
-    overwritten, so an in-progress edit in a dev checkout is safe.
+  * Driver checks are read-only, in --offline mode too. A missing or stale driver
+    is reported, never repaired.
 
 Usage:
     deckops-doctor.py --vault-root <path> [--offline]
 
     --offline   skip the live PowerPoint probe (answers 1 and 2 only). Use in
-                CI, or when PowerPoint must not be disturbed. Driver restoration
-                still runs — see Side effects.
+                CI, or when PowerPoint must not be disturbed.
 
 Stdout: one JSON object (see STATUSES). Stderr: an actionable line when the
 status is not `ok`. Exit 0 whenever a verdict was reached — "setup required" is a
@@ -41,7 +36,7 @@ reached: an unusable vault root, or a probe that failed outright (`probe_failed`
 on usage error.
 
 The live probe drives PowerPoint, so it is manual-validation-only per
-rules/deck-editing-rules.md; every deterministic part here (path derivation,
+skills/presentation-builder/references/deck-editing-rules.md; every deterministic part here (path derivation,
 probe-output parsing, verdict) is unit-tested in tests/test_deckops_doctor.py.
 """
 
@@ -81,8 +76,8 @@ sync_deck_drivers = _load_sibling("sync_deck_drivers", "sync-deck-drivers.py")
 
 # Where the macro container and the importable .bas live, relative to the vault
 # root. A stable per-machine location OUTSIDE the plugin tree on purpose: an
-# installed plugin sits under a hidden `.tessl/` directory, which PowerPoint's
-# VBA-editor Import panel will not show.
+# installed plugin sits under a hidden install directory such as `.claude/skills/`,
+# which PowerPoint's VBA-editor Import panel will not show.
 CONTAINER_DIRNAME = ".deckops"
 CONTAINER_NAME = "DeckOps.pptm"
 
@@ -140,14 +135,23 @@ STATUSES = {
         "build can run on this host."
     ),
     "driver_drift": (
-        "The deck drivers do not match their committed mirrors — read "
-        "`drivers.problems`. A driver left stale by a plugin update is refreshed "
-        "with `sync-deck-drivers.py materialize --force`; a mirror left behind by "
-        "a dev-tree edit, with `sync-deck-drivers.py mirror`."
+        "The deck driver is missing or its content stamp is stale — read "
+        "`drivers.problems`. Reinstall the plugin; after a dev-tree edit of "
+        "RunDeckOps.bas, run `sync-deck-drivers.py stamp`."
     ),
     "setup_required": (
         "First-time setup has not been done on this machine — walk the user "
         "through skills/presentation-builder/references/deck-editing-setup.md (all steps)."
+    ),
+    # PowerPoint closed and nothing at the canonical path: a closed PowerPoint
+    # names no open container, so first use and a container kept elsewhere look
+    # the same, and the message carries both.
+    "container_not_found": (
+        "PowerPoint is not running and there is no DeckOps.pptm at {container} — "
+        "ask the user whether they keep one elsewhere. If they do, have them open "
+        "it, keep it open for the whole build, and re-run; if not, walk them "
+        "through skills/presentation-builder/references/deck-editing-setup.md "
+        "(all steps)."
     ),
     "powerpoint_not_running": (
         "PowerPoint is not running — ask the user to open {container} and keep it "
@@ -324,10 +328,12 @@ def verdict(
         # sits — a user whose DeckOps.pptm predates the canonical path is set up,
         # not unconfigured. `container.canonical_mismatch` reports the difference.
         return "ok" if probe.get("stamp", "") == expected_stamp else "macro_stale"
+    if state == "not_running":
+        # A closed PowerPoint reports no open container, so an empty canonical
+        # path proves nothing about setup: the container may live elsewhere.
+        return "powerpoint_not_running" if container_exists else "container_not_found"
     if not container_exists and not probe.get("container"):
         return "setup_required"
-    if state == "not_running":
-        return "powerpoint_not_running"
     if container_holds_old_module and probe.get("container"):
         # Only when PowerPoint actually HAS the container open does "the macro did
         # not answer" point at the module rather than at the file being closed.
@@ -340,30 +346,17 @@ def verdict(
 def diagnose(vault_root: Path, scripts_dir: Path, offline: bool, platform: str) -> dict:
     paths = container_paths(vault_root)
 
-    # Restore before judging. A fresh `tessl install` lands the .txt mirrors and
-    # none of their sources, which check() reads as ten orphan mirrors — a valid
-    # installation told to reinstall itself. Materializing first is the supported
-    # recovery, so try it before reporting drift (error-handling: Graceful Fallback).
-    materialized = [p.name for p in sync_deck_drivers.materialize(scripts_dir)]
     driver_problems = sync_deck_drivers.check(scripts_dir)
 
     src = scripts_dir / sync_deck_drivers.STAMP_DRIVER
-    mirror = src.with_name(src.name + sync_deck_drivers.MIRROR_SUFFIX)
-    stamp_src = src if src.exists() else mirror
     expected_stamp = ""
-    if stamp_src.exists():
+    if src.exists():
         try:
             expected_stamp = sync_deck_drivers.read_stamp(
-                stamp_src.read_text(encoding="utf-8")
+                src.read_text(encoding="utf-8")
             )
-        except ValueError as e:
-            # check() validates the real driver's stamp, not an orphan mirror.
-            if stamp_src == mirror:
-                driver_problems = driver_problems + [str(e)]
-    else:
-        driver_problems = driver_problems + [
-            f"neither {src.name} nor its mirror is present — reinstall the plugin"
-        ]
+        except ValueError:
+            pass  # check() already reported the unreadable stamp
 
     probe = None if (offline or platform != "darwin") else run_probe(scripts_dir)
     open_path = (probe or {}).get("container", "")
@@ -395,6 +388,11 @@ def diagnose(vault_root: Path, scripts_dir: Path, offline: bool, platform: str) 
         "container": {
             "canonical_path": str(paths["container"]),
             "exists": paths["container"].is_file(),
+            # A link whose target does not resolve. Synced folders such as Google
+            # Drive store symlinks with an empty target, so a link placed there
+            # to relocate the container never works.
+            "broken_link": paths["container"].is_symlink()
+            and not paths["container"].exists(),
             "open_path": open_path,
             "canonical_mismatch": bool(open_path)
             and open_path != str(paths["container"]),
@@ -412,7 +410,7 @@ def diagnose(vault_root: Path, scripts_dir: Path, offline: bool, platform: str) 
                 and import_source.read_bytes() == src.read_bytes()
             ),
         },
-        "drivers": {"materialized": materialized, "problems": driver_problems},
+        "drivers": {"problems": driver_problems},
         "live": probe if probe is not None else {"state": "skipped"},
     }
     # Name the container the user actually has open, when there is one — telling

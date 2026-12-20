@@ -39,7 +39,7 @@ For each return (matched to a talk by `filename`) it:
      record, so an older return cannot roll an intentional requeue backward.
 
 It does NOT touch rhetoric-style-summary.md or the analysis files — those are
-written elsewhere in Step 4/Step 5. It owns only the tracking-DB merge.
+written elsewhere in Step 4/Step 6. It owns only the tracking-DB merge.
 
 Usage:
     persist-results.py <tracking-database.json> <batch-returns.json>

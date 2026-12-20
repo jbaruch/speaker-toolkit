@@ -9,7 +9,7 @@ Reads ``<out_dir>/<id>.mp4`` and the intermediates ``render-short.py`` left in
 streams (H.264 1080x1920 yuv420p, AAC 48 kHz, the planned duration), a clean
 full decode, integrated loudness and true peak, a caption highlight that moves
 from word to word, each planned deck page on screen after its change, and the
-QR card decoding to ``qr_url`` (Apple Vision, ``vision.swift.txt``). It also
+QR card decoding to ``qr_url`` (Apple Vision, ``vision.swift``). It also
 writes ``<work_dir>/<id>/review.jpg``, six frames for the agent to look at.
 
 Stdout: ``{"ok", "clip", "checks", "failures", "review"}``. Exit 0 when every

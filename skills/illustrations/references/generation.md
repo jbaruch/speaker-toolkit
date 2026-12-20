@@ -1,8 +1,20 @@
 # Deck Illustration Generation — Detail
 
-Reference for Step 4 (deck illustrations) and Step 6 (apply to deck) in
-`SKILL.md`. The `illustration-rules` and `title-overlay-rules` steering rules
-are auto-loaded — apply them, don't restate them.
+Reference for Step 10 (deck illustrations) and Step 12 (apply to deck) in
+`SKILL.md`. First read [illustration-rules](illustration-rules.md) and [title-overlay-rules](title-overlay-rules.md) in full.
+
+## Runtime Preflight
+
+Set `host_python` to an absolute Python 3.10+ interpreter path and run the
+[shared runtime resolver](../../presentation-creator/references/runtime-and-context.md#resolve-the-runtime):
+
+```bash
+"{host_python}" "{speaker_toolkit_root}/skills/shownotes-publisher/scripts/resolve-runtime.py" --read-only --lane outline
+```
+
+On exit 0, use `python_path` from the JSON result for every toolkit Python
+command in Steps 10–13 and their references. On refusal, follow the shared runtime
+resolver's repair instructions before generating.
 
 ## Setup
 
@@ -47,11 +59,24 @@ Before generating, ensure:
 ## Slide Selection Modes
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml remaining
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml remaining
 ```
 
 `remaining` skips slides whose images already exist; `all` regenerates every
 slide; specific slides can be passed as `2 5 9` or a range `2-10`.
+
+Gemini renders and edits, including build steps, request the slide format's
+aspect ratio. Full slides use 16:9 and portrait `IMG+TXT` images use 2:3.
+Nano Banana 3 and Gemini 3 Pro Image request 2K by default. Use that default
+and pass `--image-size 4K` only when the speaker asks. The flag accepts
+`1K`, `2K`, or `4K` and overrides the model's registered default. Other models
+send Gemini no size unless the flag is given. API size rejections surface as
+render errors.
+
+Build edits reuse the base image's saved Gemini aspect ratio and size. For
+older or imported images without matching request metadata, use the same
+outline format and `--image-size` setting used for the base. Masked build edits
+are composited at the source frame's dimensions.
 
 ## Model & Style Selection
 
@@ -63,11 +88,39 @@ grid) — see [strategy.md](strategy.md) Sub-steps 3 and 5.
 slide's prompt across the cached `COMPARE_MODELS` roster.
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --compare 2
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml --compare 2
 ```
 
 Output lands in `illustrations/model-comparison/`. The roster, vendor aliases,
 and per-model attributes live in `skills/illustrations/scripts/model_registry.py`.
+
+## Per-Slide Illustration Brief
+
+- Let the title and one to three dominant elements carry the argument at first
+  glance. Reward a second look with small text or visual detail in the style's
+  idiom.
+- Put humour on the things carrying the argument, never on decorative extras
+  unrelated to it. Use their natural text carriers. In styles without text
+  carriers, use humour visually or not at all.
+- Write the requested text verbatim in the slide brief. Declare scene labels
+  as `labels` entries with `object` and `text` in `outline.yaml`. End
+  `image_prompt` with a tone cue in the deck's register, such as “Warm, wry.”
+  Never explain a joke, label it as a joke, or cap the humour with instructions
+  like “no other jokes.”
+- Welcome unrequested detail that fits the style. Flag it only if it competes
+  with the title or contradicts the slide. To permit additional small text,
+  set a positive integer `label_licence`. It applies only to existing things
+  in that scene, outside the title.
+
+## Deck Style References
+
+Put approved hero slide paths in `style_anchor.style_references` (outline
+schema 4). These images guide style, paper, recurring characters, and the
+model-drawn footer. Keep per-slide briefs short. Paths follow the same directory,
+file, and API lane rules as likeness references below. Generation and comparison
+attach the hero images after any likeness photos and label the two groups in
+the prompt. Build, edit, and fix already have the rendered frame as input.
+The exploration grid renders its candidate styles without deck references.
 
 ## Likeness References
 
@@ -101,7 +154,7 @@ or misnamed photo.
 Re-render one slide as a new version, leaving the current image in place:
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml -v 2
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml -v 2
 ```
 
 Providers and lanes:
@@ -119,9 +172,42 @@ The prompt gains a `LIKENESS REFERENCE` note after the safe-zone or poster
 directives: the photos guide facial likeness only, the scene decides pose,
 clothing and props, everything renders in the slide's style anchor medium, and
 the photo is never pasted in. It is graphic-composition framing per
-`thumbnail-generation-rules` §6. Poster-theatrical slides keep their embedded
+[thumbnail-generation-rules](thumbnail-generation-rules.md) §6. Poster-theatrical slides keep their embedded
 title and footer directives. Put the hat, glasses and other signature items in
 the `image_prompt` too; the photo alone does not decide clothing.
+
+## Post-Render Text Check
+
+Run this review after generating deck illustrations and before applying them.
+It requires macOS and Swift.
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/check-illustration-text.py" outline.yaml
+```
+
+The default inputs are the base illustrations next to the outline. To review
+specific images or versioned fixes, pass their paths after `outline.yaml` and
+recheck the chosen base images before applying them. For a corner marking,
+declare its text as a label or in the footer. The checker covers the illustration
+layer. Review title overlays and intermediate build frames visually.
+
+Stdout is a JSON array with `slide`, `image`, `misses`, `extras`, and
+`licensed` per reviewed image. `misses` lists declarations with missing words.
+`extras` and `licensed` show undeclared words grouped by OCR line, with the
+text licence applied to those groups. Compare the report with the image and
+the author's intent before choosing a correction. OCR can miss or misread
+stylized text and cannot verify placement or size. If a footer is stamped during
+deck application, the checker uses a temporary preview and leaves the
+illustration intact.
+
+- Exit `0` means the check completed without text differences.
+- Exit `1` means at least one image has a miss or extra.
+- Exit `2` means the check could not complete. Read stderr and any per-image
+  `error` fields. If the host lacks Apple Vision or Swift, report that OCR was
+  unavailable and inspect the illustrations with the author.
+
+See [Illustration OCR Validation Authority](illustration-ocr-validation-authority.md)
+for the macOS validation procedure.
 
 ## Edit / Fix / Versioned Generation
 
@@ -130,6 +216,11 @@ the `image_prompt` too; the photo alone does not decide clothing.
 | `--edit N "<prompt>"` | Removing content from an existing image | `slide-NN-vM.ext` |
 | `--fix N "<prompt>"` | Iterating on a near-perfect image (90%+ correct) | `slide-NN-vM.ext` (next version) |
 | `-v 2 5 9` | Generate without overwriting the base image | `slide-NN-vM.ext` |
+
+`--edit` and `--fix` start from the promoted base image `slide-NN.ext`, the
+same one `--build` uses, even when newer `-vM` experiments exist; the script
+names those on stderr. To work on an experiment instead, pass
+`--from PATH` (for example `--from illustrations/slide-05-v2.jpg`).
 
 `--edit` and `--fix` auto-append the safety suffixes (`DO NOT add any new
 elements`, `Let background continue naturally`). The explicit preservation
@@ -168,19 +259,30 @@ positioning:
 └── <style-slug>/<format>/<model>.<ext>
 ```
 
+The illustrations generator owns the Gemini geometry receipt at
+`illustrations/.<base-image-filename>.gemini-geometry.json`. After writing a
+generated Gemini base image, it writes a JSON object with integer
+`schema_version` set to `1`, the base image's hex `sha256`, and `geometry`
+as `[aspect_ratio, image_size]` with a string aspect ratio and a string size
+or `null` for the provider default. Later `--build` edits reuse the request
+geometry when the receipt version is supported and the image hash matches.
+You can safely delete the receipt. With no usable receipt, builds use the
+outline format and `--image-size` (or the model default). Unversioned,
+unsupported, or malformed receipts emit a warning naming the file.
+
 ## Title Safe Zone
 
 The `Safe zone:` line in each FULL slide block tells the script to append a
 `TITLE SAFE ZONE` directive to the prompt before generation. Five zones are
 supported: `upper_third`, `middle_third`, `lower_third`, `left_half`,
 `right_half`. See [skills/illustrations/references/title-placement.md](title-placement.md)
-for the outline schema and [`rules/title-overlay-rules.md`](../../../rules/title-overlay-rules.md)
-for the full policy (auto-loaded).
+for the outline schema and [title-overlay-rules](title-overlay-rules.md)
+for the full policy.
 
 ## Apply to Deck
 
 ```bash
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
   deck.pptx illustrations/ outline.yaml \
   --out deck-with-titles.pptx \
   --scrim-color 100903 --scrim-alpha 47553   # omit for plain 45% black
@@ -199,8 +301,21 @@ The script:
    `builds:` block.
 
 Then set the FULL-slide backgrounds via the real PowerPoint app, so each
-illustration becomes the slide BACKGROUND FILL (covered by the layout's
-halftone-dot overlay) and survives — a python-pptx round-trip would drop it.
+illustration becomes the slide BACKGROUND FILL and survives — a python-pptx
+round-trip would drop it. The template halftone stays hidden unless you pass
+`--layout-graphics show`. This requires a standard deck with at least one slide
+with `safe_zone`, a non-empty `image_prompt`, and no builds.
+
+`apply-illustrations-to-deck.py` owns and writes the backgrounds manifest.
+Version 1 contains the integer `schema_version: 1`, explicit
+`layout_graphics` (`hide` by default or `show`), and a `backgrounds` object
+mapping 1-based slide numbers to absolute image paths.
+`backgrounds-manifest-to-spec.py` reads version 1 and legacy unversioned
+manifests. Legacy manifests with no `layout_graphics` keep the layout graphics
+visible. An explicit setting is honored on either version. The reader exits 1
+for any other schema version. Regenerate the manifest with
+`apply-illustrations-to-deck.py --backgrounds-out` from the reader's toolkit release.
+
 Run this as the FINAL write of the build, AFTER speaker notes are injected:
 
 ```bash
@@ -210,9 +325,9 @@ bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/apply-backgroun
   deck-bg-src.pptx deck-final.pptx deck-with-titles.backgrounds.json
 ```
 
-macOS + Microsoft PowerPoint only; see [`rules/deck-editing-rules.md`](../../../rules/deck-editing-rules.md).
+macOS + Microsoft PowerPoint only; see [deck-editing-rules](../../presentation-builder/references/deck-editing-rules.md).
 
-If no scrim color is supplied, run `python3 "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
+If no scrim color is supplied, run `"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/`
 first to sample a deck-tuned color. For warm or cool styled decks, the
 sampled color reads as "deeper shadow in the same style" instead of a flat
 black film.

@@ -6,7 +6,7 @@ its destination skill's bootstrap; forwarding alone needs no vault load.
 
 ## Resolve the runtime
 
-Set `host_python` to the host's explicit absolute Python interpreter. The resolver
+Set `host_python` to the absolute path of a Python 3.10 or later interpreter. The resolver
 is stdlib-only; it is the only toolkit command run under the host interpreter.
 
 ```bash
@@ -30,6 +30,8 @@ The resolver composes strict owner reads under the host and configured
 interpreters and requires matching bytes/generation. Its module docstring owns
 the status, runtime-probe and failure contracts. It never migrates the database.
 
+On `host_interpreter_unsupported`, select a supported absolute `host_python`
+and rerun against the same database.
 On `database_generation_conflict` or `database_mismatch`, repeat discovery once.
 For other failures, invoke `Skill(skill: "vault-ingress")` with repair-only
 `runtime_repair: {reason_code, lane, database}` from the refusal, using the selected

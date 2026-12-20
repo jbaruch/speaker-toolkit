@@ -38,7 +38,7 @@ STATUS_SKIP = "SKIP"
 MAX_PASS_MEDIUM = 2
 MIN_FAIL_HIGH = 4
 
-INSTALL_HINT = "tessl install jbaruch/blog-writer"
+INSTALL_HINT = "acr install github:jbaruch/blog-writer"
 
 
 def classify(high: int, medium: int) -> str:

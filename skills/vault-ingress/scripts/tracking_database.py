@@ -28,10 +28,18 @@ from pptx_discovery_contract import (
     PptxDiscoveryContractError,
     validate_pptx_directory_exclusions,
 )
-from pptx_talk_identity import unassessed_legacy_binding
+from pptx_talk_identity import (
+    ARTIFACT_ROLES,
+    ROLE_COPY,
+    ROLE_DELIVERY,
+    unassessed_legacy_binding,
+)
 from source_alias_contract import SourceAliasError, validate_alias_database
 from source_identity_matching import parse_catalog_date, upload_predates_catalog
 
+
+# Plan v2 adds duplicate-group pointer clears to sever_pptx_talk_binding.
+MUTATION_PLAN_SCHEMA_VERSION = 2
 
 LEGACY_TRACKING_DATABASE_SCHEMA_VERSION = 0
 # The root shape before the `markdown_decks` collection (#318). A top-level key
@@ -48,7 +56,10 @@ PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION = 3
 # The root shape before the `local_audio` collection (#485), for the same reason
 # as the three above: a top-level key is part of the ROOT record's shape.
 PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION = 4
-TRACKING_DATABASE_SCHEMA_VERSION = 5
+PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION = 5
+TRACKING_DATABASE_SCHEMA_VERSION = 6
+PPTX_ATTESTATION_RECORD_SCHEMA_VERSION = 1
+PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION = 2
 LEGACY_TALK_RECORD_SCHEMA_VERSION = 1
 FLAT_SCORE_TALK_RECORD_SCHEMA_VERSION = 5
 # The generation before the owner-reviewed title-equivalence ledger (#333).
@@ -83,9 +94,10 @@ CLARIFICATION_COUNTED_RUNS_FIELD = "clarification_counted_runs"
 # The run obligations ledger beside the database, owned by run-obligations.py.
 # The count mutation reads it to bind a count to the session it counts.
 OBLIGATIONS_LEDGER_FILENAME = "ingress-obligations.json"
-# A session upgraded from run-record schema 2, whose Step 9 advanced the counter
-# before recording the session, may or may not be counted already: "unknown"
-# until reconciled to "counted" or "uncounted". Absent on schema-3 sessions.
+# A session upgraded from run-record schema 2, whose clarification handoff
+# advanced the counter before recording the session, may or may not be counted
+# already: "unknown" until reconciled to "counted" or "uncounted". Absent on
+# schema-3 sessions.
 LEGACY_COUNT_FIELD = "legacy_count"
 LEGACY_COUNT_UNKNOWN = "unknown"
 LEGACY_COUNT_COUNTED = "counted"
@@ -96,6 +108,7 @@ LEGACY_COUNT_STATES = frozenset(
 LEGACY_PPTX_CATALOG_RECORD_SCHEMA_VERSION = 1
 PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION = 2
 PPTX_CATALOG_RECORD_SCHEMA_VERSION = 3
+PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION = 4
 LEGACY_QR_CODE_RECORD_SCHEMA_VERSION = 1
 QR_CODE_RECORD_SCHEMA_VERSION = 2
 RESOURCE_RECORD_SCHEMA_VERSION = 1
@@ -151,6 +164,7 @@ READABLE_TRACKING_DATABASE_SCHEMA_VERSIONS = frozenset(
         PRE_SOURCE_ALIASES_TRACKING_DATABASE_SCHEMA_VERSION,
         PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION,
         PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION,
+        PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION,
         TRACKING_DATABASE_SCHEMA_VERSION,
     }
 )
@@ -193,6 +207,7 @@ PPTX_CATALOG_V2_REQUIRED_FIELDS = PPTX_CATALOG_REQUIRED_FIELDS | {"visual_eviden
 PPTX_CATALOG_V3_REQUIRED_FIELDS = PPTX_CATALOG_V2_REQUIRED_FIELDS | {
     "identity_assessment"
 }
+PPTX_COPY_CATALOG_REQUIRED_FIELDS = PPTX_CATALOG_V3_REQUIRED_FIELDS | {"artifact_role"}
 PPTX_IDENTITY_ASSESSMENT_REQUIRED_FIELDS = frozenset(
     {
         "schema_version",
@@ -200,20 +215,22 @@ PPTX_IDENTITY_ASSESSMENT_REQUIRED_FIELDS = frozenset(
         "verdict",
         "artifact_role",
         "selected_talk_filename",
+        "evidence_talk_filename",
         "reason_codes",
+        "source_identity",
         # The assessor always emits its candidate table, and it is the only
         # record of what the other talks scored. Accepting an assessment without
         # it would persist a verdict nobody can re-examine.
         "candidates",
     }
 )
-# Both versions bind a visual claim to the extractor generation that produced
-# it, so both classify. They differ only in whether the talk binding is proven,
-# which is an identity question, not a currency one.
+# These versions all bind the visual claim to an extractor generation.
+# The catalog role and talk proof are checked separately from receipt currency.
 _EVIDENCE_BOUND_PPTX_CATALOG_SCHEMA_VERSIONS = frozenset(
     {
         PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION,
         PPTX_CATALOG_RECORD_SCHEMA_VERSION,
+        PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION,
     }
 )
 PPTX_VISUAL_EVIDENCE_REQUIRED_FIELDS = frozenset(
@@ -719,6 +736,22 @@ def validate_pptx_visual_evidence(value: object, label: str) -> bool:
     return succeeded
 
 
+def validate_pptx_visual_fields(record: Mapping[str, object], label: str) -> None:
+    """Validate the receipt and its success flag for a catalog write."""
+    visual_extracted = record["visual_extracted"]
+    if type(visual_extracted) is not bool:
+        raise TrackingDatabaseError(f"{label}.visual_extracted must be boolean")
+    succeeded = validate_pptx_visual_evidence(
+        record["visual_evidence"], f"{label}.visual_evidence"
+    )
+    if visual_extracted != succeeded:
+        raise TrackingDatabaseError(
+            f"{label}.visual_extracted must mirror whether "
+            f"visual_evidence records a succeeded extraction ({succeeded!r}), "
+            f"got {visual_extracted!r}"
+        )
+
+
 def classify_pptx_visual_evidence(
     record: Mapping[str, object],
     *,
@@ -763,8 +796,9 @@ def classify_pptx_visual_evidence(
         raise TrackingDatabaseError(
             f"pptx_catalog record schema_version {version} is newer than this "
             f"reader accepts (v{LEGACY_PPTX_CATALOG_RECORD_SCHEMA_VERSION}, "
-            f"v{PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION}, and "
-            f"v{PPTX_CATALOG_RECORD_SCHEMA_VERSION}); update speaker-toolkit"
+            f"v{PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION}, "
+            f"v{PPTX_CATALOG_RECORD_SCHEMA_VERSION}, and "
+            f"v{PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION}); update speaker-toolkit"
         )
     # Validate before trusting. A receipt is the licence to SKIP extraction, so
     # a malformed one must never classify as current: `succeeded` with a null
@@ -1078,9 +1112,12 @@ def _validate_collection_record(
         version = record.get(
             "schema_version", LEGACY_PPTX_CATALOG_RECORD_SCHEMA_VERSION
         )
+        is_copy = version == PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION
         is_v3 = version == PPTX_CATALOG_RECORD_SCHEMA_VERSION
         is_v2 = version == PPTX_CATALOG_EVIDENCE_BOUND_RECORD_SCHEMA_VERSION
-        if is_v3:
+        if is_copy:
+            required = PPTX_COPY_CATALOG_REQUIRED_FIELDS
+        elif is_v3:
             required = PPTX_CATALOG_V3_REQUIRED_FIELDS
         elif is_v2:
             required = PPTX_CATALOG_V2_REQUIRED_FIELDS
@@ -1093,6 +1130,10 @@ def _validate_collection_record(
             _require_nonempty_string(talk_filename, f"{label}.talk_filename")
         if type(record["matched"]) is not bool:
             raise TrackingDatabaseError(f"{label}.matched must be a boolean")
+        if is_copy and (
+            record["artifact_role"] != ROLE_COPY or talk_filename is not None
+        ):
+            raise TrackingDatabaseError(f"{label} must be an unbound copy")
         if record["matched"] != (talk_filename is not None):
             raise TrackingDatabaseError(
                 f"{label}.matched must equal whether talk_filename is non-null"
@@ -1100,13 +1141,13 @@ def _validate_collection_record(
         _require_exact_integer(record["slide_count"], f"{label}.slide_count")
         if type(record["visual_extracted"]) is not bool:
             raise TrackingDatabaseError(f"{label}.visual_extracted must be a boolean")
-        if (is_v2 or is_v3) and not isinstance(
+        if (is_v2 or is_v3 or is_copy) and not isinstance(
             record["visual_evidence"], (Mapping, type(None))
         ):
             raise TrackingDatabaseError(
                 f"{label}.visual_evidence must be an object or null"
             )
-        if is_v3:
+        if is_v3 or is_copy:
             # Shape only, and only enough to keep a reader from mistaking an
             # unproven binding for a proven one. The binding's own semantics are
             # the writer's gate — see `_apply_record_pptx`.
@@ -1402,6 +1443,79 @@ def validate_markdown_deck(
         raise TrackingDatabaseError(
             f"{label}.deck_source_path must name a markdown deck source "
             f"({', '.join(sorted(MARKDOWN_DECK_SOURCE_SUFFIXES))}), not {name!r}"
+        )
+
+
+def replaced_attestation_indices(value: Any) -> list[int]:
+    """Read superseded indices from current and earlier v1 decisions."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def validate_pptx_attestation(record: object, *, label: str) -> None:
+    if not isinstance(record, Mapping):
+        raise TrackingDatabaseError(f"{label} must be an object")
+    version = record.get("schema_version")
+    if type(version) is not int or version not in (
+        PPTX_ATTESTATION_RECORD_SCHEMA_VERSION,
+        PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION,
+    ):
+        raise TrackingDatabaseError(f"{label} unsupported attestation schema_version")
+    kind = record.get("kind")
+    if kind not in ("decision", "retirement"):
+        raise TrackingDatabaseError(f"{label}.kind must be decision or retirement")
+    required = frozenset({"kind", "pptx_path", "decided_at", "evidence"})
+    if kind == "decision":
+        required |= {"source_identity", "talk_filename", "role", "replaces"}
+    _require_closed_shape(record, required=required, label=label)
+    path = _require_nonempty_string(record["pptx_path"], f"{label}.pptx_path")
+    try:
+        locator_kind = classify_artifact_locator(path)
+    except ArtifactLocatorError as exc:
+        raise TrackingDatabaseError(
+            f"{label}.pptx_path is invalid ({exc.reason_code})"
+        ) from exc
+    if (
+        locator_kind != "relative"
+        or PurePosixPath(path).as_posix() != path
+        or PurePosixPath(path).suffix.lower() != ".pptx"
+    ):
+        raise TrackingDatabaseError(f"{label}.pptx_path must be a relative deck path")
+    _require_nonempty_string(record["evidence"], f"{label}.evidence")
+    timestamp = _require_nonempty_string(record["decided_at"], f"{label}.decided_at")
+    try:
+        if dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is None:
+            raise ValueError
+    except ValueError as exc:
+        raise TrackingDatabaseError(
+            f"{label}.decided_at requires a timezone-aware timestamp"
+        ) from exc
+    if (version == PPTX_COPY_ATTESTATION_RECORD_SCHEMA_VERSION) != (
+        record.get("role") == ROLE_COPY
+    ):
+        raise TrackingDatabaseError(f"{label}.role conflicts with schema_version")
+    if kind == "retirement":
+        return
+    _validate_pptx_source_fingerprint(
+        record["source_identity"], f"{label}.source_identity"
+    )
+    if "schema_version" in record["source_identity"]:
+        raise TrackingDatabaseError(f"{label}.source_identity has unknown fields")
+    filename = record["talk_filename"]
+    if filename is not None:
+        _require_nonempty_string(filename, f"{label}.talk_filename")
+    role = _require_nonempty_string(record["role"], f"{label}.role")
+    if role not in ARTIFACT_ROLES or (role == ROLE_DELIVERY) != (filename is not None):
+        raise TrackingDatabaseError(f"{label}.role conflicts with talk_filename")
+    replaces = replaced_attestation_indices(record["replaces"])
+    if (
+        any(type(index) is not int or index < 0 for index in replaces)
+        or len(set(replaces)) != len(replaces)
+        or (replaces and filename is None)
+    ):
+        raise TrackingDatabaseError(
+            f"{label}.replaces must contain distinct nonnegative delivery decision indices"
         )
 
 
@@ -1986,6 +2100,38 @@ def assess_tracking_database(database: object) -> TrackingDatabaseAssessment:
         if isinstance(talk, Mapping)
     }
     known_filenames = set(talks_by_filename)
+    attestations = database.get("pptx_attestations", [])
+    if not isinstance(attestations, list):
+        raise TrackingDatabaseError("pptx_attestations must be an array")
+    active_attestation_indices: dict[str, int] = {}
+    for index, decision in enumerate(attestations):
+        label = f"pptx_attestations[{index}]"
+        validate_pptx_attestation(decision, label=label)
+        if (filename := decision.get("talk_filename")) is not None and (
+            filename not in known_filenames
+        ):
+            raise TrackingDatabaseError(f"{label}.talk_filename names no talk")
+        path = decision["pptx_path"]
+        if decision["kind"] == "retirement":
+            active_attestation_indices.pop(path, None)
+            continue
+        for replaces in replaced_attestation_indices(decision["replaces"]):
+            if replaces >= index:
+                raise TrackingDatabaseError(
+                    f"{label}.replaces must refer to an earlier decision"
+                )
+            displaced = attestations[replaces]
+            displaced_path = displaced["pptx_path"]
+            if (
+                active_attestation_indices.get(displaced_path) != replaces
+                or displaced_path == path
+                or displaced.get("talk_filename") is None
+            ):
+                raise TrackingDatabaseError(
+                    f"{label}.replaces must refer to an active delivery decision on another deck"
+                )
+            del active_attestation_indices[displaced_path]
+        active_attestation_indices[path] = index
     for index, equivalence in enumerate(equivalences):
         if not isinstance(equivalence, Mapping):
             raise TrackingDatabaseError(
@@ -2405,6 +2551,7 @@ def repair_missing_qr_schema_versions(database: object) -> TrackingDatabaseMigra
             PRE_SOURCE_ALIASES_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION,
+            PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION,
             TRACKING_DATABASE_SCHEMA_VERSION,
         }
         or (
@@ -2483,6 +2630,7 @@ def migrate_tracking_database_root(database: object) -> TrackingDatabaseMigratio
             PRE_SOURCE_ALIASES_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_DATE_PROVENANCE_TRACKING_DATABASE_SCHEMA_VERSION,
             PRE_LOCAL_AUDIO_TRACKING_DATABASE_SCHEMA_VERSION,
+            PRE_PPTX_ATTESTATIONS_TRACKING_DATABASE_SCHEMA_VERSION,
             TRACKING_DATABASE_SCHEMA_VERSION,
         }
         or database["config"]["schema_version"] != CONFIG_RECORD_SCHEMA_VERSION

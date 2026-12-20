@@ -2,7 +2,7 @@
 """Outline schema — the source-of-truth document for a talk.
 
 `outline.yaml` is the single hand-edited (well, agent-edited) artifact per talk.
-`narrative.md`, `rhetorical-review.md`, `script.md`, and `slides.md` are
+`narrative.md`, `rhetorical-review.md`, `script.md`, `slides.md`, and `labels.md` are
 generated from it by separate extractor scripts.
 
 Pattern IDs are validated against the closed enum discovered from
@@ -25,10 +25,11 @@ import sys
 import tempfile
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -38,7 +39,7 @@ from pydantic import (
     model_validator,
 )
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 _PROFILE_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("presentation-creator", "vault-profile"))
@@ -180,7 +181,7 @@ class SlideFormat(str, Enum):
 
 
 class Composition(str, Enum):
-    """Deck-wide illustration composition (see rules/title-overlay-rules.md).
+    """Deck-wide illustration composition (see skills/illustrations/references/title-overlay-rules.md).
 
     `standard` overlays titles/footers at apply time over a reserved safe zone;
     `poster-theatrical` bakes the title, and the footer unless `footer_style`
@@ -309,11 +310,62 @@ class SafeZone(_StrictModel):
 
     Reserves negative space in the generated image for an overlaid title;
     `surface` optionally overrides the default backdrop description for the
-    zone. See rules/title-overlay-rules.md.
+    zone. See skills/illustrations/references/title-overlay-rules.md.
     """
 
     zone: SafeZoneName
     surface: str | None = None
+
+
+def _check_erase_region(box: tuple[float, float, float, float]):
+    x0, y0, x1, y1 = box
+    if not all(0.0 <= v <= 1.0 for v in box):
+        raise ValueError(f"erase_region values must be in 0..1 (normalized), got {box}")
+    if x0 >= x1 or y0 >= y1:
+        raise ValueError(
+            f"erase_region must be [x0, y0, x1, y1] with x0 < x1 and y0 < y1, got {box}"
+        )
+    return box
+
+
+EraseRegion = Annotated[
+    tuple[float, float, float, float], AfterValidator(_check_erase_region)
+]
+
+
+def regions_overlap(first, second) -> bool:
+    """True when two half-open boxes share positive area, in any coordinate units."""
+    left, top, right, bottom = first
+    other_left, other_top, other_right, other_bottom = second
+    return (
+        left < other_right
+        and other_left < right
+        and top < other_bottom
+        and other_top < bottom
+    )
+
+
+class Station(_StrictModel):
+    id: str = Field(min_length=1)
+    erase: str
+    erase_region: EraseRegion
+
+
+class BuildMaster(_StrictModel):
+    variants: list[Station] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _distinct_stations(self) -> "BuildMaster":
+        ids = [v.id for v in self.variants]
+        if "empty" in ids or len(set(ids)) != len(ids):
+            raise ValueError("variant ids must be unique; empty is reserved")
+        for i, variant in enumerate(self.variants):
+            for other in self.variants[:i]:
+                if regions_overlap(variant.erase_region, other.erase_region):
+                    raise ValueError(
+                        f"station regions overlap: {variant.id}, {other.id}"
+                    )
+        return self
 
 
 class Build(_StrictModel):
@@ -327,30 +379,8 @@ class Build(_StrictModel):
     # slide image. Optional so slides whose builds are only deck-budget
     # placeholders validate; --build refuses any non-final step missing it.
     erase: str | None = None
-    # Optional erase region as a normalized bounding box [x0, y0, x1, y1] in
-    # 0..1 image coords (origin top-left). When set, --build confines the edit to
-    # this box: the static background outside it is preserved pixel-for-pixel
-    # (OpenAI gets a real edit mask; Gemini's full regeneration is composited back
-    # over the prior frame outside the box). Without it, the whole frame is
-    # regenerated and a static background can drift (#90). Belongs only on
-    # non-final steps — the final step is a verbatim copy, never edited.
-    erase_region: tuple[float, float, float, float] | None = None
-
-    @model_validator(mode="after")
-    def _check_erase_region(self) -> "Build":
-        if self.erase_region is None:
-            return self
-        x0, y0, x1, y1 = self.erase_region
-        if not all(0.0 <= v <= 1.0 for v in self.erase_region):
-            raise ValueError(
-                f"erase_region values must be in 0..1 (normalized), got {self.erase_region}"
-            )
-        if x0 >= x1 or y0 >= y1:
-            raise ValueError(
-                "erase_region must be [x0, y0, x1, y1] with x0 < x1 and y0 < y1, "
-                f"got {self.erase_region}"
-            )
-        return self
+    erase_region: EraseRegion | None = None
+    frame: str | None = None
 
 
 # ── Screenplay-form script ───────────────────────────────────────────
@@ -406,15 +436,19 @@ class Chapter(_StrictModel):
 # ── Illustration style anchor (optional, per talk) ───────────────────
 
 
+_FOOTER_LIGHT_INK = "#F2EFE6"
+_FOOTER_DARK_INK = "#1A1A1A"
+_HEX_INK = r"^#[0-9A-Fa-f]{6}$"
+
+
 class FooterStyle(_StrictModel):
     """Geometry and type for a footer stamped onto poster slides (#474).
 
     Present, it takes the footer out of the image model's hands: generation
     reserves a quiet strip and renders no footer, and the apply step stamps
     `embedded_footer` onto every poster slide with this exact type and geometry,
-    so the footer is pixel-identical across the deck and a regenerated slide
-    cannot change it. The stamping and its defaults are
-    `skills/illustrations/scripts/footer_stamp.py`'s.
+    so a regenerated slide keeps the same glyph geometry. Rendering lives in
+    `skills/illustrations/scripts/footer_stamp.py`.
     """
 
     # A TrueType/OpenType file (or collection, with `font_index`); null uses the
@@ -425,7 +459,18 @@ class FooterStyle(_StrictModel):
     target_width_pct: float = Field(default=82.0, gt=0, le=100)
     # The text baseline sits this share of the slide height above the bottom edge.
     baseline_from_bottom_pct: float = Field(default=3.8, gt=0, lt=50)
-    color: str = Field(default="#F2EFE6", pattern=r"^#[0-9A-Fa-f]{6}$")
+    color: str = Field(default=_FOOTER_LIGHT_INK, pattern=r"^(auto|#[0-9A-Fa-f]{6})$")
+    # Omit default palette keys so dumping an older outline keeps its shape.
+    light_color: str = Field(
+        default=_FOOTER_LIGHT_INK,
+        pattern=_HEX_INK,
+        exclude_if=lambda value: value == _FOOTER_LIGHT_INK,
+    )
+    dark_color: str = Field(
+        default=_FOOTER_DARK_INK,
+        pattern=_HEX_INK,
+        exclude_if=lambda value: value == _FOOTER_DARK_INK,
+    )
 
 
 class StyleAnchor(_StrictModel):
@@ -434,18 +479,57 @@ class StyleAnchor(_StrictModel):
     imgtxt: str
     conventions: str
     # Deck-wide composition; null == standard overlay. poster-theatrical bakes
-    # the title (+ embedded_footer) into every image. See rules/title-overlay-rules.md.
+    # the title (+ embedded_footer) into every image. See skills/illustrations/references/title-overlay-rules.md.
     composition: Composition | None = None
     embedded_footer: str | None = None
+    # Replaces the default model-rendered footer styling.
+    footer_treatment: str | None = Field(
+        default=None, strict=True, exclude_if=lambda value: value is None
+    )
+    title_cap_height_pct: float | None = Field(
+        default=None, strict=True, gt=0, le=20, exclude_if=lambda value: value is None
+    )
+    footer_cap_height_pct: float | None = Field(
+        default=None, strict=True, gt=0, le=20, exclude_if=lambda value: value is None
+    )
+    style_references: list[str] = Field(
+        default_factory=list, strict=True, exclude_if=lambda value: not value
+    )
     # How the baked title is rendered in poster-theatrical mode (e.g. "glowing
     # hand-script neon on an in-scene surface"). Lives on the anchor so every
-    # slide's title is styled identically; a model-rendered footer has its own
-    # fixed style and a stamped one takes footer_style; the per-slide image_prompt carries
+    # slide's title is styled identically. The model-rendered footer has its own
+    # editorial lettering and a stamped footer uses footer_style. The per-slide image_prompt carries
     # only the scene and text_overlay carries only the literal title string. Only
     # consumed in poster-theatrical mode; null falls back to a generic treatment.
     text_treatment: str | None = None
     # Stamp the footer deterministically instead of letting the model render it.
     footer_style: FooterStyle | None = None
+
+    @field_validator("footer_treatment")
+    @classmethod
+    def _nonblank_footer_treatment(cls, value: str | None) -> str:
+        if value is None or not value.strip():
+            raise ValueError(
+                "footer_treatment must be a non-empty string or be omitted"
+            )
+        return value.strip()
+
+    @field_validator("title_cap_height_pct", "footer_cap_height_pct", mode="before")
+    @classmethod
+    def _cap_height_must_be_numeric(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("cap height must be a number or be omitted")
+        return value
+
+    @field_validator("style_references")
+    @classmethod
+    def _style_reference_entries_are_paths(cls, value: list[str]) -> list[str]:
+        return _validate_reference_entries(value, "style_references")
+
+    @model_validator(mode="after")
+    def _style_references_are_readable(self, info: ValidationInfo) -> "StyleAnchor":
+        _validate_reference_files(self.style_references, info, "style_references")
+        return self
 
     @model_validator(mode="after")
     def _footer_style_needs_a_poster_footer(self) -> "StyleAnchor":
@@ -723,6 +807,37 @@ def unusable_reference_image(entry: str, talk_dir: Path | str) -> str | None:
     return None
 
 
+def _validate_reference_entries(value: list[str], field: str) -> list[str]:
+    for index, entry in enumerate(value):
+        if not entry.strip() or entry != entry.strip() or "\0" in entry:
+            raise ValueError(
+                f"{field}[{index}] {entry!r} is not a usable path; "
+                "write the image path without surrounding whitespace"
+            )
+    if len(set(value)) != len(value):
+        subject = "photo" if field == "reference_images" else "image"
+        raise ValueError(f"{field} lists the same {subject} twice; keep one entry each")
+    return value
+
+
+def _validate_reference_files(
+    entries: list[str], info: ValidationInfo, field: str
+) -> None:
+    if not entries:
+        return
+    context = info.context if isinstance(info.context, dict) else {}
+    talk_dir = context.get("talk_dir")
+    if talk_dir is None:
+        raise ValueError(
+            f"{field} resolve against the talk directory; load the outline with "
+            "outline_schema.load_outline or load_outline_partial"
+        )
+    for index, entry in enumerate(entries):
+        problem = unusable_reference_image(entry, talk_dir)
+        if problem:
+            raise ValueError(f"{field}[{index}] {problem}")
+
+
 # ── Slide ────────────────────────────────────────────────────────────
 
 
@@ -745,6 +860,18 @@ class Interlude(_StrictModel):
     applied_patterns: list[AppliedPattern] = Field(default_factory=list)
 
 
+class SlideLabel(_StrictModel):
+    object: str
+    text: str
+
+    @field_validator("object", "text")
+    @classmethod
+    def _nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value
+
+
 class Slide(_StrictModel):
     n: int = Field(ge=0)
     cuttable: bool = False
@@ -755,6 +882,12 @@ class Slide(_StrictModel):
     visual: str | None = None
     text_overlay: str | None = None
     image_prompt: str | None = None
+    labels: list[SlideLabel] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    label_licence: int | None = Field(
+        default=None, strict=True, ge=1, exclude_if=lambda value: value is None
+    )
     safe_zone: SafeZone | None = None
     # Likeness references (schema 3): real photos of a person this slide's
     # illustration depicts, relative to the talk directory or absolute. Fresh
@@ -763,6 +896,7 @@ class Slide(_StrictModel):
     reference_images: list[str] = Field(
         default_factory=list, max_length=MAX_REFERENCE_IMAGES
     )
+    master: BuildMaster | None = None
     builds: list[Build] = Field(default_factory=list)
     script: list[ScriptItem] = Field(default_factory=list)
     applied_patterns: list[AppliedPattern] = Field(default_factory=list)
@@ -773,47 +907,39 @@ class Slide(_StrictModel):
     big_idea: bool = False
     thesis: Literal["preview", "payoff"] | None = None
 
+    @field_validator("label_licence", mode="before")
+    @classmethod
+    def _licence_must_be_an_integer(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("label_licence must be a positive integer or be omitted")
+        return value
+
     @field_validator("reference_images")
     @classmethod
     def _reference_entries_are_paths(cls, value: list[str]) -> list[str]:
-        for index, entry in enumerate(value):
-            if not entry.strip() or entry != entry.strip() or "\0" in entry:
-                raise ValueError(
-                    f"reference_images[{index}] {entry!r} is not a usable path; "
-                    "write the photo's path without surrounding whitespace"
-                )
-        if len(set(value)) != len(value):
-            raise ValueError(
-                "reference_images lists the same photo twice; keep one entry each"
-            )
-        return value
+        return _validate_reference_entries(value, "reference_images")
 
     @model_validator(mode="after")
     def _reference_images_are_readable(self, info: ValidationInfo) -> "Slide":
-        """Each reference resolves against the talk directory and decodes.
-
-        The loaders pass that directory as validation context. Validating a
-        slide with reference images without it is refused, never skipped.
-        """
-        if not self.reference_images:
-            return self
-        if not self.image_prompt:
+        if self.reference_images and not self.image_prompt:
             raise ValueError(
                 f"slide {self.n}: reference_images guide a generated "
                 "illustration; add an image_prompt or remove reference_images"
             )
-        context = info.context if isinstance(info.context, dict) else {}
-        talk_dir = context.get("talk_dir")
-        if talk_dir is None:
-            raise ValueError(
-                f"slide {self.n}: reference_images resolve against the talk "
-                "directory; load the outline with outline_schema.load_outline or "
-                "load_outline_partial"
-            )
-        for index, entry in enumerate(self.reference_images):
-            problem = unusable_reference_image(entry, talk_dir)
-            if problem:
-                raise ValueError(f"slide {self.n}: reference_images[{index}] {problem}")
+        _validate_reference_files(
+            self.reference_images, info, f"slide {self.n}: reference_images"
+        )
+        return self
+
+    @model_validator(mode="after")
+    def _slide_text_needs_an_image_prompt(self) -> "Slide":
+        if not self.image_prompt:
+            for field in ("labels", "label_licence"):
+                if getattr(self, field):
+                    raise ValueError(
+                        f"slide {self.n}: {field} applies to a generated "
+                        f"illustration; add an image_prompt or remove {field}"
+                    )
         return self
 
     @model_validator(mode="after")
@@ -833,6 +959,23 @@ class Slide(_StrictModel):
         produce mislabeled build-NN images and break slide-budget
         arithmetic.
         """
+        if self.master:
+            roots = {"empty", *(v.id for v in self.master.variants)}
+            if not self.image_prompt or not self.builds or not self.builds[-1].frame:
+                raise ValueError(
+                    "a master requires image_prompt and a final frame root"
+                )
+            for build in self.builds:
+                if build.frame is not None and (
+                    build.frame not in roots
+                    or build.erase is not None
+                    or build.erase_region is not None
+                ):
+                    raise ValueError(
+                        "frame must name empty or a variant and cannot specify an erase"
+                    )
+        elif any(b.frame is not None for b in self.builds):
+            raise ValueError("build frame requires a master")
         if not self.builds:
             return self
         steps = [b.step for b in self.builds]
@@ -896,12 +1039,18 @@ def deck_positions(slides: list["Slide"]) -> dict[int, int]:
 
 
 # Outline root schema. v2 adds the optional `style_anchor.footer_style`; v3 adds
-# the optional `slides[].reference_images`. Every outline carries its root
-# stamp; an older outline loads read-only, and only the owner's migration
-# (`migrate_outline`) rewrites it.
-OUTLINE_SCHEMA_VERSION = 3
+# `slides[].reference_images`; v4 adds poster treatments, cap heights, and deck
+# style references; v5 adds per-slide labels and a bounded text licence; v6 adds
+# auto ink for stamped footers. Every outline carries its root stamp. Older
+# outlines load read-only and only the owner's
+# migration (`migrate_outline`) rewrites them.
+OUTLINE_SCHEMA_VERSION = 7
 FOOTER_STYLE_OUTLINE_SCHEMA_VERSION = 2
 REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION = 3
+STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION = 4
+SLIDE_TEXT_OUTLINE_SCHEMA_VERSION = 5
+AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION = 6
+MASTER_OUTLINE_SCHEMA_VERSION = 7
 
 _MISSING_STAMP_FIX = (
     f"a new outline starts with `schema_version: {OUTLINE_SCHEMA_VERSION}`, and "
@@ -924,6 +1073,10 @@ def _check_outline_version_and_poster(
     schema_version: int, style_anchor: "StyleAnchor | None", slides: list["Slide"]
 ) -> None:
     """Root checks shared by the full and partial views."""
+    if schema_version < MASTER_OUTLINE_SCHEMA_VERSION and any(s.master for s in slides):
+        raise ValueError(
+            "master belongs to outline schema 7; set the root schema_version: 7"
+        )
     if (
         style_anchor is not None
         and style_anchor.footer_style is not None
@@ -934,6 +1087,17 @@ def _check_outline_version_and_poster(
             f"{FOOTER_STYLE_OUTLINE_SCHEMA_VERSION}; set the root schema_version: "
             f"{FOOTER_STYLE_OUTLINE_SCHEMA_VERSION}"
         )
+    footer = style_anchor.footer_style if style_anchor is not None else None
+    if footer is not None and schema_version < AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION:
+        if (
+            footer.color == "auto"
+            or {"light_color", "dark_color"} & footer.model_fields_set
+        ):
+            version = AUTO_FOOTER_INK_OUTLINE_SCHEMA_VERSION
+            raise ValueError(
+                f"style_anchor.footer_style auto ink and palette fields belong to "
+                f"outline schema {version}; set the root schema_version: {version}"
+            )
     carriers = [s.n for s in slides if s.reference_images]
     if carriers and schema_version < REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION:
         raise ValueError(
@@ -942,6 +1106,32 @@ def _check_outline_version_and_poster(
             "set the root schema_version: "
             f"{REFERENCE_IMAGES_OUTLINE_SCHEMA_VERSION}"
         )
+    if (
+        style_anchor is not None
+        and schema_version < STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION
+    ):
+        for field in (
+            "footer_treatment",
+            "title_cap_height_pct",
+            "footer_cap_height_pct",
+            "style_references",
+        ):
+            if field in style_anchor.model_fields_set:
+                version = STYLE_CONTINUITY_OUTLINE_SCHEMA_VERSION
+                raise ValueError(
+                    f"style_anchor.{field} belongs to outline schema {version}; "
+                    f"set the root schema_version: {version}"
+                )
+    if schema_version < SLIDE_TEXT_OUTLINE_SCHEMA_VERSION:
+        for field in ("labels", "label_licence"):
+            carriers = [s.n for s in slides if field in s.model_fields_set]
+            if carriers:
+                version = SLIDE_TEXT_OUTLINE_SCHEMA_VERSION
+                raise ValueError(
+                    f"slides[].{field} (slide(s) {', '.join(map(str, carriers))}) "
+                    f"belongs to outline schema {version}; set the root "
+                    f"schema_version: {version}"
+                )
     if (
         style_anchor is not None
         and style_anchor.composition == Composition.poster_theatrical
@@ -956,8 +1146,7 @@ def _check_outline_version_and_poster(
 
 
 class Outline(_StrictModel):
-    # The owner's validation CLI migrates a v1 outline before reading it; the
-    # loader reads one read-only and never writes.
+    # The owner's validation CLI migrates older outlines. The loader is read-only.
     schema_version: int = Field(strict=True, ge=1, le=OUTLINE_SCHEMA_VERSION)
     talk: TalkMetadata
     style_anchor: StyleAnchor | None = None
@@ -1337,9 +1526,8 @@ def require_current_outline(path: Path | str) -> None:
 def migrate_outline(path: Path | str) -> dict[str, object]:
     """Restamp an older outline at the current schema, as its owner, in place.
 
-    v2 and v3 each only add an optional field, so the migration is the root
-    stamp: only an exact integer 1 or 2 migrates, its value is rewritten, and
-    nothing else changes, comments, quoting and line endings included. The
+    v2 through v7 add optional fields, so the migration rewrites only
+    the root stamp. Comments, quoting and line endings are preserved. The
     result must load at the current version before it replaces the file
     atomically; a missing stamp or a layout this cannot restamp is refused.
     """

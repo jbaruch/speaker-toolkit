@@ -41,7 +41,8 @@ Stdout (JSON):
 Exit codes:
     0   success
     1   arguments, vault inputs, catalog, or scoring-generation metadata are
-        missing/malformed. Diagnostic message goes to stderr.
+        missing/malformed, or persisted evidence needs hydration. Diagnostics
+        go to stderr, with artifact_dataless for evidence that needs hydration.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ import sys
 from datetime import datetime, timezone
 
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = pathlib.Path(__file__).resolve().parents[1]
 INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("vault-profile", "vault-ingress")) / "scripts"
@@ -65,6 +66,7 @@ from adherence_baseline import (  # noqa: E402  # pyright: ignore[reportMissingI
     AdherenceBaselineError,
     normalize_as_of,
 )
+from cloud_artifacts import ArtifactDatalessError  # noqa: E402
 from pattern_cohort_snapshot import (  # noqa: E402
     PatternCohortSnapshotError,
     build_current_pattern_snapshot,
@@ -283,6 +285,7 @@ def main(argv: list[str]) -> int:
                 db.get("config"),
                 catalog=catalog,
                 local_audio=local_audio_declarations(db),
+                refuse_dataless=True,
             ),
             catalog=catalog,
         )
@@ -297,6 +300,9 @@ def main(argv: list[str]) -> int:
             policy_stamp,
             catalog=catalog,
         )
+    except ArtifactDatalessError as exc:
+        print(f"ERROR: {exc.reason_code}: {exc}", file=sys.stderr)
+        return 1
     except (
         AdherenceBaselineError,
         PatternCohortSnapshotError,

@@ -35,13 +35,13 @@ DEFAULT_PPTX_DIRECTORY_EXCLUSIONS = [
 # The owner-current root generation, in one place. A fixture that pins it by
 # literal has to be hunted down on every root bump, and the ones that were
 # missed failed as "assert 2 == 1" with nothing naming the generation.
-CURRENT_ROOT_SCHEMA_VERSION = 5
+CURRENT_ROOT_SCHEMA_VERSION = 6
 
 # The outline root generation every non-owner reader requires
 # (`OUTLINE_SCHEMA_VERSION` in presentation-creator's outline_schema.py). Fixtures
 # that write an outline for such a reader take it from here;
 # test_outline_schema pins it to the module constant.
-CURRENT_OUTLINE_SCHEMA_VERSION = 3
+CURRENT_OUTLINE_SCHEMA_VERSION = 7
 
 
 def current_tracking_config(**updates: object) -> dict[str, object]:
@@ -564,6 +564,11 @@ def extract_script():
     return _import_script(
         os.path.join(SCRIPTS_PC, "extract-script.py"), "extract_script"
     )
+
+
+@pytest.fixture(scope="session")
+def notes_map():
+    return _import_script(os.path.join(SCRIPTS_PC, "notes-map.py"), "notes_map")
 
 
 @pytest.fixture(scope="session")

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Resolve the configured vault interpreter for presentation and publishing work.
+"""Resolve the configured vault interpreter for toolkit work.
 
 Composes two owner scripts and adds no parsing of its own beyond their JSON:
+
+The host interpreter must be Python 3.10 or later. Older hosts refuse as
+``host_interpreter_unsupported`` before loading the owner modules.
 
 1. ``read-tracking-database.py`` under the host interpreter running this script,
    on the given database path (default: the documented vault locator). The
@@ -15,8 +18,7 @@ Composes two owner scripts and adds no parsing of its own beyond their JSON:
    ``vault_root_invalid``; the optional, possibly stale ``config.vault_root``
    is never an authority.
 3. ``check-runtime.py`` under ``config.python_path`` with the selected lane
-   required (``--lane outline`` by default): PyYAML and Pydantic v2, which ``outline_schema.py`` and
-   ``verify-talk-skill.py`` import. Its JSON verdict is classified, never just
+   required (``--lane outline`` by default). Its JSON verdict is classified, never just
    its exit code (``classify_runtime_check``): an unsupported Python is
    ``interpreter_unsupported``, missing modules or commands are
    ``runtime_lane_unavailable``, module probes that timed out (a cold
@@ -40,7 +42,8 @@ standalone export; it does not probe Pydantic. Read-only success never
 authorizes a database write or its paired external effect.
 
 Stdout: one JSON object. Success is ``{"ok": true, "python_path", "vault_root",
-"database_sha256", "database", "database_state", "lane"}``.
+"database_sha256", "database", "database_state", "lane"}``. With
+``--include-database``, success also includes the verified ``tracking_database``.
 Failure is ``{"ok": false, "reason_code", "error",
 "handoff", "database"}``, plus ``owner_code`` when the owner classified it,
 with a stderr diagnostic; ``handoff`` names the vault-ingress step that repairs
@@ -57,7 +60,7 @@ import subprocess
 import sys
 
 DEFAULT_DATABASE = "~/.claude/rhetoric-knowledge-vault/tracking-database.json"
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 INGRESS_SCRIPTS = (
     _SKILL.with_name(_SKILL.name.replace("shownotes-publisher", "vault-ingress"))
@@ -74,18 +77,8 @@ TIMEOUT_SECONDS = 120
 # unresolved reason, a probe that could not start, is not fixed by warming.
 COLD_IMPORT_REASON = "timeout"
 
-# The owner's generation check is stdlib-only, so the host interpreter can run it.
+# Make the co-shipped owner modules available after the host version check.
 sys.path.insert(0, str(INGRESS_SCRIPTS))
-# E402: tracking_database resolves only after the insert above puts the
-# co-shipped vault-ingress scripts directory on sys.path.
-from tracking_database import (  # noqa: E402
-    TrackingDatabaseError,
-    assess_tracking_database,
-)
-from vault_root_authority import (  # noqa: E402
-    VaultRootAuthorityError,
-    resolve_vault_root_authority,
-)
 
 # The owner reader's code for a write installed mid-read; a rerun fixes it.
 OWNER_GENERATION_CONFLICT = "database_generation_conflict"
@@ -272,6 +265,8 @@ def _config_text(config: dict, field: str, database: Path) -> str:
 
 
 def _require_generation(database: object, locator: Path, read_only: bool) -> dict:
+    from tracking_database import TrackingDatabaseError, assess_tracking_database
+
     try:
         assessment = assess_tracking_database(database)
         accepted = assessment.usable and (read_only or assessment.state == "current")
@@ -287,8 +282,25 @@ def _require_generation(database: object, locator: Path, read_only: bool) -> dic
 
 
 def resolve(
-    database: Path, *, read_only: bool = False, lane: str = REQUIRED_LANE
+    database: Path,
+    *,
+    read_only: bool = False,
+    lane: str = REQUIRED_LANE,
+    include_database: bool = False,
 ) -> dict:
+    if sys.version_info[:2] < (3, 10):
+        raise RuntimeResolutionError(
+            "host_interpreter_unsupported",
+            "set host_python to the absolute path of a Python 3.10+ interpreter "
+            "and rerun the resolver",
+        )
+
+    from tracking_database import assess_tracking_database
+    from vault_root_authority import (
+        VaultRootAuthorityError,
+        resolve_vault_root_authority,
+    )
+
     first = owner_read(sys.executable, database)
     loaded = _require_generation(first.get("database"), database, read_only)
     config = loaded.get("config")
@@ -351,7 +363,7 @@ def resolve(
             f"(check-runtime exit {check.returncode}): "
             f"{RUNTIME_CHECK_ACTIONS[reason]}, through {HANDOFF}",
         )
-    return {
+    result = {
         "ok": True,
         "python_path": python_path,
         "vault_root": vault_root,
@@ -360,6 +372,9 @@ def resolve(
         "database_state": assess_tracking_database(loaded).state,
         "lane": lane,
     }
+    if include_database:
+        result["tracking_database"] = loaded
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -375,17 +390,31 @@ def main(argv: list[str] | None = None) -> int:
         help="Accept owner-readable legacy databases without authorizing writes",
     )
     parser.add_argument(
+        "--include-database",
+        action="store_true",
+        help="Include the verified tracking database in the success report",
+    )
+    parser.add_argument(
         "--lane",
-        choices=("core", "outline"),
+        choices=("core", "outline", "source-video", "youtube-download-module"),
         default=REQUIRED_LANE,
-        help="Require core for text/export work or outline for schema consumers",
+        help="Require the selected toolkit runtime lane",
     )
     args = parser.parse_args(argv)
     # The one locator this run reads, and the one any repair must act on.
     database = Path(args.database).expanduser().absolute()
     failure: dict[str, object]
     try:
-        print(json.dumps(resolve(database, read_only=args.read_only, lane=args.lane)))
+        print(
+            json.dumps(
+                resolve(
+                    database,
+                    read_only=args.read_only,
+                    lane=args.lane,
+                    include_database=args.include_database,
+                )
+            )
+        )
         return 0
     except RuntimeResolutionError as exc:
         failure = {

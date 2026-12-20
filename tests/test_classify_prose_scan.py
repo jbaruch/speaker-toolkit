@@ -71,7 +71,10 @@ class TestAnAbsentScannerIsNeverAPass:
 
     def test_it_says_how_to_get_the_scanner(self, classify_prose_scan) -> None:
         """A skip the author cannot act on is just a silent gap."""
-        assert "tessl install" in classify_prose_scan.unavailable_report()["remedy"]
+        assert (
+            "acr install github:jbaruch/blog-writer"
+            in classify_prose_scan.unavailable_report()["remedy"]
+        )
 
     def test_a_zero_count_scan_is_a_pass_not_a_skip(self, classify_prose_scan) -> None:
         """Clean prose and an absent scanner are different outcomes."""

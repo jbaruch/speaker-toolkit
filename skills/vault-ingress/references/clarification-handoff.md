@@ -1,9 +1,12 @@
 # Clarification Handoff by Delivery Recency
 
-This is the complete normative Step 9 contract for `vault-ingress`. The offer,
-the speaker's answer, and the session are obligations recorded in the run's
-ledger ([schemas-obligations.md](schemas-obligations.md)). Delivery recency is
-computed by `run-obligations.py` when Step 4 opens the run; never recompute
+This is the complete normative Step 5 contract for `vault-ingress`: the
+speaker interview, owed right after the run's final batch persists and before
+the summary, PPTX, profile, and goal steps. The offer, the speaker's answer,
+and the session are obligations recorded in the run's ledger
+([schemas-obligations.md](schemas-obligations.md)); `record-downstream` and
+`record-report` refuse until they are resolved. Delivery recency is computed
+by `run-obligations.py` when Step 4 opens the run; never recompute
 `today − date` by hand. Clarification quality decays fast, so the freshest
 talks get an active handoff, not a footnote.
 
@@ -18,10 +21,6 @@ talks get an active handoff, not a footnote.
 is a snapshot dated `recency_as_of`; the mode that counts is the one
 `record-offer` returns below.
 
-- `complete_downstream_steps` — the run's rendering, summary, profile, and
-  goal steps were never recorded: go back to Step 4's rendering (when the
-  batch returns are still on disk) and Steps 5–8, run `record-downstream`,
-  then return here. `record-offer` refuses until then.
 - `offer_clarification` — compute the candidate topics and make the offer.
 - `await_disposition` — the offer was made earlier, possibly by a run that was
   interrupted, and never answered. Put the same question again using the
@@ -30,7 +29,8 @@ is a snapshot dated `recency_as_of`; the mode that counts is the one
   not finish. Invoke `Skill(skill: "vault-clarification")` now, carrying
   `run_id`; the skill reads the recorded `topics` from the run as its seed
   agenda. Then record the session (below).
-- `deliver_end_report` or `none` — nothing to offer; proceed to Step 10.
+- `complete_downstream_steps`, `deliver_end_report`, or `none` — the interview
+  is resolved, or the run has nothing to clarify; proceed to Step 6.
 
 A run listed under `pending`'s `deferred_offers` whose `return_condition` the
 speaker has now met is raised again the same way: put the recorded offer with
@@ -63,7 +63,7 @@ analysis-derived text and never goes through a shell string.
 
 `offered: false` in the output means the database changed since the run
 opened and no analyzed talk is left; the run is recorded as not applicable and
-nothing is asked — proceed to Step 10. Otherwise
+nothing is asked — proceed to Step 6. Otherwise
 `run.clarification.offer_mode` names the strength; which talks earn which mode
 is the script's rule (`run-obligations.py`, top-of-file constants):
 
@@ -81,7 +81,9 @@ is the script's rule (`run-obligations.py`, top-of-file constants):
   unreliable; recommend the compressed session instead of the full one. Ask
   whether to run it now; never start it unasked.
 
-Then ask exactly one question and wait for the answer. Use the host's
+Then ask exactly one question and wait for the speaker's reply. Record only
+the answer the speaker gives in that reply; never choose one on their behalf
+or record it before the reply arrives. Use the host's
 single-question mechanism: `AskUserQuestion` with three options — accept
 (labeled "(Recommended)" for `inline`), decline, defer — where the host has it;
 otherwise one plain-text question naming the same three answers, then wait
@@ -128,16 +130,20 @@ The return condition is free text and never goes through a shell string.
     --profile-inputs changed|unchanged [--profile-refreshed]
   ```
 
-  With `changed` and an existing `{vault_root}/speaker-profile.json`, the
-  command refuses (`profile_refresh_required`) until Step 7 has re-run: do
-  that (and Step 8 again when the session created, retired, or changed an
-  improvement goal), then record the session with `--profile-refreshed`, so
-  the end report reflects the answers. When the session followed a deferred offer answered
-  after the report was delivered, `changed` inputs reopen the report
-  (`report_reopened: true`): proceed through Step 10 to Step 11 again.
+  Inside the run the session comes before the downstream steps, so record it
+  without `--profile-refreshed`: Steps 8 and 9 that follow regenerate the
+  profile and verify goals from its answers. A session recorded after the
+  run's downstream steps (a deferred offer raised again) has no later profile
+  step: with `changed` and an existing `{vault_root}/speaker-profile.json`
+  the command refuses (`profile_refresh_required`) until Step 8 has re-run.
+  Do that (and Step 9's goal check again when the session created, retired,
+  or changed an improvement goal), then record the session with
+  `--profile-refreshed`, so the end report reflects the answers. When that
+  session followed a report already delivered, `changed` inputs reopen the
+  report (`report_reopened: true`): proceed through Step 10 to Step 11 again.
 
 - **declined** — note it and move on; the talks are not reprocessed.
 - **deferred** — `--return-condition-from` carries the speaker's own words for when
   to raise it again; the talks are not reprocessed.
 
-Proceed immediately to Step 10.
+Proceed immediately to Step 6.

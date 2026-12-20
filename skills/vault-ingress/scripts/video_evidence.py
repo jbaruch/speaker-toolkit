@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import math
@@ -18,6 +19,7 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any, BinaryIO, Final, Iterator, Literal, NoReturn, cast
 
@@ -49,6 +51,7 @@ from artifact_supervisor import (
     WorkerRequest,
     WorkerResult,
     _PipeDrainer,
+    _load_psutil,
     isolate_protocol_output,
     read_worker_request,
     run_authenticated_worker,
@@ -105,6 +108,9 @@ _CONTAINER_FAMILY_BY_SUFFIX: Final[dict[str, ContainerFamily]] = {
 _ISO_BMFF_FORMAT_NAMES: Final = frozenset({"mov", "mp4", "m4a", "3gp", "3g2", "mj2"})
 _MATROSKA_FORMAT_NAMES: Final = frozenset({"matroska", "webm"})
 _VIDEO_GENERATION_NAMES: Final = frozenset({"video", "video_root"})
+_GENERATION_CHANGE_FIELDS: Final = frozenset(
+    (*(field.name for field in dataclass_fields(FileGeneration)), "path", "reparse_tag")
+)
 _SHA256_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_TOKEN_RE: Final = re.compile(r"^[0-9A-Za-z._+-]{1,64}$")
 
@@ -140,6 +146,7 @@ _EXCEPTION_TYPE_RE: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _CHILD_FAILURE_REASONS: Final = frozenset(
     {
         "video_artifact_unavailable",
+        "video_cloud_placeholder_unavailable",
         "video_dependency_unavailable",
         "video_duration_unavailable",
         "video_invalid_container",
@@ -153,7 +160,6 @@ _CHILD_FAILURE_REASONS: Final = frozenset(
 _STABLE_GENERATION_FAILURES: Final = frozenset(
     {
         "video_artifact_too_large",
-        "video_cloud_placeholder_unavailable",
         "video_duration_unavailable",
         "video_invalid_container",
         "video_no_video_stream",
@@ -430,8 +436,12 @@ def _outcome_value(outcome: _Outcome) -> VideoArtifactProbe:
 def _globally_shareable_outcome(outcome: _Outcome | None) -> _Outcome | None:
     if isinstance(outcome, VideoArtifactProbe):
         return outcome
-    if isinstance(outcome, _CachedFailure) and outcome.reason_code in (
-        _STABLE_GENERATION_FAILURES
+    if isinstance(outcome, _CachedFailure) and (
+        outcome.reason_code in _STABLE_GENERATION_FAILURES
+        or (
+            outcome.reason_code == "video_cloud_placeholder_unavailable"
+            and "availability" in outcome.details
+        )
     ):
         return outcome
     return None
@@ -712,6 +722,23 @@ def _run_bounded_metadata_worker(
     return receipt
 
 
+def validate_video_locator_metadata(artifact: Path, *, trusted_root: Path) -> None:
+    """Check descendant links without requiring the recording to be present."""
+    # Check before launch so cleanup cannot mask a missing monitor dependency.
+    try:
+        _load_psutil()
+    except SupervisorError as exc:
+        raise _failure("video_dependency_unavailable", details=exc.details) from exc
+    try:
+        _run_bounded_metadata_worker(
+            artifact, trusted_root=trusted_root, deadline_monotonic=None
+        )
+    except VideoEvidenceError as exc:
+        # Missing recordings remain the responsibility of the availability probe.
+        if exc.details.get("failure_kind") != "missing":
+            raise
+
+
 def _probe_generation_singleflight(
     artifact: Path,
     *,
@@ -774,10 +801,7 @@ def _probe_generation_singleflight(
             outcome = _cached_failure(exc)
         else:
             outcome = probe
-        if isinstance(outcome, VideoArtifactProbe) or (
-            isinstance(outcome, _CachedFailure)
-            and outcome.reason_code in _STABLE_GENERATION_FAILURES
-        ):
+        if _globally_shareable_outcome(outcome) is not None:
             with _GLOBAL_CACHE_LOCK:
                 if epoch == _GLOBAL_CACHE_EPOCH:
                     stale_keys = [
@@ -979,9 +1003,28 @@ def _supervisor_failure(
     reason = exc.reason_code
     if reason == "worker_generation_changed":
         names = _closed_generation_names(exc.details)
+        change: dict[str, object] = {"generation_names": names} if names else {}
+        fields = exc.details.get("changed_fields")
+        if isinstance(fields, list):
+            change["changed_fields"] = sorted(
+                {
+                    f
+                    for f in fields
+                    if isinstance(f, str) and f in _GENERATION_CHANGE_FIELDS
+                }
+            )
+        phase = exc.details.get("phase")
+        if isinstance(phase, str) and phase in {
+            "probe_preflight",
+            "probe_parse",
+            "probe_complete",
+            "descriptor",
+            "metadata",
+        }:
+            change["phase"] = phase
         return _failure(
             "video_artifact_changed",
-            details=details(**({"generation_names": names} if names else {})),
+            details=details(**change),
         )
     if reason == "worker_timeout":
         return _failure(
@@ -1090,6 +1133,7 @@ def _validated_child_failure_details(
             raise _failure("video_probe_malformed_result")
         return {"max_streams": VIDEO_MAX_STREAMS}
     if reason_code in {
+        "video_cloud_placeholder_unavailable",
         "video_invalid_container",
         "video_no_video_stream",
         "video_duration_unavailable",
@@ -1257,17 +1301,34 @@ def _decode_probe_payload(
     )
 
 
-def _worker_generation_change(*names: str) -> SupervisorError:
+def _changed_generation_fields(
+    expected: FileGeneration, observed: FileGeneration
+) -> list[str]:
+    baseline = expected.to_dict()
+    return [
+        name for name, value in observed.to_dict().items() if baseline[name] != value
+    ]
+
+
+def _worker_generation_change(
+    *names: str, phase: str, fields: Sequence[str]
+) -> SupervisorError:
     closed = sorted({name for name in names if name in _VIDEO_GENERATION_NAMES})
     return SupervisorError(
         "worker_generation_changed",
-        cast(Mapping[str, JsonValue], {"generation_names": closed}),
+        {
+            "generation_names": list(closed),
+            "phase": phase,
+            "changed_fields": list(sorted(set(fields))),
+        },
     )
 
 
 def _metadata_receipt_in_probe_worker(
     artifact: Path,
     trusted_root: Path | None,
+    *,
+    phase: str = "metadata",
 ) -> ArtifactMetadataReceipt:
     try:
         return inspect_metadata_generation(
@@ -1278,7 +1339,7 @@ def _metadata_receipt_in_probe_worker(
         )
     except (ArtifactMetadataMalformed, ArtifactMetadataUnavailable) as exc:
         names = ("video",) if trusted_root is None else ("video", "video_root")
-        raise _worker_generation_change(*names) from exc
+        raise _worker_generation_change(*names, phase=phase, fields=("path",)) from exc
 
 
 def _probe_payload_values(
@@ -1341,7 +1402,9 @@ def _dispatch_supervised_worker(
         expected_names.add("video_root")
     if set(request.expected_generations) != expected_names:
         raise SupervisorError("invalid_worker_request")
-    before = _metadata_receipt_in_probe_worker(artifact, trusted_root)
+    before = _metadata_receipt_in_probe_worker(
+        artifact, trusted_root, phase="probe_preflight"
+    )
     observed: dict[str, FileGeneration] = {"video": before.generation}
     if before.root_generation is not None:
         observed["video_root"] = before.root_generation
@@ -1351,11 +1414,25 @@ def _dispatch_supervised_worker(
         if observed[name] != request.expected_generations[name]
     )
     if changed_before:
-        raise _worker_generation_change(*changed_before)
+        raise _worker_generation_change(
+            *changed_before,
+            phase="probe_preflight",
+            fields=[
+                field
+                for name in changed_before
+                for field in _changed_generation_fields(
+                    request.expected_generations[name], observed[name]
+                )
+            ],
+        )
     if _availability(before.generation).state != "local":
-        raise _worker_generation_change("video")
+        raise _worker_generation_change(
+            "video", phase="probe_preflight", fields=("flags", "file_attributes")
+        )
     if before.generation.size <= 0 or before.generation.size > VIDEO_MAX_INPUT_BYTES:
-        raise _worker_generation_change("video")
+        raise _worker_generation_change(
+            "video", phase="probe_preflight", fields=("size",)
+        )
 
     media_facts: dict[str, object] | None = None
     media_failure: VideoEvidenceError | None = None
@@ -1377,8 +1454,10 @@ def _dispatch_supervised_worker(
             except VideoEvidenceError as exc:
                 media_failure = exc
 
-            middle = _metadata_receipt_in_probe_worker(artifact, trusted_root)
-            _require_same_receipt(before, middle)
+            middle = _metadata_receipt_in_probe_worker(
+                artifact, trusted_root, phase="probe_parse"
+            )
+            _require_same_receipt(before, middle, phase="probe_parse")
             _require_descriptor_generation(
                 prepared.source_descriptor,
                 before.generation,
@@ -1409,8 +1488,10 @@ def _dispatch_supervised_worker(
     except VideoEvidenceError as exc:
         preparation_failure = exc
 
-    after = _metadata_receipt_in_probe_worker(artifact, trusted_root)
-    _require_same_receipt(before, after)
+    after = _metadata_receipt_in_probe_worker(
+        artifact, trusted_root, phase="probe_complete"
+    )
+    _require_same_receipt(before, after, phase="probe_complete")
     failure = preparation_failure or media_failure or digest_failure
     if failure is not None:
         reason = (
@@ -1434,16 +1515,29 @@ def _dispatch_supervised_worker(
 def _require_same_receipt(
     expected: ArtifactMetadataReceipt,
     observed: ArtifactMetadataReceipt,
+    *,
+    phase: str,
 ) -> None:
     changed: list[str] = []
+    fields = _changed_generation_fields(expected.generation, observed.generation)
     if observed.generation != expected.generation:
         changed.append("video")
     if observed.root_generation != expected.root_generation:
         changed.append("video_root")
-    if observed.reparse_tag != expected.reparse_tag and "video" not in changed:
-        changed.append("video")
+        if expected.root_generation is None or observed.root_generation is None:
+            fields.append("path")
+        else:
+            fields.extend(
+                _changed_generation_fields(
+                    expected.root_generation, observed.root_generation
+                )
+            )
+    if observed.reparse_tag != expected.reparse_tag:
+        fields.append("reparse_tag")
+        if "video" not in changed:
+            changed.append("video")
     if changed:
-        raise _worker_generation_change(*changed)
+        raise _worker_generation_change(*changed, phase=phase, fields=fields)
 
 
 def _unavailable_payload(
@@ -1474,6 +1568,8 @@ def _open_source_descriptor(
     try:
         descriptor = os.open(artifact, _source_open_flags())
     except OSError as exc:
+        if exc.errno == errno.EDEADLK:
+            raise _failure("video_cloud_placeholder_unavailable") from exc
         raise _failure(
             "video_artifact_unavailable",
             details={"exception_type": type(exc).__name__},
@@ -1501,7 +1597,11 @@ def _require_descriptor_generation(
             details={"exception_type": type(exc).__name__},
         ) from exc
     if observed != expected_generation:
-        raise _worker_generation_change("video")
+        raise _worker_generation_change(
+            "video",
+            phase="descriptor",
+            fields=_changed_generation_fields(expected_generation, observed),
+        )
 
 
 def _write_all(descriptor: int, data: bytes) -> None:
@@ -1531,6 +1631,8 @@ def _copy_source_snapshot(
         try:
             chunk = os.read(source_descriptor, VIDEO_DIGEST_CHUNK_BYTES)
         except OSError as exc:
+            if exc.errno == errno.EDEADLK:
+                raise _failure("video_cloud_placeholder_unavailable") from exc
             raise _failure(
                 "video_artifact_unavailable",
                 details={"exception_type": type(exc).__name__},
@@ -1539,7 +1641,9 @@ def _copy_source_snapshot(
             break
         total += len(chunk)
         if total > expected_generation.size:
-            raise _worker_generation_change("video")
+            raise _worker_generation_change(
+                "video", phase="descriptor", fields=("size",)
+            )
         try:
             _write_all(snapshot_descriptor, chunk)
         except OSError as exc:
@@ -1549,7 +1653,7 @@ def _copy_source_snapshot(
             ) from exc
     _require_descriptor_generation(source_descriptor, expected_generation)
     if total != expected_generation.size:
-        raise _worker_generation_change("video")
+        raise _worker_generation_change("video", phase="descriptor", fields=("size",))
     try:
         snapshot_generation = FileGeneration.from_stat(os.fstat(snapshot_descriptor))
     except OSError as exc:
@@ -1631,6 +1735,8 @@ def _digest_open_descriptor(
         try:
             chunk = os.read(descriptor, VIDEO_DIGEST_CHUNK_BYTES)
         except OSError as exc:
+            if exc.errno == errno.EDEADLK:
+                raise _failure("video_cloud_placeholder_unavailable") from exc
             raise _failure(
                 "video_artifact_unavailable",
                 details={"exception_type": type(exc).__name__},
@@ -1639,11 +1745,13 @@ def _digest_open_descriptor(
             break
         total += len(chunk)
         if total > expected_generation.size:
-            raise _worker_generation_change("video")
+            raise _worker_generation_change(
+                "video", phase="descriptor", fields=("size",)
+            )
         digest.update(chunk)
     _require_descriptor_generation(descriptor, expected_generation)
     if total != expected_generation.size:
-        raise _worker_generation_change("video")
+        raise _worker_generation_change("video", phase="descriptor", fields=("size",))
     return digest.hexdigest()
 
 

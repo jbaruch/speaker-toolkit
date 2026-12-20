@@ -102,11 +102,11 @@ EventAlias = tuple[str, ...]
 
 
 def _ordered_words(value: str, stop_words: frozenset[str]) -> list[str]:
-    return [
-        word
-        for word in WORD_RE.findall(value.casefold())
-        if word not in stop_words and len(word) > 1
-    ]
+    return _significant_words(WORD_RE.findall(value.casefold()), stop_words)
+
+
+def _significant_words(words: Iterable[str], stop_words: frozenset[str]) -> list[str]:
+    return [word for word in words if word not in stop_words and len(word) > 1]
 
 
 def normalized_words(value: str) -> set[str]:
@@ -139,17 +139,21 @@ def _contains_ordered_subsequence(
     return position == len(needle)
 
 
-def _explicit_base_title_agrees(expected: str, observed: str) -> bool:
+def _explicit_base_title(expected: str) -> tuple[str, ...]:
     separator = TITLE_SUBTITLE_RE.search(expected)
     if separator is None:
-        return False
+        return ()
     lead = tuple(_ordered_words(expected[: separator.start()], TITLE_STOP_WORDS))
     if len(lead) < 2:
-        return False
+        return ()
     if len(lead) == 2 and not any(len(word) >= 8 for word in lead):
-        return False
-    observed_words = _ordered_words(observed, TITLE_STOP_WORDS)
-    return _contains_sequence(observed_words, lead)
+        return ()
+    return lead
+
+
+def normalized_expected_title(value: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the full title words and the distinctive explicit base title."""
+    return tuple(WORD_RE.findall(value.casefold())), _explicit_base_title(value)
 
 
 def titles_agree(expected: str, observed: str) -> bool:
@@ -160,24 +164,32 @@ def titles_agree(expected: str, observed: str) -> bool:
     when it appears contiguously in the provider title. Event identity is a
     separate check; callers must not use this result as delivery proof.
     """
-    expected_flat = " ".join(WORD_RE.findall(expected.casefold()))
-    observed_flat = " ".join(WORD_RE.findall(observed.casefold()))
+    return normalized_title_agrees(normalized_expected_title(expected), observed)
+
+
+def normalized_title_agrees(
+    expected: tuple[tuple[str, ...], tuple[str, ...]], observed: str
+) -> bool:
+    expected_tokens, lead = expected
+    observed_tokens = WORD_RE.findall(observed.casefold())
+    expected_flat = " ".join(expected_tokens)
+    observed_flat = " ".join(observed_tokens)
     if expected_flat and f" {expected_flat} " in f" {observed_flat} ":
         return True
-    expected_compact = "".join(WORD_RE.findall(expected.casefold()))
-    observed_compact = "".join(WORD_RE.findall(observed.casefold()))
+    expected_compact = "".join(expected_tokens)
+    observed_compact = "".join(observed_tokens)
     if len(expected_compact) >= 8 and expected_compact in observed_compact:
         return True
-    expected_words = normalized_words(expected)
-    observed_words = normalized_words(observed)
+    expected_words = set(_significant_words(expected_tokens, TITLE_STOP_WORDS))
+    observed_words = _significant_words(observed_tokens, TITLE_STOP_WORDS)
     if expected_words and observed_words:
-        overlap = len(expected_words & observed_words)
+        overlap = len(expected_words.intersection(observed_words))
         minimum = (
             1 if len(expected_words) == 1 else max(2, (len(expected_words) + 1) // 2)
         )
         if overlap >= minimum:
             return True
-    return _explicit_base_title_agrees(expected, observed)
+    return _contains_sequence(observed_words, lead)
 
 
 def event_alias(value: Any) -> EventAlias | None:

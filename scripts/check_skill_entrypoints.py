@@ -1,30 +1,27 @@
 #!/usr/bin/env python3
-"""Gate: skill entrypoints stay inside Tessl's token budget with live links.
+"""Gate: skill entrypoints stay inside their token budget with live links.
 
 Two failures this catches:
 
 1. Size. A SKILL.md is loaded in full the moment its skill triggers, before any
-   task-specific reference is selected. ``tessl plugin lint`` reports an
-   oversized entrypoint as an advisory, so a publish still succeeds while every
-   consumer pays the context cost on every trigger.
+   task-specific reference is selected. Nothing else fails an oversized
+   entrypoint, so a publish still succeeds while every consumer pays the
+   context cost on every trigger.
 
 2. Dangling references. Splitting detail out of a SKILL.md moves the content
-   behind a relative link. A typo'd or stale link is invisible to lint — the
-   agent follows the pointer at runtime, finds nothing, and silently proceeds
+   behind a relative link. A typo'd or stale link is invisible to package
+   validation — the agent follows the pointer at runtime, finds nothing, and silently proceeds
    without the routing contract the split assumed.
 
    Existing in the working tree is not the test. A link resolving through
    ``..`` into ``tests/``, into the repo-root ``scripts/``, or out of the repo
    entirely points at a file that ships in no package, and so dangles at
-   runtime exactly like a missing one. A target must resolve inside the repo,
-   sit under a path the manifest declares, and survive ``.tesslignore``.
+   runtime exactly like a missing one. A target must resolve inside the repo
+   and sit under a path ``agent-plugin.yaml`` declares.
 
-Token estimate is ``ceil(chars / CHARS_PER_TOKEN)``, which over-estimates
-Tessl's tokenizer: at the time this gate was written, a 35,162-char SKILL.md
-estimated 8,791 tokens here and ``tessl plugin lint`` reported 8,749. Erring
-high means a pass here implies a pass there, so the gate never green-lights a
-file lint would flag. Ceiling rather than truncation because 20,001 chars is
-over a 5,000-token budget and floor division would call it exactly 5,000.
+Token estimate is ``ceil(chars / CHARS_PER_TOKEN)``, which errs high against
+common tokenizers. Ceiling rather than truncation because 20,001 chars is over
+a 5,000-token budget and floor division would call it exactly 5,000.
 
 Usage: check_skill_entrypoints.py [<repo-root>]   (default: this repo)
 Stdout: one JSON object describing every entrypoint checked.
@@ -39,14 +36,14 @@ from __future__ import annotations
 
 import json
 import math
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-MANIFEST = ".tessl-plugin/plugin.json"
+import yaml
 
-# Tessl's recommended maximum tokens per skill entrypoint.
+MANIFEST = "agent-plugin.yaml"
+
+# Maximum tokens per skill entrypoint.
 TOKEN_BUDGET = 5000
 # Focused presentation entrypoints keep per-task discovery below the old router.
 PRESENTATION_TOKEN_BUDGET = 1500
@@ -76,7 +73,7 @@ class GateError(Exception):
 
 
 def estimate_tokens(text: str) -> int:
-    """Tessl-conservative token estimate for an entrypoint body."""
+    """Conservative token estimate for an entrypoint body."""
     return math.ceil(len(text) / CHARS_PER_TOKEN)
 
 
@@ -353,85 +350,32 @@ def declared_content_roots(repo_root: Path) -> list[str]:
         ) from error
 
     try:
-        manifest = json.loads(raw)
-    except json.JSONDecodeError as error:
+        manifest = yaml.safe_load(raw)
+    except yaml.YAMLError as error:
         raise GateError(
-            f"ERROR: {MANIFEST} is not valid JSON — {error.msg} "
-            f"at line {error.lineno} col {error.colno}.\n"
+            f"ERROR: {MANIFEST} is not valid YAML — {error}.\n"
             f"  Fix the syntax; this check cannot tell what the plugin ships"
             f" until the manifest parses."
         ) from error
 
+    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
     roots: list[str] = []
-    for field in ("skills", "rules"):
-        value = manifest.get(field)
-        if isinstance(value, str):
-            roots.append(value.rstrip("/"))
-        elif isinstance(value, list):
-            roots.extend(item.rstrip("/") for item in value if isinstance(item, str))
+    if isinstance(artifacts, dict):
+        for kind in ("skills", "rules", "scripts", "hooks"):
+            entries = artifacts.get(kind)
+            if not isinstance(entries, list):
+                continue
+            roots.extend(
+                entry["path"].rstrip("/")
+                for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+            )
     if not roots:
         raise GateError(
-            f"ERROR: {MANIFEST} declares neither `skills` nor `rules`.\n"
+            f"ERROR: {MANIFEST} declares no `artifacts` paths.\n"
             f"  Without declared content this check cannot tell what ships."
         )
     return roots
-
-
-def tesslignore_excluded(repo_root: Path, relative_paths: list[str]) -> set[str]:
-    """Which of ``relative_paths`` .tesslignore strips from the package.
-
-    Matching runs against a throwaway empty git repo with core.excludesFile
-    pointed at .tesslignore, so only .tesslignore patterns are consulted — the
-    same technique (and therefore the same semantics) as
-    scripts/check_package_contents.py.
-    """
-    ignore_file = repo_root / ".tesslignore"
-    if not ignore_file.is_file() or not relative_paths:
-        return set()
-
-    with tempfile.TemporaryDirectory() as scratch:
-        # Exit codes are inspected rather than check=True: a CalledProcessError
-        # escapes main()'s GateError handler as a traceback with empty stdout,
-        # which is the contract violation this whole path exists to avoid.
-        try:
-            init = subprocess.run(
-                ["git", "init", "-q", scratch], capture_output=True, text=True
-            )
-        except OSError as error:
-            raise GateError(
-                f"ERROR: could not run git to test .tesslignore patterns — {error}.\n"
-                f"  Install git, or make it reachable on PATH, then re-run."
-            ) from error
-        if init.returncode != 0:
-            raise GateError(
-                f"ERROR: git init failed (exit {init.returncode}) while preparing"
-                f" the scratch repo used to test .tesslignore patterns.\n"
-                f"  {init.stderr.strip()}"
-            )
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                scratch,
-                "-c",
-                f"core.excludesFile={ignore_file}",
-                "check-ignore",
-                "--no-index",
-                "--stdin",
-            ],
-            input="\n".join(relative_paths),
-            capture_output=True,
-            text=True,
-        )
-    # 0 = something matched, 1 = nothing matched. Anything else is a real
-    # failure, and treating it as "nothing excluded" would pass vacuously.
-    if result.returncode not in (0, 1):
-        raise GateError(
-            f"ERROR: git check-ignore failed (exit {result.returncode}) while"
-            f" testing .tesslignore patterns.\n"
-            f"  {result.stderr.strip()}"
-        )
-    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
 
 def classify_link(
@@ -454,15 +398,12 @@ def classify_link(
     return None
 
 
-def check_entrypoint(
-    skill_md: Path, repo_root: Path, roots: list[str]
-) -> tuple[dict, list[tuple[str, str]]]:
+def check_entrypoint(skill_md: Path, repo_root: Path, roots: list[str]) -> dict:
     """Size and link findings for one SKILL.md.
 
     ``skill_md`` is absolute — reads must not depend on the caller's working
     directory — while the reported path is repo-relative so diagnostics stay
-    copy-pasteable. Returns the record plus every in-package link target, which
-    the caller batch-tests against .tesslignore.
+    copy-pasteable.
     """
     relative = skill_md.relative_to(repo_root).as_posix()
     try:
@@ -481,14 +422,11 @@ def check_entrypoint(
         ) from error
 
     unresolved: list[dict] = []
-    shipped: list[tuple[str, str]] = []
     for destination in extract_link_destinations(body):
         if not is_repo_relative(destination):
             continue
         finding = classify_link(destination, skill_md.parent, repo_root, roots)
         if finding is None:
-            target = (skill_md.parent / destination.split("#", 1)[0]).resolve()
-            shipped.append((destination, target.relative_to(repo_root).as_posix()))
             continue
         reason, resolved = finding
         unresolved.append(
@@ -501,17 +439,14 @@ def check_entrypoint(
         if skill_md.parent.name in PRESENTATION_SKILLS
         else TOKEN_BUDGET
     )
-    return (
-        {
-            "path": relative,
-            "chars": len(body),
-            "tokens": tokens,
-            "token_budget": budget,
-            "over_budget_by": max(0, tokens - budget),
-            "dangling_links": unresolved,
-        },
-        shipped,
-    )
+    return {
+        "path": relative,
+        "chars": len(body),
+        "tokens": tokens,
+        "token_budget": budget,
+        "over_budget_by": max(0, tokens - budget),
+        "dangling_links": unresolved,
+    }
 
 
 def run(repo_root: Path) -> tuple[dict, list[str]]:
@@ -535,30 +470,7 @@ def run(repo_root: Path) -> tuple[dict, list[str]]:
 
     roots = declared_content_roots(repo_root)
 
-    results: list[dict] = []
-    shipped_by_entrypoint: list[list[tuple[str, str]]] = []
-    for skill_md in entrypoints:
-        record, shipped = check_entrypoint(skill_md, repo_root, roots)
-        results.append(record)
-        shipped_by_entrypoint.append(shipped)
-
-    # One batch call: a target can be declared plugin content and still be
-    # stripped from the package by a .tesslignore pattern, which leaves the
-    # same runtime-dangling pointer as a missing file.
-    candidates = sorted(
-        {relative for shipped in shipped_by_entrypoint for _, relative in shipped}
-    )
-    excluded = tesslignore_excluded(repo_root, candidates)
-    for record, shipped in zip(results, shipped_by_entrypoint):
-        for destination, relative in shipped:
-            if relative in excluded:
-                record["dangling_links"].append(
-                    {
-                        "destination": destination,
-                        "reason": "excluded from the package by .tesslignore",
-                        "resolved": relative,
-                    }
-                )
+    results = [check_entrypoint(skill_md, repo_root, roots) for skill_md in entrypoints]
 
     oversized = [r for r in results if r["over_budget_by"] > 0]
     dangling = [r for r in results if r["dangling_links"]]
@@ -604,8 +516,8 @@ def run(repo_root: Path) -> tuple[dict, list[str]]:
             "  A pointer that resolves to nothing fails silently at runtime: the"
             " agent follows it, finds nothing, and proceeds without the routing"
             " contract. Existing in the working tree is not enough — the target"
-            " must ship, so it has to sit under a path the manifest declares and"
-            " survive .tesslignore. Fix the path, restore the file, or move it"
+            " must ship, so it has to sit under a path the manifest declares."
+            " Fix the path, restore the file, or move it"
             " into the skill's own references/."
         )
 

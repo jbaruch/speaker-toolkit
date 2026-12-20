@@ -128,7 +128,5 @@ local review continuity, not a catalog mutation receipt or a source of approval
 for other skills. Exact validation and state transitions live in
 `skills/vault-ingress/scripts/crop-reviewer.js` (`restore`, `edit`, `approve`).
 
-The HTML and JavaScript templates have byte-identical `.txt` mirrors for the
-plugin install filter. The builder reads those mirrors when source extensions
-are absent. No generated reviewer, sampled image, or live proposal TSV belongs
+No generated reviewer, sampled image, or live proposal TSV belongs
 in the shipped package.

@@ -54,11 +54,12 @@ def test_container_paths_are_derived_from_the_vault_root(deckops_doctor, tmp_pat
 def test_import_source_sits_outside_the_plugin_tree(deckops_doctor, tmp_path):
     """The whole point: a path the VBA-editor Import panel can actually show.
 
-    An installed plugin lives under a hidden `.tessl/` directory, so the .bas must
+    An installed plugin lives under a hidden install directory such as
+    `.claude/skills/`, so the .bas must
     be reachable from the vault instead.
     """
     paths = deckops_doctor.container_paths(tmp_path)
-    assert ".tessl" not in str(paths["import_source"])
+    assert ".claude" not in str(paths["import_source"])
     assert paths["import_source"].parent == paths["container"].parent
 
 
@@ -251,32 +252,41 @@ def test_smoke_test_fixture_avoids_layout_dependent_placeholders(layout_dependen
 # --- review regressions (PR #412) --------------------------------------------
 
 
-def _mirrors_only_install(tmp_path) -> Path:
-    """A scripts dir shaped like a fresh `tessl install`: mirrors, no sources."""
+def _installed_scripts(tmp_path, *, with_bas: bool = True) -> Path:
+    """A scripts dir shaped like an installed plugin: the real files, no mirrors."""
     import shutil
 
     scripts = tmp_path / "installed"
     scripts.mkdir()
-    for f in _scripts_dir().glob("*.txt"):
-        shutil.copyfile(f, scripts / f.name)
     for f in _scripts_dir().glob("*.py"):
         shutil.copyfile(f, scripts / f.name)
+    if with_bas:
+        shutil.copyfile(_scripts_dir() / "RunDeckOps.bas", scripts / "RunDeckOps.bas")
     return scripts
 
 
-def test_a_fresh_install_is_not_reported_as_driver_drift(deckops_doctor, tmp_path):
-    """tessl install lands mirrors and no sources; check() reads those as orphans.
-
-    Materializing is the supported recovery, so it runs before the drift check —
-    otherwise a valid installation is told to reinstall itself.
-    """
-    scripts = _mirrors_only_install(tmp_path)
+def test_an_installed_plugin_with_its_real_driver_has_no_drift(
+    deckops_doctor, tmp_path
+):
+    scripts = _installed_scripts(tmp_path)
     vault = tmp_path / "vault"
     vault.mkdir()
     report = deckops_doctor.diagnose(vault, scripts, True, "darwin")
     assert report["drivers"]["problems"] == []
+    assert "materialized" not in report["drivers"]
     assert report["status"] == "setup_required"
-    assert "RunDeckOps.bas" in report["drivers"]["materialized"]
+    assert report["expected_stamp"]
+
+
+def test_a_missing_driver_is_reported_not_restored(deckops_doctor, tmp_path):
+    """The doctor reads the real driver only; it never recreates one from a .txt."""
+    scripts = _installed_scripts(tmp_path, with_bas=False)
+    (scripts / "RunDeckOps.bas.txt").write_text("a leftover, never read")
+    report = deckops_doctor.diagnose(tmp_path, scripts, True, "darwin")
+    assert report["status"] == "driver_drift"
+    assert report["expected_stamp"] == ""
+    assert any("reinstall the plugin" in p for p in report["drivers"]["problems"])
+    assert not (scripts / "RunDeckOps.bas").exists()
 
 
 @pytest.mark.parametrize(
@@ -291,33 +301,14 @@ def test_a_malformed_stamp_reports_drift_instead_of_crashing(
     deckops_doctor, tmp_path, stamp_text, problem
 ):
     """A damaged real driver gets one actionable stamp diagnostic, not two."""
-    scripts = _mirrors_only_install(tmp_path)
-    for name in ("RunDeckOps.bas", "RunDeckOps.bas.txt"):
-        (scripts / name).write_text(stamp_text, encoding="utf-8")
+    scripts = _installed_scripts(tmp_path)
+    (scripts / "RunDeckOps.bas").write_text(stamp_text, encoding="utf-8")
     report = deckops_doctor.diagnose(tmp_path, scripts, True, "darwin")
     assert report["status"] == "driver_drift"
     assert report["expected_stamp"] == ""
     problems = report["drivers"]["problems"]
     assert sum(problem in p for p in problems) == 1
     assert len(problems) == len(set(problems))
-
-
-def test_a_mirror_only_stamp_problem_is_not_lost(deckops_doctor, tmp_path, monkeypatch):
-    """The fallback mirror needs its own stamp check when no real is available."""
-    scripts = _mirrors_only_install(tmp_path)
-    (scripts / "RunDeckOps.bas.txt").write_text(
-        "Option Explicit\n' no stamp line\n", encoding="utf-8"
-    )
-    # Keep this test on the fallback-reader branch rather than restoring the real.
-    monkeypatch.setattr(deckops_doctor.sync_deck_drivers, "materialize", lambda _: [])
-    report = deckops_doctor.diagnose(tmp_path, scripts, True, "darwin")
-    assert report["status"] == "driver_drift"
-    assert report["expected_stamp"] == ""
-    problems = report["drivers"]["problems"]
-    assert (
-        sum(p.startswith("RunDeckOps.bas has no Public Const") for p in problems) == 1
-    )
-    assert any("orphan mirror" in p and "RunDeckOps.bas.txt" in p for p in problems)
 
 
 def test_a_container_open_elsewhere_still_counts_as_set_up(deckops_doctor):
@@ -353,11 +344,48 @@ def test_an_unreachable_macro_with_a_container_open_is_not_setup_required(
     )
 
 
-def test_powerpoint_closed_with_no_container_anywhere_is_setup_required(deckops_doctor):
+def test_powerpoint_closed_with_no_canonical_container_is_not_setup_required(
+    deckops_doctor,
+):
+    """#640: a closed PowerPoint names no open container, so an empty canonical
+    path cannot prove first use; a working container may live elsewhere."""
     assert (
         _verdict(deckops_doctor, container_exists=False, probe={"state": "not_running"})
-        == "setup_required"
+        == "container_not_found"
     )
+
+
+def test_container_not_found_next_step_offers_both_paths(
+    deckops_doctor, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        deckops_doctor, "run_probe", lambda scripts_dir: {"state": "not_running"}
+    )
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), False, "darwin")
+    assert report["status"] == "container_not_found"
+    assert report["setup_complete"] is False
+    assert str(report["container"]["canonical_path"]) in report["next_step"]
+    assert "elsewhere" in report["next_step"]
+    assert "deck-editing-setup.md" in report["next_step"]
+
+
+def test_a_dangling_canonical_symlink_is_reported_as_a_broken_link(
+    deckops_doctor, tmp_path
+):
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.symlink_to(tmp_path / "gone" / "DeckOps.pptm")
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["exists"] is False
+    assert report["container"]["broken_link"] is True
+
+
+def test_a_real_canonical_container_is_not_a_broken_link(deckops_doctor, tmp_path):
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"")
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["broken_link"] is False
 
 
 def test_report_flags_a_container_open_off_the_canonical_path(deckops_doctor, tmp_path):
@@ -455,11 +483,10 @@ def test_main_exits_nonzero_when_the_probe_could_not_run(
     assert "UNKNOWN" in out.err
 
 
-def test_docstring_does_not_claim_to_be_read_only(deckops_doctor):
-    """diagnose() writes missing drivers; a blanket read-only claim is false."""
+def test_docstring_states_that_drivers_are_reported_not_repaired(deckops_doctor):
     doc = deckops_doctor.__doc__
-    assert "Read-only." not in doc
-    assert "materialize" in doc
+    assert "never repaired" in doc
+    assert "materialize" not in doc
 
 
 def test_main_on_a_foreign_platform_says_so_and_still_returns_a_verdict(
@@ -943,3 +970,29 @@ def test_the_codecs_a_real_container_uses_are_allowed(deckops_doctor, tmp_path):
         assert r["readable"] is True, name
         assert r["has_module"] is True, name
         assert r["has_stamp_macro"] is True, name
+
+
+def test_a_resolving_canonical_symlink_is_not_a_broken_link(deckops_doctor, tmp_path):
+    real = tmp_path / "elsewhere" / "DeckOps.pptm"
+    real.parent.mkdir()
+    real.write_bytes(b"")
+    canonical = deckops_doctor.container_paths(tmp_path)["container"]
+    canonical.parent.mkdir(parents=True)
+    canonical.symlink_to(real)
+    report = deckops_doctor.diagnose(tmp_path, _scripts_dir(), True, "darwin")
+    assert report["container"]["exists"] is True
+    assert report["container"]["broken_link"] is False
+
+
+def test_main_exits_zero_for_container_not_found(
+    deckops_doctor, tmp_path, capsys, on_darwin, monkeypatch
+):
+    """A closed PowerPoint is a verdict, not a failure to reach one."""
+    monkeypatch.setattr(
+        deckops_doctor, "run_probe", lambda scripts_dir: {"state": "not_running"}
+    )
+    rc = deckops_doctor.main(["--vault-root", str(tmp_path)])
+    out = capsys.readouterr()
+    assert rc == 0
+    assert json.loads(out.out)["status"] == "container_not_found"
+    assert "elsewhere" in out.err

@@ -3,14 +3,17 @@
 
 Processing completion and run completion are different events. A queue claim
 closes when ``persist-results.py`` merges a batch; that says nothing about the
-speaker. This ledger records what the run still owes after the merge: the
-downstream steps that turn persisted returns into rendered analyses, summary,
-profile, and goal outcomes; the clarification offer and its disposition; the
-clarification session when the offer is accepted; and the end report. A run is
-complete only when every obligation carries an explicit disposition. Silence,
-elapsed time, and an invitation merely sent never resolve an obligation, so an
-interrupted run shows up in ``pending`` until the speaker answers or the report
-is delivered.
+speaker. This ledger records what the run still owes after the merge, in the
+order it is owed: the clarification offer and its disposition, and the
+clarification session when the offer is accepted, while the speaker is still
+present; then the downstream steps that turn persisted returns and the
+speaker's answers into rendered analyses, summary, profile, and goal outcomes;
+and the end report. ``record-downstream`` and ``record-report`` refuse until
+every obligation before them is resolved, so the interview can never be pushed
+behind the downstream work. A run is complete only when every obligation
+carries an explicit disposition. Silence, elapsed time, and an invitation
+merely sent never resolve an obligation, so an interrupted run shows up in
+``pending`` until the speaker answers or the report is delivered.
 
 Usage:
     run-obligations.py <tracking-database.json> adopt --now <ISO-8601>
@@ -359,8 +362,12 @@ def offer_mode_for(talks: list[dict[str, Any]]) -> str:
 
 
 def next_action(run: dict[str, Any]) -> str:
-    if run["downstream"]["state"] == DOWNSTREAM_OWED:
-        return NEXT_DOWNSTREAM
+    """The first obligation the run still owes, in the order it is owed.
+
+    The interview comes first: offer, answer, and an accepted session are owed
+    while the speaker is present, before the downstream steps that consume the
+    answers. A run with nothing to clarify goes straight to its downstream steps.
+    """
     clarification = run["clarification"]
     state = clarification["state"]
     if state == STATE_OWED:
@@ -371,6 +378,8 @@ def next_action(run: dict[str, Any]) -> str:
         SESSION_COMPLETED
     ):
         return NEXT_SESSION
+    if run["downstream"]["state"] == DOWNSTREAM_OWED:
+        return NEXT_DOWNSTREAM
     if run["end_report"]["state"] == REPORT_OWED:
         return NEXT_REPORT
     return NEXT_NONE
@@ -837,8 +846,9 @@ def _upgrade_session_claim(run: dict[str, Any], label: str) -> None:
     session["claim_token"] = None
     session["claimed_at"] = None
     if state == SESSION_PENDING:
-        # Schema 2's Step 9 advanced the counter before recording the session,
-        # so a pending one may already be counted; reconcile-count decides.
+        # Schema 2's clarification handoff advanced the counter before recording
+        # the session, so a pending one may already be counted; reconcile-count
+        # decides.
         session[LEGACY_COUNT_FIELD] = LEGACY_COUNT_UNKNOWN
 
 
@@ -895,8 +905,8 @@ def _validate_run(run: dict[str, Any], label: str, vault_root: Path) -> None:
         run["completed_at"], f"{label} completed_at", present=delivered
     )
     if delivered:
-        # A report goes out only after the downstream steps and the offer's
-        # answer; a record claiming otherwise is not one this script wrote.
+        # A report goes out only after the offer's answer and the downstream
+        # steps; a record claiming otherwise is not one this script wrote.
         if run["downstream"]["state"] != DOWNSTREAM_COMPLETED:
             raise _invalid(label, "end_report is delivered while downstream is owed")
         if run["clarification"]["state"] in {STATE_OWED, STATE_OFFERED}:
@@ -1487,12 +1497,28 @@ def _apply_recency(
     )
 
 
+def _require_interview(run: dict[str, Any], command: str) -> None:
+    """The speaker answered, and an accepted session finished, before ``command``.
+
+    The interview is owed right after the merge, while the speaker is present;
+    the downstream steps and the report consume its answers, so neither can be
+    recorded ahead of it.
+    """
+    if not clarification_resolved(run):
+        raise RunObligationsError(
+            f"run {run['run_id']!r} still owes its clarification interview "
+            f"({next_action(run)}); {command} follows the speaker's answer and "
+            "any accepted session: interview the speaker (Step 5) first",
+            reason_code="invalid_transition",
+        )
+
+
 def _require_downstream(run: dict[str, Any], command: str) -> None:
     if run["downstream"]["state"] != DOWNSTREAM_COMPLETED:
         raise RunObligationsError(
             f"run {run['run_id']!r} has not recorded its downstream steps "
-            f"(rendering, summary, profile, goals); {command} follows "
-            "record-downstream, which follows Step 8",
+            f"(rendering, summary, PPTX, profile, goals); {command} follows "
+            "record-downstream, which closes Step 9",
             reason_code="invalid_transition",
         )
 
@@ -1571,7 +1597,7 @@ def command_open(context: Context, args: argparse.Namespace) -> dict[str, Any]:
         )
     if joined and state == STATE_OFFERED:
         # The standing offer covers less than the run now does: withdraw it
-        # so Step 9 makes it again with the fuller topics and recency.
+        # so Step 5 makes it again with the fuller topics and recency.
         clarification.update({"state": STATE_OWED, "offered_at": None, "topics": []})
     recency_open = clarification["state"] in {STATE_OWED, STATE_NOT_APPLICABLE}
     talks: list[dict[str, Any]] = []
@@ -1630,6 +1656,7 @@ def command_record_downstream(
         # Replay-safe: recording twice after a crash is the same fact twice.
         if run["downstream"]["state"] == DOWNSTREAM_COMPLETED:
             return {"replayed": True}
+        _require_interview(run, "record-downstream")
         run["downstream"] = {"state": DOWNSTREAM_COMPLETED, "completed_at": stamp}
         return {}
 
@@ -1656,7 +1683,6 @@ def command_record_offer(context: Context, args: argparse.Namespace) -> dict[str
     topics = list(dict.fromkeys(topics))
 
     def mutate(run: dict[str, Any], stamp: str, now: datetime) -> dict[str, Any]:
-        _require_downstream(run, "record-offer")
         clarification = run["clarification"]
         state = clarification["state"]
         if state == STATE_OFFERED:
@@ -1974,9 +2000,9 @@ def command_count_session(context: Context, args: argparse.Namespace) -> dict[st
             if legacy == LEGACY_COUNT_UNKNOWN:
                 raise RunObligationsError(
                     f"run {run_id!r} session began under run-record schema 2, "
-                    "whose Step 9 counted before recording, so it may be "
-                    "counted already; record which with reconcile-count, then "
-                    "count it",
+                    "whose clarification handoff counted before recording, so it "
+                    "may be counted already; record which with reconcile-count, "
+                    "then count it",
                     reason_code="session_count_unknown",
                 )
             outcome = _count_in_database(
@@ -2050,15 +2076,21 @@ def command_record_session(
                 "the session",
                 reason_code="session_not_counted",
             )
+        # A session inside the run comes before the downstream steps, whose
+        # profile regeneration (Step 8) consumes its answers. Only a session
+        # recorded after those steps (a deferred offer raised again) has to
+        # refresh the profile itself.
         if (
             inputs == PROFILE_INPUTS_CHANGED
             and not refreshed
+            and run["downstream"]["state"] == DOWNSTREAM_COMPLETED
             and context.profile_path.exists()
         ):
             raise RunObligationsError(
-                f"the session changed profile inputs and {context.profile_path} "
-                "exists; regenerate the profile (Step 7) first, then record the "
-                "session with --profile-refreshed",
+                f"the session changed profile inputs after the run's downstream "
+                f"steps were recorded, and {context.profile_path} exists; "
+                "regenerate the profile (Step 8) first, then record the session "
+                "with --profile-refreshed",
                 reason_code="profile_refresh_required",
             )
         session["state"] = SESSION_COMPLETED
@@ -2113,15 +2145,8 @@ def command_record_report(context: Context, args: argparse.Namespace) -> dict[st
     digest = hashlib.sha256(content).hexdigest()
 
     def mutate(run: dict[str, Any], stamp: str, _now: datetime) -> dict[str, Any]:
+        _require_interview(run, "record-report")
         _require_downstream(run, "record-report")
-        if not clarification_resolved(run):
-            raise RunObligationsError(
-                f"run {run['run_id']!r} still owes its clarification "
-                f"disposition ({next_action(run)}); the end report is delivered "
-                "after the speaker answers, so the report can carry any profile "
-                "refresh the answers caused",
-                reason_code="invalid_transition",
-            )
         report = run["end_report"]
         # The copy is installed before the ledger commit and kept whatever the
         # commit does: content-addressed, it is shared by every delivery of
@@ -2538,7 +2563,8 @@ def build_parser() -> JsonArgumentParser:
 
     downstream = actions.add_parser(
         "record-downstream",
-        help="rendering, summary, profile, and goal steps completed for the run",
+        help="rendering, summary, PPTX, profile, and goal steps completed, "
+        "after the interview",
     )
     with_run(downstream)
 

@@ -11,9 +11,10 @@ FULL — an illustrated slide (one with an `image_prompt`, which generation
   1. Record the slide + illustration in the backgrounds manifest (--backgrounds-out),
      keyed by its deck slide number after ExpandBuilds (a build parent has none).
      The illustration becomes the slide BACKGROUND FILL via a later ApplyBackgrounds
-     VBA pass (apply-backgrounds.sh) — NOT a python-pptx picture shape, which would
-     sit above the layout's halftone-dot overlay and which a python-pptx round-trip
-     would drop. See rules/deck-editing-rules.md.
+     VBA pass (apply-backgrounds.sh) — NOT a python-pptx picture shape, which a
+     python-pptx round-trip would drop. Layout graphics (halftone, slide number,
+     footer, date) are hidden unless the manifest says ``layout_graphics: show``.
+     See skills/presentation-builder/references/deck-editing-rules.md.
   2. Add a zone-sized semi-transparent scrim above the (later) background and below
      the text (if not already present).
   3. Reposition title text boxes into the designed safe zone:
@@ -37,13 +38,14 @@ FULL-POSTER — style_anchor sets `composition: poster-theatrical`; every FULL
 
 The outline is the single source of truth for slide format and zone
 assignments — the same fields that `generate-illustrations.py` reads.
-See `rules/title-overlay-rules.md` for the title-overlay policy and
+See `skills/illustrations/references/title-overlay-rules.md` for the title-overlay policy and
 `skills/illustrations/references/generation.md` for the format vocabulary.
 
 Usage:
     apply-illustrations-to-deck.py DECK ILLUSTRATIONS_DIR OUTLINE_YAML \\
         [--out OUT_DECK] [--image-ext jpg|jpeg|png] \\
-        [--scrim-color RRGGBB] [--scrim-alpha 0-100000]
+        [--scrim-color RRGGBB] [--scrim-alpha 0-100000] \\
+        [--layout-graphics hide|show]
 
 Stdout is one JSON object: ``ok``, the written ``deck`` (null when the outline
 has nothing to apply), ``updated`` and ``eligible`` slide counts, the per-slide
@@ -78,7 +80,7 @@ from footer_stamp import (
     FooterStampError,
     deck_stamp_set,
     require_one_geometry,
-    stamp_footer_file,
+    stamp_footer_file_with_ink,
     stamp_spec,
     stamped_slide,
     unusable_image,
@@ -86,7 +88,7 @@ from footer_stamp import (
 
 # outline.yaml is the single source of truth; its schema + loader live with the
 # presentation-creator scripts. A sibling skill shares this skill directory's
-# naming under Tessl and ACR alike.
+# naming.
 _SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(
     0,
@@ -164,17 +166,35 @@ IMGTXT_BODY_HEIGHT_IN = (
 
 # Default scrim: 45% black. Decks with a strong tonal style (warm sepia,
 # cool night, etc.) should pass a sampled color via --scrim-color.
-# See suggest-scrim-color.py (same directory) and rules/title-overlay-rules.md §5.
+# See suggest-scrim-color.py (same directory) and skills/illustrations/references/title-overlay-rules.md §5.
 DEFAULT_SCRIM_HEX = "000000"
 DEFAULT_SCRIM_ALPHA = 45000
 
 SCRIM_SHAPE_NAME = "_title_scrim"
 
 
-# Poster-theatrical composition (rules/title-overlay-rules.md): title + footer
+# Poster-theatrical composition (skills/illustrations/references/title-overlay-rules.md): title + footer
 # are baked into the image, so FULL slides get a background only — no scrim, no
 # overlaid title. QR is the only thing inserted afterward.
 POSTER_COMPOSITION = "poster-theatrical"
+
+
+def resolve_layout_graphics(poster: bool, requested: str) -> str:
+    """``hide`` or ``show`` for the backgrounds manifest.
+
+    Slides hide the template's layout graphics unless the caller opts in.
+    A poster-theatrical deck always hides: its title and footer are baked into
+    the art, and the layout's halftone and slide number would paint over them.
+    """
+    if requested not in ("hide", "show"):
+        raise ValueError(f"layout_graphics must be 'hide' or 'show', got {requested!r}")
+    if poster and requested == "show":
+        raise ValueError(
+            "poster-theatrical decks always hide layout graphics (the template "
+            "halftone, slide number, footer and date paint over the baked title "
+            "and footer); drop --layout-graphics show"
+        )
+    return "hide" if poster else requested
 
 
 def parse_composition(outline_path: Path) -> str | None:
@@ -604,6 +624,7 @@ def apply(
     for n in sorted(poster_full_slides):
         illust = illust_dir / f"slide-{n:02d}.{ext}"
         deck_n = deck_slide_number(n, build_counts, place)
+        footer_ink = None
         if deck_n is None:
             # A build parent: its frames, stamped by the build manifest,
             # replace it and carry their own backgrounds.
@@ -617,7 +638,9 @@ def apply(
             text, style = footer_stamp
             stamped_dir = illust_dir / "footer-stamped"
             try:
-                stamped = stamp_footer_file(illust, stamped_dir, text, style)
+                stamped, footer_ink = stamp_footer_file_with_ink(
+                    illust, stamped_dir, text, style
+                )
             except OSError as exc:
                 raise ApplyError(
                     f"cannot stamp {illust.name} into {stamped_dir} ({_why(exc)}); "
@@ -626,7 +649,7 @@ def apply(
                 ) from exc
             backgrounds[deck_n] = str(stamped.resolve())
             _progress(
-                f"  [{n:02d}] poster FULL  bg->VBA  (title baked, footer stamped)"
+                f"  [{n:02d}] poster FULL  bg->VBA  (title baked, footer stamped in {footer_ink})"
             )
         results.append(
             {
@@ -634,7 +657,8 @@ def apply(
                 "deck_slide": deck_n,
                 "format": "FULL-POSTER",
                 "zone": None,
-                "footer_stamped": footer_stamp is not None and deck_n is not None,
+                "footer_stamped": footer_ink is not None,
+                **({"footer_ink": footer_ink} if footer_ink is not None else {}),
             }
         )
 
@@ -703,6 +727,16 @@ def main():
         "(default: <out_stem>.backgrounds.json). Feed it to "
         "apply-backgrounds.sh to set the backgrounds via PowerPoint.",
     )
+    ap.add_argument(
+        "--layout-graphics",
+        default="hide",
+        choices=["hide", "show"],
+        help="Whether slides show the template's layout graphics (halftone "
+        "overlay, slide number, footer, date). Default hide. "
+        "Poster-theatrical always hides. Show requires a safe_zone slide "
+        "without builds so ApplyBackgrounds can read the setting from the "
+        "backgrounds manifest and apply it to every slide.",
+    )
     args = ap.parse_args()
     if not args.outline.is_file():
         raise SystemExit(f"ERROR: outline not found: {args.outline}")
@@ -716,6 +750,10 @@ def main():
         out_deck.stem + ".backgrounds.json"
     )
     poster = parse_composition(args.outline) == POSTER_COMPOSITION
+    try:
+        layout_graphics = resolve_layout_graphics(poster, args.layout_graphics)
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
     zones = parse_zones(args.outline)
     img_txt_slides = parse_img_txt_slides(args.outline)
     # Poster-theatrical decks are all background-only FULL slides — no Safe zones,
@@ -730,6 +768,14 @@ def main():
         )
     # In poster-theatrical mode, FULL slides get a background only (text baked in).
     poster_full_slides = parse_full_slides(args.outline) if poster else set()
+    build_counts = parse_build_counts(args.outline)
+    # Only safe-zone slides that survive ExpandBuilds feed the standard manifest.
+    if layout_graphics == "show" and not (zones.keys() - build_counts.keys()):
+        raise SystemExit(
+            "ERROR: no backgrounds manifest will be written. Layout graphics "
+            "require a slide with safe_zone, a non-empty image_prompt, and no builds. "
+            "Add an eligible slide or drop --layout-graphics show."
+        )
     total_slides = len(zones) + len(img_txt_slides) + len(poster_full_slides)
     if total_slides == 0:
         _progress(
@@ -771,7 +817,7 @@ def main():
             args.scrim_alpha,
             poster_full_slides,
             footer,
-            parse_build_counts(args.outline),
+            build_counts,
             outline_schema.deck_positions(
                 outline_schema.load_outline_partial(args.outline).slides
             ),
@@ -783,7 +829,9 @@ def main():
 
     if backgrounds:
         manifest = {
-            "backgrounds": {str(n): path for n, path in sorted(backgrounds.items())}
+            "schema_version": 1,
+            "layout_graphics": layout_graphics,
+            "backgrounds": {str(n): path for n, path in sorted(backgrounds.items())},
         }
         try:
             backgrounds_out.write_text(json.dumps(manifest, indent=2) + "\n")

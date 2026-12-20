@@ -1,7 +1,7 @@
 # Deck Editing — One-Time Setup Walkthrough
 
 First-time setup for the PowerPoint-native deck-editing tooling
-(`RunDeckOps.bas` + `run-deck-ops.sh`; see `rules/deck-editing-rules.md`).
+(`RunDeckOps.bas` + `run-deck-ops.sh`; see [deck-editing-rules](deck-editing-rules.md)).
 **macOS + Microsoft PowerPoint only.**
 
 Steps 1–4 are manual GUI actions only the user can perform; the agent presents
@@ -40,9 +40,10 @@ same thing as one sentence:
 | `setup_required` | No macro container on this machine | Step 1 |
 | `macro_unreachable` | Container not open, macros off, or the module was NEVER imported | Steps 1–3 |
 | `powerpoint_not_running` | Set up; PowerPoint just isn't open | Step 6 |
+| `container_not_found` | PowerPoint isn't open and nothing is at the canonical path, so the doctor cannot tell first use from a container kept elsewhere | Ask the user: open their existing `DeckOps.pptm` and re-run, or Step 1 if they have none |
 | `macro_stale` | The macro answered with an old stamp — setup is done, it needs a re-import | Step 3 (Updating) |
 | `macro_stale_inferred` | The open container may hold a module with no version macro or still need file approval | Step 3. Check Step 1 if no file-approval prompt appears. |
-| `driver_drift` | Shipped drivers don't match their mirrors | Read `drivers.problems`; it names the fix |
+| `driver_drift` | Driver missing, or the `RunDeckOps.bas` stamp is stale | Read `drivers.problems`; it names the fix |
 | `probe_failed` | The probe could not run, so the state is UNKNOWN | Read `live.detail` — usually denied Automation consent (Step 4) |
 | `probe_missing` | The probe driver or `osascript` is absent | Reinstall the plugin |
 | `unsupported_platform` | Not macOS | No deck build is possible here |
@@ -56,12 +57,10 @@ versus everything-else, and no reading on whether the macro is current. A
 container open from a path other than the canonical one still counts as set up —
 `container.canonical_mismatch` reports the difference, and `next_step` names the
 file the user actually has open rather than sending them to create a second one.
-
-Heads-up for installed plugins: `tessl install` ships only `.md/.py/.json/.sh/.txt`
-and STRIPS `.bas`/`.applescript`, so `RunDeckOps.bas` and the `.applescript`
-drivers aren't on disk after install. The doctor and the `.sh` wrappers restore
-them automatically from their committed `.txt` mirrors; a dev checkout already
-has them. Nothing here requires a manual restore.
+`container.broken_link` is true when the canonical path is a symlink whose target
+does not resolve. Synced folders such as Google Drive store links with an empty
+target, so do not relocate the container with a link there: keep the real file
+at the canonical path, or open the container from where it lives.
 
 ## Step 1 — Check PowerPoint macro notifications
 
@@ -104,16 +103,15 @@ deck must never carry the macro.
 ## Step 3 — Import the macro
 
 **First, put the `.bas` somewhere the user can actually reach it.** On an
-installed plugin the module lives under a hidden `.tessl/` directory, which
-PowerPoint's Import panel does not show — so export a copy next to the container:
+installed plugin the module lives under a hidden install directory such as
+`.claude/skills/`, which PowerPoint's Import panel does not show — so export a copy next to the container:
 
 ```bash
 "{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/sync-deck-drivers.py" \
   export --to "{vault_root}/.deckops"
 ```
 
-It prints the exported path as JSON (`{"exported": "..."}`). Materializes the
-`.bas` from its mirror first if the install stripped it, and refreshes a stale
+It prints the exported path as JSON (`{"exported": "..."}`). It refreshes a stale
 earlier export. Give the user that exact absolute path.
 
 Then ask the user to open the VBA editor (**Tools → Macro → Visual Basic Editor**,
@@ -329,7 +327,7 @@ Steps 1–4 are one-time per machine; this is what happens on EVERY real deck bu
 3. The agent runs the passes in order against uniquely-named copies:
    structural build → `ExpandBuilds` → speaker notes → backgrounds → QR.
    `ExpandBuilds` renumbers later slides, so it runs before the by-index passes
-   (see `rules/deck-editing-rules.md`).
+   (see [deck-editing-rules](deck-editing-rules.md)).
 4. On the FIRST run after setup, the user clicks the macOS Automation prompt
    (Step 4). Run subsequent passes only on the files and output destination
    authorized for the build. Follow the file access instructions below.

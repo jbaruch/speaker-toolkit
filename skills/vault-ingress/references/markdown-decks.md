@@ -108,7 +108,7 @@ collection, so a later render — the deck gained three slides, the speaker
 reworked the demo — reads its source instead of asking whoever remembers:
 
 ```json
-{"schema_version": 1, "mutations": [{
+{"schema_version": 2, "mutations": [{
   "kind": "record_markdown_deck",
   "filename": "spring-rag-jcon.md",
   "expect": {"deck_source_path": {"$missing": true}},

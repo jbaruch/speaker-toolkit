@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib
 import logging
@@ -900,6 +901,33 @@ def test_cache_key_closes_generation_root_availability_profiles_and_policy(
         tmp_path,
         replace(receipt, generation=replace(generation, inode=32)),
     )
+
+
+def test_probe_read_deadlock_reports_cloud_placeholder(tmp_path, monkeypatch):
+    artifact = tmp_path / "online.pdf"
+    artifact.write_bytes(_synthetic_pdf(1))
+    read = os.read
+
+    def blocked_read(descriptor, size):
+        if os.fstat(descriptor).st_ino == artifact.stat().st_ino:
+            raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK))
+        return read(descriptor, size)
+
+    def run_probe(_command, generations, _payload, _sensitive, _limits):
+        payload = pdf_evidence._pdf_probe_child(
+            artifact,
+            expected_generation=generations["pdf"],
+            max_input_bytes=pdf_evidence.PDF_MAX_INPUT_BYTES,
+            max_pages=pdf_evidence.PDF_MAX_PAGES,
+        )
+        return pdf_evidence.WorkerResult(payload, generations)
+
+    monkeypatch.setattr(os, "read", blocked_read)
+    monkeypatch.setattr(pdf_evidence, "_invoke_probe_worker", run_probe)
+    with pytest.raises(pdf_evidence.PdfEvidenceError) as caught:
+        pdf_evidence.probe_pdf_artifact(artifact)
+
+    assert caught.value.reason_code == "pdf_cloud_placeholder_unavailable"
 
 
 def test_copy_hashes_one_source_stream_and_rejects_wrong_generation(

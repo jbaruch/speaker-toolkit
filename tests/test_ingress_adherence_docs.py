@@ -370,7 +370,7 @@ def test_worker_example_uses_only_declared_verbatim_lanes(return_validation) -> 
     )
 
 
-def test_the_documented_flow_turns_the_example_into_a_valid_return() -> None:
+def test_the_documented_flow_validates_fresh_return_before_admission() -> None:
     """Example plus basis builder must equal something the validator accepts.
 
     The block deliberately omits `pattern_score` and `pattern_score_basis`; the
@@ -423,4 +423,12 @@ def test_the_documented_flow_turns_the_example_into_a_valid_return() -> None:
         )
 
     assert validated.returncode == 0, validated.stderr
-    assert json.loads(validated.stdout)["valid"] is True
+    report = json.loads(validated.stdout)
+    assert report["valid"] is True
+    assert report["pattern_scoring_generations"] == [
+        {
+            "filename": example["filename"],
+            "status": "not_assessed_pre_admission",
+            "reasons": ["requires_vault_artifact_admission"],
+        }
+    ]

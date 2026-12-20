@@ -12,6 +12,10 @@ The same validator runs inside persist-results.py and write-analysis.py. This
 standalone entry point is for the batch gate immediately after agents return.
 It prints a structured JSON report on success and a concise stderr diagnostic
 with exit code 1 on failure.
+
+The report uses not_assessed_pre_admission for analysis returns whose scoring
+generation depends on vault artifact admission. Check the per-talk generation
+status in persist-results.py's summary after the engine admits the batch.
 """
 
 import json

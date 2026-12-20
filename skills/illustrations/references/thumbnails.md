@@ -1,17 +1,19 @@
 # Thumbnail Generation — Detail
 
-Reference for Step 13 (thumbnail) in `SKILL.md`. The
-`thumbnail-generation-rules` steering rule is auto-loaded — apply it, don't
-restate it.
+Reference for Step 13 (thumbnail) in `SKILL.md`. First read
+[thumbnail-generation-rules](thumbnail-generation-rules.md) in full.
 
 ## Requested Scope
 
-A shownotes-publisher generation handoff supplies `thumbnail_scope: source_only`.
+Shownotes-publisher and the self-recorded presentation-publisher workflow
+request `thumbnail_scope: source_only` when they own downstream placement.
 Run the read-only preflight and Sub-steps 1–8, retaining their speaker-selection
 and approval gates. Return the approved source's actual absolute path as
 `thumbnail_source` to the caller. Do not invoke shownotes-publisher or run
 Sub-steps 9–10 in this scope; the caller already owns placement and publication.
-It needs no YouTube URL and may run before delivery.
+Shownotes can request this scope before delivery without a YouTube URL.
+The self-recorded workflow supplies the private upload’s real URL and uses
+the approved image for both YouTube and shownotes.
 
 Other thumbnail requests retain the full workflow below. On return from an
 authorized shownotes handoff, reuse any approved `thumbnail_source` it returns
@@ -34,9 +36,14 @@ Before any thumbnail work, confirm the inputs:
    mutation in Sub-step 10. Missing or invalid config stops this flow and invokes
    `Skill(skill: "vault-ingress")` at Step 1.
 
-Set `host_python` to the current host's explicit absolute interpreter path (not
-a PATH lookup). The sole interpreter-bootstrap exception is one stdlib-only
-owner read:
+When Generation chained here, `python_path` is already resolved: run the read
+below with `"{python_path}"` in place of `"{host_python}"`. Skip the repeat only
+when the report's `config.python_path` exactly equals that `python_path`;
+otherwise repeat the read under the newly configured path and require the same
+SHA-256.
+Otherwise set `host_python` to the current host's explicit absolute interpreter
+path (not a PATH lookup). The sole interpreter-bootstrap exception is one
+stdlib-only owner read:
 
 ```bash
 "{host_python}" "{speaker_toolkit_root}/skills/vault-ingress/scripts/read-tracking-database.py" \
@@ -119,7 +126,7 @@ at small sizes.
 
 ## Sub-step 5: Aesthetic Selection
 
-Walk the precedence chain (`thumbnail-generation-rules` Rule 7):
+Walk the precedence chain ([thumbnail-generation-rules](thumbnail-generation-rules.md) Rule 7):
 
 1. `publishing_process.thumbnail.aesthetic_preference` — explicit speaker
    preference (`"photo"` or `"comic_book"`). Honor it and stop.
@@ -150,6 +157,11 @@ the aesthetic is otherwise correct.
 
 If Phase 2 didn't produce a style anchor (stock-image-only deck), omit
 `--portrait-style`.
+
+Use `--expression "<text>"` with `--portrait-style` or `--aesthetic comic_book`
+to guide the speaker’s expression. With the photo aesthetic and no
+stylization, the expression comes from the source photo. The CLI rejects
+an explicit `--expression` in that mode.
 
 ## Sub-step 7: Generate
 
@@ -187,7 +199,11 @@ Apply other speaker preferences from `publishing_process.thumbnail`:
 
 The script (per invocation, runs once per `--aesthetic`):
 
-- Sends slide image + speaker photo + prompt to Gemini as multimodal input.
+- Sends slide image + speaker photo + prompt to Gemini and requests 16:9.
+- Uses the registered Gemini size for composition, which is 2K for Nano Banana 3
+  and Gemini 3 Pro Image. Use the 2K default and pass `--image-size 4K` only
+  when the speaker asks. The flag also accepts `1K` or `2K`. A size rejection
+  exits with the API error.
 - Uses the researched prompt strategy per the chosen aesthetic.
 - Validates output: exactly 1280×720, <2MB, PNG preferred.
 - Saves to the specified output path; without `--output`, its default filename
@@ -203,7 +219,8 @@ from scratch:
   photo aesthetic).
 - "Text is unreadable" → increase contrast, change `--title-position`.
 - "Too busy" → switch to a simpler style variant.
-- "Wrong mood" → adjust expression guidance in the prompt.
+- "Wrong mood" → change `--expression` for a stylized portrait or comic-book
+  thumbnail, or choose a different source photo for a plain photo thumbnail.
 
 ## Sub-step 9: Place Thumbnail in Shownotes Site
 

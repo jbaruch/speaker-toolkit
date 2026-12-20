@@ -17,7 +17,7 @@ import time
 from typing import BinaryIO, cast
 
 
-# A sibling skill shares this skill directory's naming under Tessl and ACR alike.
+# A sibling skill shares this skill directory's naming.
 _SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(
     0,

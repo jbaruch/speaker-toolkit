@@ -713,7 +713,7 @@ def normalize_processing_stamp(value: object) -> str:
 
 def default_catalog_dir() -> Path:
     """Return the bundled Presentation Patterns catalog directory."""
-    # A sibling skill shares this skill directory's naming under Tessl and ACR.
+    # A sibling skill shares this skill directory's naming.
     skill = Path(__file__).resolve().parents[1]
     return (
         skill.with_name(skill.name.replace("vault-ingress", "presentation-creator"))
@@ -2193,6 +2193,7 @@ def assess_current_persisted_pattern_evidence_freshness(
     source_roots: Mapping[str, object] | None = None,
     catalog: PatternCatalog | None = None,
     video_evidence_assessment: VideoEvidenceAssessment | None = None,
+    refuse_dataless: bool = False,
 ) -> tuple[str, ...]:
     """Combine artifact freshness with active-catalog v5 projection replay."""
     reasons = set(
@@ -2201,6 +2202,7 @@ def assess_current_persisted_pattern_evidence_freshness(
             vault_root=vault_root,
             source_roots=source_roots,
             video_evidence_assessment=video_evidence_assessment,
+            refuse_dataless=refuse_dataless,
         )
     )
     observations = talk.get("pattern_observations")
@@ -5162,26 +5164,24 @@ def validation_report(returns, catalog: PatternCatalog) -> dict:
         version_key = str(version)
         schema_versions[version_key] = schema_versions.get(version_key, 0) + 1
         if ret.get("status") not in ANALYSIS_STATUSES:
-            scoring_generations.append(
-                {
-                    "filename": ret["filename"],
-                    "status": UNSCORED_PATTERN_SCORING_GENERATION_STATUS,
-                    "reasons": [],
-                }
-            )
+            status = UNSCORED_PATTERN_SCORING_GENERATION_STATUS
+            reasons = []
+        elif version in EXHAUSTIVE_OUTCOME_RETURN_SCHEMA_VERSIONS:
+            # Persistence resolves exhaustive outcomes using the pre-return
+            # talk and vault artifacts. The standalone report only has raw claims.
+            status = "not_assessed_pre_admission"
+            reasons = ["requires_vault_artifact_admission"]
         else:
             assessment = assess_scoring_generation(ret, catalog)
-            scoring_generations.append(
-                {
-                    "filename": ret["filename"],
-                    "status": (
-                        CURRENT_PATTERN_SCORING_GENERATION_STATUS
-                        if assessment.current
-                        else LEGACY_UNBASELINEABLE_SCORING_STATUS
-                    ),
-                    "reasons": list(assessment.reasons),
-                }
+            status = (
+                CURRENT_PATTERN_SCORING_GENERATION_STATUS
+                if assessment.current
+                else LEGACY_UNBASELINEABLE_SCORING_STATUS
             )
+            reasons = list(assessment.reasons)
+        scoring_generations.append(
+            {"filename": ret["filename"], "status": status, "reasons": reasons}
+        )
     return {
         "valid": True,
         "returns": len(returns),

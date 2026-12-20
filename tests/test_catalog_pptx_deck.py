@@ -6,10 +6,12 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+import zipfile
 
 import pytest
 
@@ -67,11 +69,15 @@ def source_root(tmp_path: Path) -> Path:
 def _deck(
     source_root: Path, relative: str = DECK, *, title: str = TALK["title"]
 ) -> str:
-    write_deck(
+    deck = write_deck(
         source_root,
         relative,
         full_deck_members(slide_titles=[title], runs=[title], slides=42),
     )
+    # Separately authored fixtures stand for different revisions even when
+    # their visible slide content is the same. Copy tests duplicate the file.
+    with zipfile.ZipFile(deck, "a") as archive:
+        archive.comment = relative.encode()
     return relative
 
 
@@ -80,7 +86,7 @@ def _result(source_root: Path, relative: str, **overrides: Any) -> dict[str, Any
     content = (source_root / relative).read_bytes()
     return {
         "schema_version": 4,
-        "pipeline_version": "1.5.0",
+        "pipeline_version": "1.6.0",
         "input_fingerprint": {
             "algorithm": "sha256",
             "digest": hashlib.sha256(content).hexdigest(),
@@ -248,7 +254,7 @@ def test_the_plan_is_exactly_the_envelope_the_writer_loads(
     plan = catalog_deck.execute(vault, extraction=extraction)["mutation_plan"]
 
     assert set(plan) == {"schema_version", "mutations"}
-    assert plan["schema_version"] == 1
+    assert plan["schema_version"] == 2
 
 
 def test_the_receipt_names_an_artifact_that_verifies_on_disk(
@@ -263,7 +269,7 @@ def test_the_receipt_names_an_artifact_that_verifies_on_disk(
 
     evidence = report["mutation_plan"]["mutations"][0]["record"]["visual_evidence"]
     assert evidence["extractor_schema_version"] == 4
-    assert evidence["pipeline_version"] == "1.5.0"
+    assert evidence["pipeline_version"] == "1.6.0"
     assert evidence["source_fingerprint"] == result["input_fingerprint"]
     artifact = vault / evidence["artifact"]["path"]
     assert (
@@ -487,6 +493,36 @@ def _legacy_row(
     }
 
 
+@pytest.mark.parametrize("bound_by", ["catalog-row", "talk-record", "both"])
+def test_a_deck_claimed_by_a_duplicate_holds_a_new_binding(
+    tmp_path: Path, vault: Path, source_root: Path, bound_by: str
+) -> None:
+    relative = _deck(source_root, "Voxxed Days Ticino/2025/new.pptx")
+    target = {**TALK, "filename": "target.md"}
+    alias = {
+        "filename": "alias.md",
+        "source_relation": {"type": "duplicate", "target_filename": "target.md"},
+    }
+    if bound_by != "catalog-row":
+        alias["pptx_path"] = "old.pptx"
+    catalog = (
+        []
+        if bound_by == "talk-record"
+        else [_legacy_row("old.pptx", talk=alias, visual_extracted=False)]
+    )
+    _write_database(vault, source_root, talks=[target, alias], catalog=catalog)
+    extraction = _write_extraction(tmp_path, _result(source_root, relative))
+
+    report = catalog_deck.execute(vault, extraction=extraction)
+
+    entry = _deck_entry(report, relative)
+    assert entry["selected_talk_filename"] == "target.md"
+    assert entry["disposition"] == "review_required"
+    assert entry["reason_codes"] == ["talk_already_bound_to_another_deck"]
+    assert report["mutation_plan"]["mutations"] == []
+    assert report["artifacts_written"] == []
+
+
 def _needs_extraction_fixture(
     tmp_path: Path, vault: Path, source_root: Path, evidence: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -517,11 +553,158 @@ def _needs_extraction_fixture(
     return database, _result(source_root, relative)
 
 
-@pytest.mark.parametrize("evidence", ["stale", "unknown_legacy", "pending"])
+def test_deck_option_never_opens_an_unselected_catalog_deck(
+    tmp_path, vault, source_root, monkeypatch, capsys
+) -> None:
+    database, result = _needs_extraction_fixture(tmp_path, vault, source_root, "stale")
+    other = _deck(source_root, UNRELATED_DECK)
+    database["pptx_catalog"].append(
+        _legacy_row(other, talk=None, visual_extracted=False)
+    )
+    (vault / "tracking-database.json").write_text(json.dumps(database))
+    extraction = _write_extraction(tmp_path, result, _result(source_root, other))
+    original_open = os.open
+    opened = []
+
+    def open_file(path, *args, **kwargs):
+        name = Path(path).name
+        assert name != Path(other).name, "unselected catalog deck was opened"
+        if name == Path(DECK).name:
+            opened.append(name)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    assert (
+        catalog_deck.main(
+            [str(vault), "--extraction", str(extraction), "--deck", DECK, "--dry-run"]
+        )
+        == 0
+    )
+
+    report = json.loads(capsys.readouterr().out)
+    assert opened
+    assert [deck["pptx_path"] for deck in report["decks"]] == [DECK]
+    assert report["decks"][0]["disposition"] == "refresh"
+    assert report["mutation_plan"]["mutations"][0]["record"]["slide_count"] == 43
+
+
+def test_deck_option_holds_a_possible_duplicate_without_opening_its_peer(
+    tmp_path, vault, source_root, monkeypatch
+) -> None:
+    selected = _deck(source_root)
+    other = "Unselected.pptx"
+    (source_root / other).write_bytes((source_root / selected).read_bytes())
+    extraction = _write_extraction(
+        tmp_path, _result(source_root, selected), _result(source_root, other)
+    )
+    _write_database(vault, source_root)
+    original_open = os.open
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != other, "unselected extraction peer was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = catalog_deck.execute(
+        vault, extraction=extraction, selected_decks=[selected]
+    )
+
+    [deck] = report["decks"]
+    assert deck["reason_codes"] == ["pptx_identical_copy_review"]
+    assert deck["identical_pptx_paths"] == [other]
+    assert report["mutation_plan"]["mutations"] == []
+
+
+@pytest.mark.parametrize("case", ["cataloged", "uncataloged", "duplicate"])
+def test_planner_defers_a_selected_placeholder_without_mutating(
+    tmp_path, vault, source_root, monkeypatch, case
+) -> None:
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    if case == "cataloged":
+        _database, result = _needs_extraction_fixture(
+            tmp_path, vault, source_root, "stale"
+        )
+    else:
+        _deck(source_root)
+        _write_database(vault, source_root)
+        result = _result(source_root, DECK)
+    selected = [DECK]
+    results = [result]
+    peer = "Local peer.pptx"
+    if case == "duplicate":
+        (source_root / peer).write_bytes((source_root / DECK).read_bytes())
+        selected.append(peer)
+        results.append(_result(source_root, peer))
+    extraction = _write_extraction(tmp_path, *results)
+    original_stat, original_open = os.stat, os.open
+    name = Path(DECK).name
+
+    def stat(path, *args, **kwargs):
+        metadata = original_stat(path, *args, **kwargs)
+        if path == name and kwargs.get("dir_fd") is not None:
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+            )
+        return metadata
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != name, "selected placeholder was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = catalog_deck.execute(vault, extraction=extraction, selected_decks=selected)
+
+    deck = _deck_entry(report)
+    if case == "duplicate":
+        assert _deck_entry(report, peer)["reason_codes"] == [
+            "pptx_identical_copy_review"
+        ]
+    assert deck["disposition"] == "deck_unreadable"
+    assert deck["reason_codes"] == ["artifact_dataless"]
+    assert (
+        deck["cloud_artifacts"]["total_bytes"]
+        == result["input_fingerprint"]["size_bytes"]
+    )
+    assert report["mutation_plan"]["mutations"] == []
+    assert report["artifacts_written"] == []
+
+
+@pytest.mark.parametrize(
+    ("evidence", "stored_proof"),
+    [
+        ("stale", "current"),
+        ("stale", "v4"),
+        ("stale", "invalidated"),
+        ("unknown_legacy", None),
+        ("pending", None),
+    ],
+)
 def test_a_cataloged_row_needing_extraction_gets_a_fresh_receipt(
-    tmp_path: Path, vault: Path, source_root: Path, evidence: str
+    tmp_path: Path,
+    vault: Path,
+    source_root: Path,
+    pptx_talk_identity,
+    evidence: str,
+    stored_proof: str | None,
 ) -> None:
     database, result = _needs_extraction_fixture(tmp_path, vault, source_root, evidence)
+    if stored_proof == "v4":
+        database["pptx_catalog"][0]["identity_assessment"]["schema_version"] = 4
+    elif stored_proof == "invalidated":
+        assert pptx_talk_identity.clear_pptx_identity_assessments(database)
+    _store(vault, database)
     extraction = _write_extraction(tmp_path, result)
 
     report = catalog_deck.execute(vault, extraction=extraction)
@@ -544,6 +727,7 @@ def test_a_cataloged_row_needing_extraction_gets_a_fresh_receipt(
         record["visual_evidence"]["source_fingerprint"] == result["input_fingerprint"]
     )
     assert record["identity_assessment"]["verdict"] == "matched"
+    assert record["identity_assessment"]["schema_version"] == 6
     assert (
         record["identity_assessment"]["source_identity"] == result["input_fingerprint"]
     )
@@ -646,16 +830,33 @@ def test_a_refresh_the_fresh_assessment_contradicts_is_held(
 
 
 @pytest.mark.parametrize("claimed_by", ["talk-record", "catalog-row"])
+@pytest.mark.parametrize("duplicate_claim", [False, True])
 def test_a_refresh_wont_move_a_talk_another_deck_holds(
-    tmp_path: Path, vault: Path, source_root: Path, claimed_by: str
+    tmp_path: Path,
+    vault: Path,
+    source_root: Path,
+    claimed_by: str,
+    duplicate_claim: bool,
 ) -> None:
     relative = _deck(source_root)
     talks = [{**TALK, "pptx_path": relative}, OTHER_TALK]
     catalog = [_legacy_row(relative, visual_extracted=True)]
+    claimant = talks[0]
+    if duplicate_claim:
+        claimant = {
+            "filename": "alias.md",
+            "source_relation": {
+                "type": "duplicate",
+                "target_filename": TALK["filename"],
+            },
+        }
+        talks.append(claimant)
     if claimed_by == "talk-record":
-        talks[0] = {**TALK, "pptx_path": "Elsewhere/older.pptx"}
+        claimant["pptx_path"] = "Elsewhere/older.pptx"
     else:
-        catalog.append(_legacy_row("Elsewhere/older.pptx", visual_extracted=False))
+        catalog.append(
+            _legacy_row("Elsewhere/older.pptx", talk=claimant, visual_extracted=False)
+        )
     _write_database(vault, source_root, talks=talks, catalog=catalog)
     extraction = _write_extraction(tmp_path, _result(source_root, relative))
 
@@ -873,8 +1074,8 @@ def test_cli_refuses_an_unusable_database_without_echoing_it(
         {"schema_version": 3},
         {"schema_version": 5},
         {"schema_version": "4"},
-        {"pipeline_version": "1.4.0"},
-        {"pipeline_version": "1.6.0"},
+        {"pipeline_version": "1.5.0"},
+        {"pipeline_version": "1.7.0"},
     ],
     ids=[
         "old-schema",

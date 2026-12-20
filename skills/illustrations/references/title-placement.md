@@ -1,7 +1,7 @@
 # Title Placement — Outline Schema + Scripts
 
 Implements the policy in
-[`rules/title-overlay-rules.md`](../../../rules/title-overlay-rules.md).
+[title-overlay-rules](title-overlay-rules.md).
 
 ## Outline schema addition
 
@@ -38,7 +38,7 @@ Slides without a `safe_zone` field generate and apply exactly as today.
 Poster-theatrical decks (`style_anchor.composition: poster-theatrical`) use no
 `safe_zone` fields at all — the title and footer are baked into the image and
 only the QR code is inserted afterward. `text_overlay: "none"` bakes the footer
-and no title. See `rules/title-overlay-rules.md` §0.
+and no title. See [title-overlay-rules](title-overlay-rules.md) §0.
 
 ## Scripts
 
@@ -56,14 +56,14 @@ All three live in `skills/illustrations/scripts/`.
 # 1. Author outline.yaml with `safe_zone` fields
 
 # 2. Generate illustrations — directive appended automatically
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml all
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/generate-illustrations.py" outline.yaml all
 
 # 3. (Optional) Sample a scrim color tuned to the deck's style
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/suggest-scrim-color.py" illustrations/
 # -> prints: scrim base #RRGGBB, recommended alpha NNNNN
 
 # 4. Apply to deck
-python3 "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
+"{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/apply-illustrations-to-deck.py" \
     deck.pptx illustrations/ outline.yaml \
     --out deck-with-titles.pptx \
     --scrim-color 100903 --scrim-alpha 47553   # omit for plain 45% black

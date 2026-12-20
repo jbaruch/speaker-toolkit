@@ -1,12 +1,14 @@
 """Tests for generate-qr.py — QR generation (no network calls)."""
 
 import contextlib
+import http.client
 import json
 from email.message import Message
 import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -407,7 +409,7 @@ def test_find_qr_rects_ignores_multicolor_square(generate_qr, tmp_path):
 
 
 def test_find_qr_rects_ignores_small_two_color_icon(generate_qr, tmp_path):
-    # Two-color but below the 1.5in floor → a small icon, not a QR.
+    # A balanced checkerboard has no QR finder patterns.
     prs = make_deck(1)
     prs.slides[0].shapes.add_picture(
         _square_png(tmp_path), Inches(1), Inches(1), Inches(1.0), Inches(1.0)
@@ -471,7 +473,7 @@ def _qr_png(generate_qr, tmp_path, url, *, fg=(0, 0, 0), bg=(255, 255, 255)):
 
 def _place_qr(generate_qr, prs, slide_index, tmp_path, url, *, left=8.0, **colors):
     """Place a real QR on a slide, at 2 inches square."""
-    prs.slides[slide_index].shapes.add_picture(
+    return prs.slides[slide_index].shapes.add_picture(
         _qr_png(generate_qr, tmp_path, url, **colors),
         Inches(left),
         Inches(5),
@@ -717,7 +719,16 @@ def test_parse_slide_numbers_refuses_a_bad_value(generate_qr, raw, message):
         generate_qr.parse_slide_numbers(raw, 3)
 
 
-def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra):
+def _qr_deck_run(
+    generate_qr,
+    monkeypatch,
+    tmp_path,
+    prs,
+    *extra,
+    specs=False,
+    direct=False,
+    qr_config=None,
+):
     """Run the deck flow against a saved deck and a tracked catalog, capturing the
     insertion jobs instead of driving PowerPoint."""
     vault = tmp_path / "vault"
@@ -742,7 +753,17 @@ def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra):
         json.dumps(database), encoding="utf-8"
     )
     (vault / "speaker-profile.json").write_text(
-        json.dumps({"publishing_process": {"qr_code": {"slide_position": "closing"}}}),
+        json.dumps(
+            {
+                "publishing_process": {
+                    "qr_code": {"slide_position": "closing", **(qr_config or {})}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (vault / "secrets.json").write_text(
+        json.dumps({"bitly": {"api_token": "test"}, "rebrandly": {"api_key": "test"}}),
         encoding="utf-8",
     )
     deck = tmp_path / "deck.pptx"
@@ -751,17 +772,23 @@ def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra):
     monkeypatch.setattr(
         generate_qr,
         "insert_qr_via_powerpoint",
-        lambda _deck, insert_jobs, _scripts_dir: jobs.extend(insert_jobs),
+        Mock(
+            side_effect=lambda _deck, insert_jobs, _scripts_dir: jobs.extend(
+                insert_jobs
+            )
+        ),
     )
     monkeypatch.setattr(
         generate_qr,
         "commit_qr_record",
-        lambda *_args: SimpleNamespace(
-            installed=False,
-            input_sha256="a" * 64,
-            output_sha256="a" * 64,
-            durability_state="durable",
-            warnings=(),
+        Mock(
+            return_value=SimpleNamespace(
+                installed=False,
+                input_sha256="a" * 64,
+                output_sha256="a" * 64,
+                durability_state="durable",
+                warnings=(),
+            )
         ),
     )
     monkeypatch.setattr(
@@ -774,17 +801,445 @@ def _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *extra):
             "this-talk",
             "--shownotes-url",
             "https://site.test/this-talk",
-            "--short-url",
-            "https://jbaru.ch/this-talk",
+            *([] if direct else ["--short-url", "https://jbaru.ch/this-talk"]),
             "--vault",
             str(vault),
             *extra,
         ],
     )
     generate_qr.main()
+    if specs:
+        return [generate_qr._format_qr_spec(slides) for _path, slides in jobs]
     return {
-        slide_number: rects for _path, slides in jobs for slide_number, rects in slides
+        slide_number: [rect for rect, _rotation in replacements]
+        for _path, slides in jobs
+        for slide_number, replacements, *_placement in slides
     }
+
+
+def test_parse_qr_rects_converts_inches_and_defaults_rotation(generate_qr):
+    assert generate_qr.parse_qr_rects(["2:1.25,2,1.5", "1:1,1,2,345"], 2) == {
+        1: (90, 144, 108, 0),
+        0: (72, 72, 144, 345),
+    }
+
+
+@pytest.mark.parametrize(
+    ("values", "error"),
+    [
+        (["1.5:0,0,1"], "slide number"),
+        (["0:0,0,1"], "slide range"),
+        (["3:0,0,1"], "slide range"),
+        (["1:0,0,1", "01:0,0,2"], "repeats slide 1"),
+        (["1:0,1"], "SLIDE:x,y,size"),
+        (["1:0,0,1,NaN"], "finite numbers"),
+        (["1:inf,0,1"], "finite numbers"),
+        (["1:0,0,0"], "positive size"),
+        (["1:0,0,1e308"], "numeric range"),
+    ],
+)
+def test_parse_qr_rects_refuses_invalid_input(generate_qr, values, error):
+    with pytest.raises(ValueError, match=error):
+        generate_qr.parse_qr_rects(values, 2)
+
+
+def test_rect_refuses_small_tracked_qr(generate_qr, monkeypatch, tmp_path, capsys):
+    prs = make_deck(2)
+    qr = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    qr.width = qr.height = Inches(1.1)
+    qr.rotation = 345
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:4,2,1.1", direct=True
+        )
+    assert exc.value.code == 1
+    assert "slide 1 already has a tracked QR" in capsys.readouterr().err
+
+
+def test_rect_refuses_small_foreign_qr(generate_qr, monkeypatch, tmp_path, capsys):
+    prs = make_deck(1)
+    qr = _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=2)
+    qr.top = Inches(2)
+    qr.width = qr.height = Inches(1.1)
+    qr.rotation = 345
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", "1:2,2,1.1,345")
+    assert exc.value.code == 1
+    assert "would cover a QR" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("provider", "domain", "host"),
+    [
+        ("bitly", "jbaru.ch", "jbaru.ch"),
+        ("bitly", None, "bit.ly"),
+        ("rebrandly", "jbaru.ch", "jbaru.ch"),
+    ],
+)
+def test_direct_rect_refuses_uncatalogued_prospective_short_url(
+    generate_qr, monkeypatch, tmp_path, capsys, provider, domain, host
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, f"https://{host}/this-talk", left=1)
+
+    def unexpected_request(*_args, **_kwargs):
+        pytest.fail("provider was called before rejecting --rect")
+
+    monkeypatch.setattr(generate_qr, "_http_request", unexpected_request)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config={"shortener": provider, f"{provider}_domain": domain},
+        )
+    assert exc.value.code == 1
+    assert "slide 1 already has a tracked QR" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("domain", [None, "configured.test"])
+def test_direct_rect_refuses_unpredictable_or_conflicting_provider_url(
+    generate_qr, monkeypatch, tmp_path, capsys, domain
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, "https://actual.test/this-talk", left=1)
+    requests = []
+
+    def create_link(url, *, method="GET", **kwargs):
+        requests.append(method)
+        if method == "GET":
+            raise OSError("lookup unavailable")
+        return {
+            "shortUrl": "actual.test/this-talk",
+            "id": "link-id",
+            "slashtag": "this-talk",
+        }
+
+    monkeypatch.setattr(generate_qr, "_http_request", create_link)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config={"shortener": "rebrandly", "rebrandly_domain": domain},
+        )
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    if domain is None:
+        assert requests == ["GET"]
+        assert "No link was created" in err
+    else:
+        assert requests == ["POST"]
+        failure = json.loads(err)
+        assert "slide 1 already has a tracked QR" in failure["message"]
+        assert failure["error"] == "qr_publication_unfinalized"
+    assert not (tmp_path / "this-talk-qr.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("lookup_succeeds", "existing_qr", "expected_methods"),
+    [
+        (True, False, ["GET", "POST"]),
+        (True, True, ["GET"]),
+        (False, True, ["GET"]),
+        (False, False, ["GET"]),
+        ("truncated", False, ["GET"]),
+    ],
+)
+def test_direct_rebrandly_default_domain_without_rect(
+    generate_qr,
+    monkeypatch,
+    tmp_path,
+    capsys,
+    lookup_succeeds,
+    existing_qr,
+    expected_methods,
+):
+    prs = make_deck(1)
+    if existing_qr:
+        _place_qr(generate_qr, prs, 0, tmp_path, "https://rebrand.ly/this-talk", left=1)
+        _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=1)
+    methods = []
+
+    def request(url, *, method="GET", **kwargs):
+        methods.append(method)
+        if method == "GET":
+            assert (
+                url == "https://api.rebrandly.com/v1/domains?type=service&active=true"
+            )
+            assert kwargs["headers"] == {"apikey": "test"}
+            if lookup_succeeds == "truncated":
+                raise http.client.IncompleteRead(b"[")
+            if not lookup_succeeds:
+                raise OSError("lookup unavailable")
+            return [{"fullName": "rebrand.ly"}]
+        assert "domain" not in kwargs["data"]
+        return {
+            "shortUrl": "rebrand.ly/this-talk",
+            "id": "link-id",
+            "slashtag": "this-talk",
+        }
+
+    monkeypatch.setattr(generate_qr, "_http_request", request)
+
+    def run():
+        return _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            direct=True,
+            qr_config={"shortener": "rebrandly", "rebrandly_domain": None},
+        )
+
+    if lookup_succeeds is not True:
+        # An unconfirmed default domain refuses before any link is created.
+        with pytest.raises(SystemExit) as exc:
+            run()
+        assert exc.value.code == 1
+        assert "No link was created" in capsys.readouterr().err
+        assert not (tmp_path / "this-talk-qr.png").exists()
+    elif existing_qr:
+        with pytest.raises(SystemExit) as exc:
+            run()
+        assert exc.value.code == 1
+        assert "would cover" in capsys.readouterr().err
+        assert not (tmp_path / "this-talk-qr.png").exists()
+    else:
+        assert 1 in run()
+    assert methods == expected_methods
+
+
+@pytest.mark.parametrize(
+    ("config", "guidance"),
+    [
+        ({}, "no URL shortener configured"),
+        ({"shortener": "unsupported"}, "unknown shortener 'unsupported'"),
+    ],
+)
+def test_direct_deck_preserves_shortener_guidance(
+    generate_qr, monkeypatch, tmp_path, capsys, config, guidance
+):
+    request = Mock(side_effect=AssertionError("unexpected provider call"))
+    monkeypatch.setattr(generate_qr, "_http_request", request)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            make_deck(1),
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config=config,
+        )
+    assert exc.value.code == 1
+    assert guidance in capsys.readouterr().err
+    request.assert_not_called()
+
+
+def test_changed_provider_url_rechecks_collision_on_slide_without_override(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(2)
+    _place_qr(
+        generate_qr, prs, 1, tmp_path, "https://configured.test/this-talk", left=1
+    )
+    _place_qr(generate_qr, prs, 1, tmp_path, FOREIGN_QR_URL)
+    requests = []
+
+    def create_link(*args, **kwargs):
+        requests.append((args, kwargs))
+        return {
+            "shortUrl": "actual.test/this-talk",
+            "id": "link-id",
+            "slashtag": "this-talk",
+        }
+
+    monkeypatch.setattr(generate_qr, "_http_request", create_link)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            "--slides",
+            "1,2",
+            "--rect",
+            "1:5,2,1.5",
+            direct=True,
+            qr_config={"shortener": "rebrandly", "rebrandly_domain": "configured.test"},
+        )
+
+    assert exc.value.code == 1
+    assert len(requests) == 1
+    failure = json.loads(capsys.readouterr().err)
+    assert failure["error"] == "qr_publication_unfinalized"
+    assert "would cover a QR" in failure["message"]
+    assert "slide(s) [2]" in failure["message"]
+    generate_qr.insert_qr_via_powerpoint.assert_not_called()
+    generate_qr.commit_qr_record.assert_not_called()
+    assert failure["tracking_database_updated"] is False
+    assert [
+        (
+            effect["kind"],
+            effect["action"],
+            effect["provider"],
+            effect["link_id"],
+            effect["short_url"],
+        )
+        for effect in failure["effects"]
+    ] == [
+        (
+            "short_link",
+            "created",
+            "rebrandly",
+            "link-id",
+            "https://actual.test/this-talk",
+        )
+    ]
+    assert not (tmp_path / "this-talk-qr.png").exists()
+
+
+def test_mcp_dry_run_refuses_rect_for_uncatalogued_short_url(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, "https://jbaru.ch/this-talk", left=1)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr, monkeypatch, tmp_path, prs, "--dry-run", "--rect", "1:5,2,1.5"
+        )
+    assert exc.value.code == 1
+    assert "slide 1 already has a tracked QR" in capsys.readouterr().err
+
+
+def test_rerun_preserves_each_tracked_qr(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(1)
+    first = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    first.rotation = 345
+    second = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=6)
+    second.top = Inches(2)
+    second.width = second.height = Inches(1.5)
+    second.rotation = 30
+    assert _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, specs=True) == [
+        "1@345:72.00,360.00,144.00,144.00;1@30:432.00,144.00,108.00,108.00"
+    ]
+
+
+def test_rerun_inherits_tracked_rotation(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(1)
+    qr = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    qr.rotation = 345
+    assert _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, specs=True) == [
+        "1@345:72.00,360.00,144.00,144.00"
+    ]
+
+
+@pytest.mark.parametrize("rotated", ["foreign", "override", "tracked"])
+def test_rotation_alone_blocks_overlap(
+    generate_qr, monkeypatch, tmp_path, capsys, rotated
+):
+    prs = make_deck(1)
+    foreign = _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=2)
+    foreign.rotation = 45 if rotated == "foreign" else 0
+    # The upright squares have a 0.05 inch gap. Either rotated corner crosses it.
+    if rotated == "tracked":
+        tracked = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=4.05)
+        tracked.rotation = 45
+        args = ()
+    else:
+        args = ("--rect", "1:4.05,5,2,45" if rotated == "override" else "1:4.05,5,2")
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, *args)
+    assert exc.value.code == 1
+    assert "would cover a QR" in capsys.readouterr().err
+
+
+def test_rect_only_changes_new_placement(generate_qr, monkeypatch, tmp_path):
+    prs = make_deck(2)
+    _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=8.0)
+    # The foreign QR would block default placement on slide 2.
+    _place_qr(generate_qr, prs, 1, tmp_path, FOREIGN_QR_URL, left=8.0)
+
+    assert _qr_deck_run(
+        generate_qr,
+        monkeypatch,
+        tmp_path,
+        prs,
+        "--rect",
+        "2:2,2,1,345",
+        specs=True,
+    ) == ["1:576.00,360.00,144.00,144.00;2@144,144,72,345"]
+
+
+@pytest.mark.parametrize(
+    ("rect", "message"),
+    [
+        ("1:1,5.5,1", "untargeted slides"),
+        ("2:1,5.5,1", "would cover a QR"),
+        ("3:1,5.5,1", "slide range"),
+    ],
+)
+def test_rect_refuses_unsafe_deck_run(
+    generate_qr, monkeypatch, tmp_path, capsys, rect, message
+):
+    prs = make_deck(2)
+    _place_qr(generate_qr, prs, 1, tmp_path, FOREIGN_QR_URL, left=1.0)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc_info:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, "--rect", rect)
+    assert exc_info.value.code == 1
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "rect", ["1:-1,0,2", "1:0,-1,2", "1:7,1,2", "1:1,5,2", "1:6,4,2,45"]
+)
+def test_rect_refuses_out_of_bounds(generate_qr, monkeypatch, tmp_path, capsys, rect):
+    prs = make_deck(1)
+    prs.slide_width = Inches(8)
+    prs.slide_height = Inches(6)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr, monkeypatch, tmp_path, prs, "--rect", rect, direct=True
+        )
+    assert exc.value.code == 1
+    assert "outside slide 1" in capsys.readouterr().err
+
+
+def test_rect_requires_a_deck(generate_qr, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate-qr.py",
+            "--png-only",
+            "--talk-slug",
+            "talk",
+            "--shownotes-url",
+            "https://site.test/talk",
+            "--rect",
+            "1:0,0,1",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        generate_qr.main()
+    assert exc_info.value.code == 2
+    assert "--rect needs a deck" in capsys.readouterr().err
 
 
 def test_deck_run_replaces_only_the_tracked_qr_and_warns_about_the_rest(
@@ -902,6 +1357,56 @@ def test_a_foreign_qr_overlapping_a_tracked_one_stops_before_any_provider_call(
     assert "would delete a picture" not in err
 
 
+def test_direct_no_override_refuses_overlap_with_uncatalogued_short_url(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, "https://bit.ly/this-talk", left=1)
+    _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=2.5)
+    provider = Mock(
+        side_effect=AssertionError("provider called before collision check")
+    )
+    monkeypatch.setattr(generate_qr, "_http_request", provider)
+
+    with pytest.raises(SystemExit) as exc:
+        _qr_deck_run(
+            generate_qr,
+            monkeypatch,
+            tmp_path,
+            prs,
+            direct=True,
+            qr_config={"shortener": "bitly", "bitly_domain": None},
+        )
+
+    assert exc.value.code == 1
+    assert (
+        "would cover a QR this vault didn't issue on slide(s) [1]"
+        in capsys.readouterr().err
+    )
+    provider.assert_not_called()
+
+
+def test_foreign_qr_overlapping_only_second_tracked_qr_stops_before_provider_call(
+    generate_qr, monkeypatch, tmp_path, capsys
+):
+    prs = make_deck(1)
+    _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=1)
+    second = _place_qr(generate_qr, prs, 0, tmp_path, TRACKED_QR_URL, left=5)
+    second.width = second.height = Inches(1.5)
+    second.rotation = 45
+    # Only the rotated bounds of the second replacement cross the 0.1-inch gap.
+    _place_qr(generate_qr, prs, 0, tmp_path, FOREIGN_QR_URL, left=6.6)
+    _forbid_provider_and_png(generate_qr, monkeypatch)
+
+    with pytest.raises(SystemExit) as exc_info:
+        _qr_deck_run(generate_qr, monkeypatch, tmp_path, prs, direct=True)
+
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "would cover a QR this vault didn't issue on slide(s) [1]" in err
+    assert "would delete a picture" not in err
+
+
 def test_a_picture_under_a_tracked_qr_stops_before_any_provider_call(
     generate_qr, monkeypatch, tmp_path, capsys
 ):
@@ -938,9 +1443,8 @@ def test_a_mixed_slide_with_the_foreign_qr_clear_replaces_only_the_tracked_one(
 
 def test_removal_tolerance_matches_the_insertqr_macro(generate_qr):
     scripts = Path(generate_qr.__file__).parent
-    for name in ("RunDeckOps.bas", "RunDeckOps.bas.txt"):
-        source = (scripts / name).read_text(encoding="utf-8")
-        assert "Const RECT_TOL As Single = 2#" in source, name
+    source = (scripts / "RunDeckOps.bas").read_text(encoding="utf-8")
+    assert "Const RECT_TOL As Single = 2#" in source
     assert generate_qr.QR_REMOVAL_TOL_POINTS == 2.0
 
 
@@ -1156,7 +1660,7 @@ def test_insert_qr_via_powerpoint_orchestration(generate_qr, monkeypatch):
     # job slides carry their existing-QR rects (points): slide 1 replaces in place,
     # slide 3 is a new placement; slide 5 likewise new.
     jobs = [
-        ("/q/a.png", [(1, [(100.0, 200.0, 144.0, 144.0)]), (3, [])]),
+        ("/q/a.png", [(1, [((100.0, 200.0, 144.0, 144.0), 0)]), (3, [])]),
         ("/q/b.png", [(5, [])]),
     ]
     generate_qr.insert_qr_via_powerpoint(deck, jobs, "/scripts")
@@ -1220,19 +1724,21 @@ def test_format_qr_spec_new_placement_and_replace(generate_qr):
     assert generate_qr._format_qr_spec([(5, [])]) == "5"
     # One rect → "num:L,T,W,H" (replace in place), 2-decimal points
     assert (
-        generate_qr._format_qr_spec([(12, [(450.0, 80.0, 200.16, 200.16)])])
+        generate_qr._format_qr_spec([(12, [((450.0, 80.0, 200.16, 200.16), 0)])])
         == "12:450.00,80.00,200.16,200.16"
     )
-    # Multiple slides + a duplicate-QR slide (two rects) → flattened, ";"-joined
+    # Multiple slides + a duplicate-QR slide (two rects) → one entry per picture
     assert (
-        generate_qr._format_qr_spec([(12, [(1, 2, 3, 4), (5, 6, 7, 8)]), (38, [])])
-        == "12:1.00,2.00,3.00,4.00,5.00,6.00,7.00,8.00;38"
+        generate_qr._format_qr_spec(
+            [(12, [((1, 2, 3, 4), 0), ((5, 6, 7, 8), 0)]), (38, [])]
+        )
+        == "12:1.00,2.00,3.00,4.00;12:5.00,6.00,7.00,8.00;38"
     )
 
 
 def test_create_bitly_link_raises_when_custom_back_half_fails(generate_qr, monkeypatch):
     """If the custom back-half can't be set, fail rather than return a random hash —
-    the back-half must always be the slug (rules/qr-generation-rules.md §2)."""
+    the back-half must always be the slug (skills/presentation-publisher/references/qr-generation-rules.md §2)."""
     import urllib.error
 
     def fake_http(url, data=None, headers=None, method="GET"):

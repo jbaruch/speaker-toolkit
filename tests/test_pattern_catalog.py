@@ -15,7 +15,6 @@ stands, so a failure means real drift rather than an invented convention.
 """
 
 import glob
-import json
 import os
 import re
 
@@ -1478,10 +1477,10 @@ def test_public_catalog_totals_are_accurate():
     """README and plugin metadata must not advertise a stale scoring denominator."""
     readme = _read(os.path.join(REPO_ROOT, "README.md"))
     with open(
-        os.path.join(REPO_ROOT, ".tessl-plugin", "plugin.json"),
+        os.path.join(REPO_ROOT, "agent-plugin.yaml"),
         encoding="utf-8",
     ) as handle:
-        description = json.load(handle)["description"]
+        description = yaml.safe_load(handle)["description"]
 
     total = len(ENTRY_FILES)
     anti = len(ANTI_FILES)

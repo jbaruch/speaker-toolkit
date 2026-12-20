@@ -6,7 +6,7 @@
 # reads a file on an un-granted CloudStorage path (a Google Drive base deck, the
 # template, an illustration). Copying the input INTO PowerPoint's own container —
 # which the sandboxed process always reads without a prompt — eliminates the
-# prompt with no Full Disk Access grant. See rules/deck-editing-rules.md.
+# prompt with no Full Disk Access grant. See skills/presentation-builder/references/deck-editing-rules.md.
 #
 # Sourced (not executed) by every deck-ops wrapper. Provides:
 #   CONTAINER_STAGE   per-run staging dir inside the container ("" if no container)

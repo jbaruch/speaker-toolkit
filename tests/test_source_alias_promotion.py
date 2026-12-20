@@ -275,7 +275,7 @@ def test_promotion_hash_review_survives_separate_processes(
     path = tmp_path / "tracking-database.json"
     plan = tmp_path / "promotion.json"
     _write(path, database)
-    _write(plan, {"schema_version": 1, "mutations": [_promotion(database)]})
+    _write(plan, {"schema_version": 2, "mutations": [_promotion(database)]})
     original = path.read_bytes()
     script = mutate_tracking_database.__file__
     result = subprocess.run(
@@ -343,7 +343,7 @@ def test_promotion_cas_keeps_competing_write(
     path = tmp_path / "tracking-database.json"
     plan = tmp_path / "promotion.json"
     _write(path, database)
-    _write(plan, {"schema_version": 1, "mutations": [_promotion(database)]})
+    _write(plan, {"schema_version": 2, "mutations": [_promotion(database)]})
     preview = mutate_tracking_database.execute(
         path, plan, apply=False, expected_sha256=None
     )

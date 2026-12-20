@@ -1,4 +1,4 @@
-"""Exercise the Drive slide link verifier with fixed provider metadata."""
+"""Exercise the Drive slide link verifier and its publishing instructions."""
 
 import hashlib
 import json
@@ -108,3 +108,58 @@ def test_unverifiable_drive_metadata_returns_no_url(tmp_path, fields, diagnostic
     assert result.returncode == 1
     assert result.stdout == ""
     assert diagnostic in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("file_id", "download", "diagnostic"),
+    [
+        (FILE_ID, PDF_BYTES, None),
+        ("bad/id", PDF_BYTES, "Pass the selected Drive file ID"),
+        (FILE_ID, b"%PDF-1.7\nslides Content\n", "differs from the export"),
+        (FILE_ID, None, "Cannot read the downloaded PDF"),
+        (
+            FILE_ID,
+            b"<html>Sign in to Google Drive</html>",
+            "HTML interstitial or sign-in page",
+        ),
+    ],
+)
+def test_signed_out_download(tmp_path, file_id, download, diagnostic):
+    pdf = tmp_path / "export.pdf"
+    pdf.write_bytes(PDF_BYTES)
+    downloaded = tmp_path / "download.pdf"
+    if download is not None:
+        downloaded.write_bytes(download)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(VERIFY),
+            str(pdf),
+            file_id,
+            "--downloaded",
+            str(downloaded),
+        ],
+        input="",
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    if diagnostic is None:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {
+            "file_id": FILE_ID,
+            "preview_url": "https://drive.google.com/file/d/slides_abc-123/preview",
+            "checksum_algorithm": "sha256",
+        }
+    else:
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert diagnostic in result.stderr
+
+
+def test_slide_hosting_allows_download_when_checksums_are_missing():
+    skill = (VERIFY.parents[1] / "SKILL.md").read_text()
+    hosting = skill.split("### Slide PDF Hosting", 1)[1].split("\n#", 1)[0]
+    assert "signed-out download" in " ".join(hosting.split())

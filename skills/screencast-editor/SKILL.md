@@ -131,7 +131,7 @@ Step 6 for any still that fails. Proceed immediately to Step 8.
 Stdout: `{"project", "screen_shots", "speaker_shots"}`, plus `"unchanged": true`
 on a no-op rerun. Exit 1 is an invalid template or plan; exit 2 means `--out`
 already holds a different edit and is never overwritten. Read
-[rules/camtasia-validation-authority.md](../../rules/camtasia-validation-authority.md)
+[camtasia-validation-authority](references/camtasia-validation-authority.md)
 and ask the user to open the bundle and confirm its observations 1 to 4.
 Finish here;
 resume at Step 9 when the user approves the cut, or at Step 5 with their
@@ -190,7 +190,7 @@ Pick three to five engaged moments and extract exact screen frames:
 
 Stdout: `{"frames": [paths]}`; exit 1 means a time lies outside the recording
 or ffmpeg failed. Ask the user which background to use, per the
-`thumbnail-generation-rules` rule. Finish here; resume at Step 14 when the user
+[thumbnail-generation-rules](../illustrations/references/thumbnail-generation-rules.md) rule. Finish here; resume at Step 14 when the user
 picks.
 
 ## Step 14 — Resolve the speaker photo
@@ -208,22 +208,24 @@ alternative. Finish here; resume at Step 15 with their choice.
 
 ## Step 15 — Confirm the thumbnail title
 
-Propose a hook title within the `thumbnail-generation-rules` word limit and
+Propose a hook title within the [thumbnail-generation-rules](../illustrations/references/thumbnail-generation-rules.md) word limit and
 ask the user to confirm it. Finish here; resume at Step 16 when confirmed.
 
 ## Step 16 — Compose the thumbnail
 
 ```bash
-"{python_path}" "{speaker_toolkit_root}/skills/screencast-editor/scripts/compose-thumbnail.py" --slide-image thumb/<screen-frame>.png --speaker-photo <photo> --title "<TITLE>" --aesthetic <photo|comic_book> --vault <vault_root> --output thumbnail.png
+"{python_path}" "{speaker_toolkit_root}/skills/screencast-editor/scripts/compose-thumbnail.py" --slide-image thumb/<screen-frame>.png --speaker-photo <photo> --title "<TITLE>" --aesthetic <photo|comic_book> [--expression "<text>"] --vault <vault_root> --output thumbnail.png
 ```
 
 It runs the illustrations thumbnail generator. Stdout: `{"thumbnail",
 "format", "width", "height", "bytes"}`; a JPEG fallback is renamed to `.jpg`,
 and the generator's progress goes to stderr. Exit 1 means the generator failed
 or wrote no image; exit 2 includes a title over the word limit. Choose the
-aesthetic by the rule's precedence and read the result. Ask the user to approve
-it. Finish here; resume at Step 16 with one change at a time, or at Step 17
-when they approve.
+aesthetic by the rule's precedence and read the result. Pass `--expression`
+when the speaker asks to change the mood of a comic-book thumbnail; the
+wrapper forwards that flag only when it is present. Omit it for a plain photo
+thumbnail. Ask the user to approve it. Finish here; resume at Step 16 with
+one change at a time, or at Step 17 when they approve.
 
 ## Step 17 — Hand off the release
 

@@ -28,7 +28,7 @@ import pytest
 
 
 CURRENT_EXTRACTOR_SCHEMA = 4
-CURRENT_PIPELINE = "1.5.0"
+CURRENT_PIPELINE = "1.6.0"
 
 DECK_PATH = "Conference/2024/Talk.pptx"
 SOURCE_FINGERPRINT = {
@@ -94,11 +94,14 @@ def _signals(*, agree=(), conflict=()) -> dict:
 def _identity_assessment(**overrides) -> dict:
     """A v3 record's proof that this deck belongs to the talk it names (#176)."""
     assessment = {
-        "schema_version": 2,
+        "schema_version": importlib.import_module(
+            "pptx_talk_identity"
+        ).PPTX_TALK_IDENTITY_SCHEMA_VERSION,
         "pptx_path": "Conference/2024/Talk.pptx",
         "verdict": "matched",
         "artifact_role": "delivery",
         "selected_talk_filename": "2024-04-10-talk.md",
+        "evidence_talk_filename": "2024-04-10-talk.md",
         "reason_codes": ["identity_matched"],
         # v2 binds the verdict to the bytes it read, so a deck swapped at the
         # same path no longer inherits the proof (#176).
@@ -281,7 +284,7 @@ def test_changed_source_bytes_make_the_receipt_stale(tracking_database) -> None:
     "overrides",
     [
         {"extractor_schema_version": 3},
-        {"pipeline_version": "1.4.0"},
+        {"pipeline_version": "1.5.0"},
     ],
 )
 def test_older_extractor_generations_are_stale(tracking_database, overrides) -> None:
@@ -328,7 +331,9 @@ def test_unknown_classification_is_rejected_rather_than_treated_as_current(
 
 def test_a_future_record_says_the_reader_is_lagging(tracking_database) -> None:
     """stateful-artifacts: newer than accepted is no usable prior state."""
-    record = _current_record(schema_version=4)
+    record = _current_record(
+        schema_version=tracking_database.PPTX_COPY_CATALOG_RECORD_SCHEMA_VERSION + 1
+    )
 
     with pytest.raises(
         tracking_database.TrackingDatabaseError, match="newer than this reader accepts"
@@ -653,6 +658,196 @@ def test_the_cli_reports_an_edited_deck_as_stale(
     assert report["records"][0]["classification"] == "stale"
 
 
+def test_without_dir_fd_reports_onedrive_but_never_reads_content(
+    pptx_catalog_selection, tmp_path, monkeypatch
+):
+    import os
+    from pathlib import Path
+
+    from artifact_metadata import (
+        WINDOWS_OFFLINE_ATTRIBUTE,
+        WINDOWS_REPARSE_POINT_ATTRIBUTE,
+    )
+    from cloud_artifacts import ArtifactDatalessError
+
+    deck = tmp_path / "Talk.pptx"
+    deck.write_bytes(b"deck")
+    (tmp_path / "Local.pptx").write_bytes(b"local")
+    original_lstat = Path.lstat
+
+    def lstat(path):
+        metadata = original_lstat(path)
+        if path == deck:
+
+            class CloudStat:
+                st_file_attributes = (
+                    WINDOWS_OFFLINE_ATTRIBUTE | WINDOWS_REPARSE_POINT_ATTRIBUTE
+                )
+                st_reparse_tag = 0x9000001A
+
+                def __getattr__(self, name):
+                    return getattr(metadata, name)
+
+            return CloudStat()
+        return metadata
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("content open"))
+    observe = pptx_catalog_selection.observed_source_fingerprint
+    with pytest.raises(ArtifactDatalessError) as caught:
+        observe(deck.name, tmp_path, refuse_dataless=True)
+    assert caught.value.path == deck
+    assert caught.value.size_bytes == 4
+    assert observe("Local.pptx", tmp_path, refuse_dataless=True) is None
+    assert observe("Missing.pptx", tmp_path, refuse_dataless=True) is None
+
+
+def test_the_cli_inventories_a_placeholder_without_opening_it(
+    classify_pptx_evidence, preflight_vault, tmp_path, monkeypatch, capsys
+) -> None:
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    record = _live_record(b"deck", b"artifact")
+    root, source = _vault(tmp_path, [record], deck=b"deck")
+    original_stat, original_open = os.stat, os.open
+
+    def stat(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None and path == "Talk.pptx":
+            return SimpleNamespace(
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+                st_mode=result.st_mode,
+                st_size=result.st_size,
+            )
+        return result
+
+    def open_file(path, *args, **kwargs):
+        assert Path(path).name != "Talk.pptx", "placeholder deck was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = classify_pptx_evidence.execute(root)
+
+    [row] = report["records"]
+    assert row["classification"] == "dataless"
+    assert row["source_observed"] is False
+    assert row["artifact_observed"] is False
+    assert report["needs_extraction_count"] == 0
+    assert row["cloud_artifacts"]["total_bytes"] == 4
+    assert row["cloud_artifacts"]["artifacts"][0]["artifact_path"] == str(
+        source / "Talk.pptx"
+    )
+    assert row["cloud_artifacts"]["artifacts"][0]["filenames"] == [
+        record["talk_filename"]
+    ]
+
+    assert preflight_vault.main([str(root)]) == 1
+    preflight = json.loads(capsys.readouterr().out)
+    assert preflight["cloud_artifacts"] == row["cloud_artifacts"]
+    codes = {finding["code"] for finding in preflight["findings"]}
+    assert any(
+        finding["code"] == "artifact_dataless" and finding["severity"] == "blocking"
+        for finding in preflight["findings"]
+    )
+    assert "pptx_visual_evidence_not_current" not in codes
+    assert "pptx_talk_binding_source_unobservable" not in codes
+
+
+@pytest.mark.parametrize("failure", ["metadata", "edeadlk"])
+def test_the_cli_defers_an_online_only_extraction_artifact(
+    classify_pptx_evidence, preflight_vault, tmp_path, monkeypatch, failure
+) -> None:
+    import errno
+    import os
+    from types import SimpleNamespace
+
+    from artifact_metadata import WINDOWS_OFFLINE_ATTRIBUTE
+
+    root, _source = _vault(tmp_path, [_live_record(b"deck", b"artifact")], deck=b"deck")
+    artifact = root / "evidence" / "talk.json"
+    artifact.write_bytes(b"artifact")
+    original_stat, original_open = os.stat, os.open
+
+    def stat(path, *args, **kwargs):
+        metadata = original_stat(path, *args, **kwargs)
+        if (
+            failure == "metadata"
+            and path == artifact.name
+            and kwargs.get("dir_fd") is not None
+        ):
+            return SimpleNamespace(
+                st_mode=metadata.st_mode,
+                st_size=metadata.st_size,
+                st_file_attributes=WINDOWS_OFFLINE_ATTRIBUTE,
+            )
+        return metadata
+
+    def open_file(path, *args, **kwargs):
+        if pathlib.Path(path).name == artifact.name:
+            assert failure == "edeadlk", "placeholder extraction artifact was opened"
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    report = classify_pptx_evidence.execute(root)
+    [row] = report["records"]
+    assert row["classification"] == "dataless"
+    assert row["source_observed"] is True
+    assert row["artifact_observed"] is False
+    assert row["needs_extraction"] is False
+    assert report["needs_extraction_count"] == 0
+    [unavailable] = row["cloud_artifacts"]["artifacts"]
+    assert unavailable["artifact_path"] == str(artifact)
+    assert unavailable["size_bytes"] == (
+        len(b"artifact") if failure == "metadata" else None
+    )
+
+    preflight = preflight_vault.run_preflight(root)
+    [finding] = [
+        item
+        for item in preflight["findings"]
+        if item["field"] == "pptx_catalog[0].visual_evidence"
+    ]
+    assert preflight["cloud_artifacts"] == finding["actual"] == row["cloud_artifacts"]
+    assert finding["code"] == "artifact_dataless"
+    assert finding["severity"] == "warning"
+
+
+def test_the_cli_defers_a_deck_when_open_returns_edeadlk(
+    classify_pptx_evidence, tmp_path, monkeypatch
+) -> None:
+    import errno
+    import os
+
+    root, _source = _vault(tmp_path, [_live_record(b"deck", b"artifact")], deck=b"deck")
+    original_open = os.open
+
+    def open_file(path, *args, **kwargs):
+        if path == "Talk.pptx":
+            raise OSError(errno.EDEADLK, "materialization refused")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {open_file})
+    monkeypatch.setattr(os, "open", open_file)
+
+    [row] = classify_pptx_evidence.execute(root)["records"]
+
+    assert row["reason_code"] == "artifact_dataless"
+    assert row["needs_extraction"] is False
+    assert row["cloud_artifacts"]["unknown_size_count"] == 1
+
+
 def test_the_cli_refuses_an_unusable_database(classify_pptx_evidence, tmp_path) -> None:
     root = tmp_path / "vault"
     root.mkdir()
@@ -967,9 +1162,13 @@ def test_a_non_delivery_artifact_cannot_bind_a_talk(
 
 
 def test_an_assessment_from_a_future_schema_is_refused(
-    mutate_tracking_database,
+    mutate_tracking_database, pptx_talk_identity
 ) -> None:
-    record = _current_record(identity_assessment=_identity_assessment(schema_version=3))
+    record = _current_record(
+        identity_assessment=_identity_assessment(
+            schema_version=pptx_talk_identity.PPTX_COPY_IDENTITY_SCHEMA_VERSION + 1
+        )
+    )
 
     with pytest.raises(
         mutate_tracking_database.TrackingDatabaseMutationError,
@@ -1093,10 +1292,22 @@ def test_migration_upgrades_a_matched_v2_record_to_review_required(
 
     assert record["schema_version"] == 3
     assessment = record["identity_assessment"]
+    assert assessment["schema_version"] == 6
     assert assessment["verdict"] == "review_required"
     assert assessment["selected_talk_filename"] is None
     assert assessment["reason_codes"] == ["identity_unassessed_legacy_binding"]
     assert assessment["pptx_path"] == record["pptx_path"]
+
+
+def test_vocabulary_change_preserves_the_migration_marker(
+    tracking_database, pptx_talk_identity
+) -> None:
+    database = _database([_evidence_bound_record()])
+    migrated = tracking_database.migrate_tracking_database(database).database
+    before = copy.deepcopy(migrated["pptx_catalog"])
+
+    assert pptx_talk_identity.clear_pptx_identity_assessments(migrated) == []
+    assert migrated["pptx_catalog"] == before
 
 
 def test_migration_preserves_the_legacy_binding_it_cannot_prove(
@@ -1225,6 +1436,7 @@ def test_a_no_op_migration_stays_callable_under_an_active_claim(
     [
         ["identity_unassessed_legacy_binding"],
         ["identity_matched", "identity_unassessed_legacy_binding"],
+        ["identity_invalidated_by_vocabulary_change"],
         ["identity_ambiguous_candidates"],
         [],
     ],
@@ -1313,7 +1525,7 @@ def _materialize_deck(
     return pptx_catalog_selection.observed_source_fingerprint(pptx_path, source)
 
 
-def _preflight_codes(preflight_vault, database, tmp_path):
+def _preflight_findings(preflight_vault, database, tmp_path):
     """Run only the identity sweep; the rest of preflight needs a real vault."""
     validator = preflight_vault.VaultPreflight(
         database, tmp_path, tmp_path / "tracking-database.json"
@@ -1325,7 +1537,14 @@ def _preflight_codes(preflight_vault, database, tmp_path):
     if isinstance(config, dict):
         validator.config = config
     validator._check_pptx_talk_identity()
-    return {(finding["code"], finding["severity"]) for finding in validator.findings}
+    return validator.findings
+
+
+def _preflight_codes(preflight_vault, database, tmp_path):
+    return {
+        (finding["code"], finding["severity"])
+        for finding in _preflight_findings(preflight_vault, database, tmp_path)
+    }
 
 
 def test_preflight_blocks_on_a_migrated_legacy_binding(
@@ -1383,6 +1602,27 @@ def test_preflight_is_silent_on_a_proven_binding(
     codes = _preflight_codes(preflight_vault, database, tmp_path)
 
     assert not any(code.startswith("pptx_talk_binding") for code, _ in codes)
+
+
+@pytest.mark.parametrize("version", [2, 3, 4, 5])
+def test_preflight_blocks_an_earlier_assessment_on_unchanged_bytes(
+    preflight_vault, pptx_catalog_selection, tmp_path, version: int
+) -> None:
+    database = _database([])
+    observed = _materialize_deck(pptx_catalog_selection, tmp_path, database)
+    database["pptx_catalog"] = [
+        _current_record(
+            identity_assessment=_identity_assessment(
+                schema_version=version, source_identity=observed
+            )
+        )
+    ]
+
+    [finding] = _preflight_findings(preflight_vault, database, tmp_path)
+    assert finding["code"] == "pptx_talk_binding_unproven"
+    assert finding["severity"] == "blocking"
+    assert finding["actual"]["refusal"] == "identity_assessment_schema_unsupported"
+    assert "Run the PPTX talk identity sweep" in finding["message"]
 
 
 def test_preflight_blocks_a_deck_swapped_since_it_was_assessed(

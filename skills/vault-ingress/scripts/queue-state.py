@@ -15,6 +15,7 @@ whole-command no-write error, never a migration guess.
 
 Usage:
     queue-state.py <tracking-database.json> normalize
+    queue-state.py <tracking-database.json> restore-evidence --filename <talk.md> [--dry-run]
     queue-state.py <tracking-database.json> claim \
         --run-id <id> --batch-id <id> --now <ISO-8601> [--limit N] \
         [--filename <talk.md> ...]
@@ -63,6 +64,7 @@ without deleting the generation record.
 
 import argparse
 import copy
+import hashlib
 import json
 import re
 import sys
@@ -98,7 +100,9 @@ from queue_claim_contract import (
 )
 from adherence_baseline import (
     AdherenceBaselineError,
+    ELIGIBLE_STATUSES,
     PERSISTED_EVIDENCE_DEFERRED_REASON,
+    PERSISTED_EVIDENCE_STALE_REASON,
     build_adherence_baseline,
     partition_pattern_scoring_cohort,
 )
@@ -111,6 +115,7 @@ from pattern_evidence import (
 from video_evidence import VideoEvidenceAssessment
 from cloud_artifacts import (
     ARTIFACT_DATALESS,
+    ArtifactDatalessError,
     cloud_artifacts,
     cloud_artifact_blocking_reason,
     summarize_cloud_artifacts,
@@ -124,10 +129,12 @@ from return_validation import (
     load_catalog,
 )
 from tracking_database_io import (
+    BackupRequest,
     TrackingDatabaseIOError,
     TrackingDatabaseSnapshot,
     TrackingDatabaseWriteResult,
     decode_json_object,
+    render_json_object,
     snapshot_tracking_database,
     unchanged_write_result,
     write_json_object,
@@ -256,6 +263,7 @@ def evidence_freshness_assessor(
     *,
     video_evidence_assessment: VideoEvidenceAssessment,
     intake: bool = False,
+    refuse_dataless: bool = False,
 ):
     """Bind the shared read-only assessor to this database's trusted roots."""
     vault_root, source_roots = evidence_roots(database, path)
@@ -281,6 +289,7 @@ def evidence_freshness_assessor(
                 vault_root=vault_root,
                 source_roots=source_roots,
                 video_evidence_assessment=video_evidence_assessment,
+                refuse_dataless=refuse_dataless,
             )
         return cache[identity]
 
@@ -568,6 +577,19 @@ def normalize_legacy_statuses(database, *, capability_assessor, filenames=None):
     return changes
 
 
+def pattern_scoring_exclusions(talks, *, evidence_freshness_assessor):
+    catalog = load_catalog()
+    _, _, exclusions = partition_pattern_scoring_cohort(
+        talks,
+        excluded_filenames=[],
+        pattern_catalog_fingerprint=catalog.fingerprint,
+        pattern_scoring_schema_version=PATTERN_SCORING_SCHEMA_VERSION,
+        evidence_freshness_assessor=evidence_freshness_assessor,
+        persisted_observation_assessor=persisted_observation_assessor(catalog),
+    )
+    return exclusions
+
+
 def normalize_pattern_scoring_generations(database, *, evidence_freshness_assessor):
     """Requeue every valid processed talk outside the active score generation.
 
@@ -578,14 +600,9 @@ def normalize_pattern_scoring_generations(database, *, evidence_freshness_assess
     because both read `partition_pattern_scoring_cohort` (#167).
     """
     try:
-        catalog = load_catalog()
-        _, _, exclusion_details = partition_pattern_scoring_cohort(
+        exclusion_details = pattern_scoring_exclusions(
             database["talks"],
-            excluded_filenames=[],
-            pattern_catalog_fingerprint=catalog.fingerprint,
-            pattern_scoring_schema_version=PATTERN_SCORING_SCHEMA_VERSION,
             evidence_freshness_assessor=evidence_freshness_assessor,
-            persisted_observation_assessor=persisted_observation_assessor(catalog),
         )
     except (AdherenceBaselineError, ReturnValidationError, OSError) as exc:
         raise QueueStateError(
@@ -763,6 +780,7 @@ def command_normalize(
                 path,
                 video_evidence_assessment=video_evidence_assessment,
                 intake=args.intake,
+                refuse_dataless=True,
             ),
         )
     )
@@ -782,6 +800,111 @@ def command_normalize(
         "changed": len(normalizations),
         "normalizations": normalizations,
         **write_result_fields(write_result),
+    }
+
+
+def command_restore_evidence(
+    database,
+    path,
+    args,
+    *,
+    expected_snapshot: TrackingDatabaseSnapshot,
+    video_evidence_assessment: VideoEvidenceAssessment,
+):
+    candidate = copy.deepcopy(database)
+    talk = next(
+        (entry for entry in candidate["talks"] if entry["filename"] == args.filename),
+        None,
+    )
+    stale_reason = pattern_scoring_reprocess_reason([PERSISTED_EVIDENCE_STALE_REASON])
+    if (
+        talk is None
+        or talk["status"] != "needs-reprocessing"
+        or talk.get("reprocess_reason") != stale_reason
+    ):
+        raise QueueStateError(
+            f"{args.filename}: select a talk queued solely for persisted evidence staleness",
+            reason_code="not_persisted_evidence_stale_requeue",
+        )
+
+    claim = talk.get("_queue_claim")
+    restored_status = claim.get("result_status") if claim else None
+    if (
+        not claim
+        or claim["state"] != "completed"
+        or restored_status not in ELIGIBLE_STATUSES
+    ):
+        raise QueueStateError(
+            f"{args.filename}: no completed processed result in the current claim; "
+            "use the normal queue to process the talk",
+            reason_code="persisted_evidence_not_reverified",
+        )
+
+    talk["status"] = restored_status
+    try:
+        exclusions = pattern_scoring_exclusions(
+            [talk],
+            evidence_freshness_assessor=evidence_freshness_assessor(
+                candidate,
+                path,
+                video_evidence_assessment=video_evidence_assessment,
+                refuse_dataless=True,
+            ),
+        )
+    except (AdherenceBaselineError, ReturnValidationError, OSError) as exc:
+        raise QueueStateError(
+            f"{args.filename}: cannot re-verify the persisted result ({exc}); "
+            "resolve the evidence failure or process the talk through the queue",
+            reason_code="persisted_evidence_not_reverified",
+        ) from exc
+    if exclusions:
+        exclusion = exclusions[0]
+        details = (
+            exclusion.get("evidence_freshness_details")
+            or exclusion.get("persisted_observation_reason_codes")
+            or exclusion["reason_codes"]
+        )
+        raise QueueStateError(
+            f"{args.filename}: persisted result failed re-verification ({details}); "
+            "resolve the evidence failure or process the talk through the queue",
+            reason_code="persisted_evidence_not_reverified",
+        )
+
+    talk.pop("reprocess_reason")
+    talk.pop("evidence_freshness_details", None)
+    validate_database(candidate)
+    try:
+        if args.dry_run:
+            result = TrackingDatabaseWriteResult(
+                input_sha256=expected_snapshot.sha256,
+                output_sha256=hashlib.sha256(render_json_object(candidate)).hexdigest(),
+                changed=True,
+                installed=False,
+                durability_state="dry_run",
+                warnings=(),
+                backup=None,
+            )
+        else:
+            backup = BackupRequest(
+                path=path.parent
+                / ".backups"
+                / f"{path.name}.restore-evidence-{expected_snapshot.sha256}.bak",
+                input_sha256=expected_snapshot.sha256,
+            )
+            result = write_json_object(expected_snapshot, candidate, backup=backup)
+    except TrackingDatabaseIOError as exc:
+        raise QueueStateError(
+            f"cannot safely restore evidence in tracking database at {path}: {exc}"
+        ) from exc
+    return {
+        "ok": True,
+        "action": "restore-evidence",
+        "db_path": str(path),
+        "filename": args.filename,
+        "previous_status": "needs-reprocessing",
+        "status": restored_status,
+        "backup_path": result.backup,
+        **write_result_fields(result),
     }
 
 
@@ -1112,6 +1235,13 @@ def build_parser():
             help="defer archived recordings and probe only explicitly selected queue work",
         )
 
+    restore = actions.add_parser(
+        "restore-evidence",
+        help="restore a stale requeue after re-verifying its evidence",
+    )
+    restore.add_argument("--filename", required=True)
+    restore.add_argument("--dry-run", action="store_true")
+
     recover = actions.add_parser("recover", help="recover expired inflight leases")
     recover.add_argument(
         "--now", required=True, help="timezone-aware ISO-8601 reference time"
@@ -1143,12 +1273,13 @@ def main(argv=None):
         )
         commands = {
             "normalize": command_normalize,
+            "restore-evidence": command_restore_evidence,
             "claim": command_claim,
             "recover": command_recover,
             "inspect": command_inspect,
         }
         command = commands[args.action]
-        if args.action in {"normalize", "claim"}:
+        if args.action in {"normalize", "claim", "restore-evidence"}:
             payload = command(
                 database,
                 path,
@@ -1163,9 +1294,12 @@ def main(argv=None):
                 args,
                 expected_snapshot=snapshot,
             )
-    except (QueueStateError, VaultRootAuthorityError) as exc:
+    except (ArtifactDatalessError, QueueStateError, VaultRootAuthorityError) as exc:
         payload = {"ok": False, "error": str(exc)}
-        if isinstance(exc, QueueStateError) and exc.reason_code is not None:
+        if (
+            isinstance(exc, (ArtifactDatalessError, QueueStateError))
+            and exc.reason_code is not None
+        ):
             payload["reason_code"] = exc.reason_code
         print(str(exc), file=sys.stderr)
         print(json.dumps(payload, ensure_ascii=False))

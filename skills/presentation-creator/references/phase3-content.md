@@ -2,20 +2,36 @@
 
 `outline.yaml` is the source of truth for the talk's content. The schema is
 defined in `scripts/outline_schema.py` (pydantic v2 model); validate any draft
-with `"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/outline_schema.py" outline.yaml`. The four derived
-artifacts (`narrative.md`, `script.md`, `slides.md`, `rhetorical-review.md`)
+with `"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/outline_schema.py" outline.yaml`. The derived
+artifacts (`narrative.md`, `script.md`, `slides.md`, `rhetorical-review.md`, `labels.md`)
 regenerate deterministically — never hand-edit them.
 
 A complete worked example lives at `tests/fixtures/outline-example.yaml`.
 
-New outlines declare root `schema_version: 3`; v2 adds the optional
-`style_anchor.footer_style`, which a v1 outline may not carry, and v3 adds the
-optional `slides[].reference_images`, which a v1 or v2 outline may not carry.
+New outlines declare root `schema_version: 7`. Each optional field requires its
+introducing version or later. V2 adds `style_anchor.footer_style`, v3 adds
+`slides[].reference_images`, v4 adds four optional `style_anchor` fields,
+v5 adds `slides[].labels` and `slides[].label_licence`, and v6 adds
+`footer_style.color: auto` with optional `light_color` and `dark_color` hex
+inks. V7 adds slide-level `master.variants` and `builds[].frame` for
+[walk-around builds](../../illustrations/references/builds.md#walk-around-builds). Fixed `#RRGGBB` colors still default to `#F2EFE6`. See
+[stamped footer settings](../../illustrations/references/title-overlay-rules.md#0-poster-theatrical-composition-opts-out-entirely).
+
+- `footer_treatment` is non-blank free text that replaces the default
+  model-drawn footer styling. The exact single-line footer text still comes
+  from `embedded_footer`.
+- `title_cap_height_pct` and `footer_cap_height_pct` are model-rendered cap
+  heights as percentages of frame height. Use numeric values greater than 0
+  and at most 20.
+- `style_references` lists approved deck reference images. Each path is
+  absolute or relative to the outline directory. JPEG, PNG, and WebP files must
+  exist and decode. See [the generation contract](../../illustrations/references/generation.md#deck-style-references).
+
 Every outline carries the root stamp: no reader defaults a missing one.
 presentation-creator owns the file and migrates an older one before consuming
 it: the validation command above, its first read of any outline, restamps an
-exact `schema_version: 1` or `2` to 3 in place (changing nothing else, and
-saying so on stderr) before it validates. `--migrate outline.yaml` runs that restamp
+integer schema version 1 through 6 to 7 in place and reports the migration on
+stderr before validation. `--migrate outline.yaml` runs that restamp
 alone. An outline written before versioning has the schema 1 shape: add
 `schema_version: 1` as its first root key, then validate. Other skills' readers
 never run the migration or edit the file: every refusal of the file itself
@@ -118,10 +134,14 @@ Slides are the deck-facing units; interludes are between-slide events
   format: FULL              # FULL | IMG+TXT | EXCEPTION | TITLE | DEMO
   format_justification: ""  # required when format == EXCEPTION
   cuttable: false
-  visual: "Five classical pillars, labeled."
+  visual: "Five classical pillars, with a plaque on the first."
   text_overlay: "Five pillars. Most teams have one."   # what's literally on screen; "none" for image-only
   image_prompt: |           # only when style_anchor is set + format != EXCEPTION
-    [STYLE ANCHOR]. Five classical pillars, all labeled, soft morning light.
+    [STYLE ANCHOR]. Five classical pillars. A brass plaque on the first.
+    Dry, understated.
+  labels:                  # optional, schema 5: non-blank strings, preserved verbatim
+    - { object: "brass plaque on the first pillar", text: "Installed Monday" }
+  label_licence: 1          # optional, schema 5: positive integer for additional small text
   reference_images:         # optional, schema 3: likeness photos of a person the scene depicts
     - photos/speaker.jpg    # relative to the talk directory (inside it) or absolute
   builds:                   # progressive reveals; each step expands to one deck slide
@@ -180,6 +200,24 @@ keep `text_overlay: "none"`. Put visible copy in the fields the layout renders.
   actually shows that edit. An imperative earns its place by helping the audience
   perform the step.
 
+### Writing the illustration brief
+
+- Carry the argument at first glance with the title and one to three dominant
+  elements. Use smaller text or visual detail to reward a second look.
+- Put humour on the subjects that carry the argument, never on decorative
+  extras unrelated to it. Use the style's natural text carriers. In styles
+  without text carriers, use humour visually or not at all.
+- Write requested on-image text verbatim. Put the title in `text_overlay` and
+  record each in-scene label with its named object in `labels`. Keep these
+  requests local to the slide. For numeric claims in labels, name the source in
+  `visual` or `text_overlay`. See [Data Attribution](phase4-guardrails.md#5-data-attribution)
+  for what counts as a claim. End `image_prompt` with a tone cue in the
+  deck's register, such as “Dry, understated.” Never explain a joke, label it
+  as a joke, or cap the humour with instructions like “no other jokes.”
+- Welcome incidental detail in the style's idiom. Flag it only if it competes
+  with the title or contradicts the slide. Use `label_licence` to permit up to
+  that many extra small text elements on existing objects, outside the title.
+
 ## The `style_anchor:` block (optional)
 
 Only present when Phase 2 produced an illustration strategy. Talks without
@@ -225,6 +263,13 @@ one of `{cue, parenthetical, line}` is set on each:
 Consecutive items with the same `speaker:` group as one block in `script.md`.
 Floating parentheticals (no speaker) describe the room ("many hands go up");
 attributed parentheticals describe a specific speaker's action.
+
+`script.md` shows every cue. Presenter notes (`notes-map.py`) leave out the
+`SLIDE N UP` part of a cue, keeping any direction after it, and production-only
+cues, which start with `PUBLISHING:`; other cues, such as `PRE-SHOW:` or
+`Q&A RESERVE:`, appear as `[CUE]`. Start
+any instruction meant for production rather than the presenter with
+`PUBLISHING:`.
 
 ## Pattern Application — Closed Taxonomy
 
@@ -376,14 +421,17 @@ When a slide needs progressive-reveal builds:
 
 Conventions:
 
-- `step: 0` is the empty frame (title/borders only, no content)
-- The final step matches the full slide image
+- In an ordinary chain, `step: 0` is the empty frame (title and borders only)
+  and the final step matches the full slide image
+- In a walk-around build, each step shows its declared station, empty plate,
+  or erase result. Use the numbered output for every step, including the
+  final one
 - `desc` is the additive reveal — what the audience sees at that step. It is
   human-facing (renders in `slides.md`) and is what you author here
-- Each build step also accepts an optional `erase` field: the backwards-chaining
-  edit prompt (with mandatory "Keep …" clauses) that `generate-illustrations.py
-  --build` sends to the image model. The illustrations skill authors `erase`
-  during generation — not content authoring — see
+- The illustrations skill authors the backwards-chaining `erase` prompts
+  with "Keep …" clauses during generation. Ordinary chains require `erase`
+  on non-final steps. Walk-around steps with a declared `frame` omit `erase`.
+  See
   `skills/illustrations/references/builds.md`
 - Each build counts toward `slide_budget` (the validator expands `max(len(builds), 1)`)
 - Script cues mid-slide reference the build steps: `cue: "BUILD 01"`. Lines

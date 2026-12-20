@@ -1271,6 +1271,32 @@ def _persist_cli(persist_results, tmp_path, talk, ret):
     return result, db
 
 
+def test_persistence_refuses_inspection_of_out_of_vault_video(
+    persist_results, return_validation, tmp_path
+):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    recording = tmp_path / "talk.mp4"
+    recording.write_bytes(b"recording")
+    talk, ret = _v4_transcript_batch(return_validation, vault)
+    talk["video_url"] = "https://vimeo.com/123456789"
+    talk["video_local_path"] = str(recording)
+    observations = ret["pattern_observations"]
+    observations["evidence_sources"].append("delivery_video")
+    observations["source_inspection"].append(
+        {"source": "delivery_video", "time_ranges": [[0, 2]]}
+    )
+
+    result, db = _persist_cli(persist_results, vault, talk, ret)
+
+    assert result.returncode != 0
+    assert (
+        "source_inspection claims unavailable source 'delivery_video': "
+        "video_local_path resolves outside the vault root"
+    ) in result.stderr
+    assert json.loads(db.read_text())["talks"] == [talk]
+
+
 def test_a_fresh_youtube_talk_persists_the_provenance_its_receipt_establishes(
     persist_results, return_validation, tmp_path
 ):

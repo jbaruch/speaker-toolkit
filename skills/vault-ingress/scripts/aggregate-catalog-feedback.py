@@ -80,7 +80,7 @@ def normalize_suggestion(value: str) -> str:
 
 
 def default_catalog_path() -> Path:
-    # A sibling skill shares this skill directory's naming under Tessl and ACR.
+    # A sibling skill shares this skill directory's naming.
     skill = Path(__file__).resolve().parents[1]
     return (
         skill.with_name(skill.name.replace("vault-ingress", "presentation-creator"))

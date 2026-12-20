@@ -17,6 +17,13 @@ Usage:
 
 Output: one schema-v1 JSON report to stdout. Exits 0 even if a check has FAIL
 status; malformed inputs exit non-zero with diagnostics on stderr.
+
+Strategy usage:
+    guardrail-check.py --embedded-footer <footer-text> <speaker-profile.json|->
+
+Checks the literal footer without an outline. Emits a JSON status and detail
+on stdout for PASS or WARN (exit 0). Missing elements exit 1, and invalid
+inputs exit 2, both with diagnostics on stderr. No files are written.
 """
 
 from __future__ import annotations
@@ -282,23 +289,43 @@ def check_cut_lines(outline: _os.Outline, profile: dict) -> tuple[str, str]:
 
 
 def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
-    """Heuristic: slides with percentages / large numbers should mention a source.
+    """Require a source for numeric claims in titles, overlays, or declared labels.
 
-    Numeric-claim patterns include percentages, currency, large bare
-    numbers (4+ digits), shorthand magnitudes (11M, 2.5K, 3 million),
-    and spelled-out magnitudes (million/billion/thousand). The source
-    heuristic deliberately excludes bare `report` — phrases like "report
-    alert fatigue" make unsourced claims pass attribution. A claim with
-    a sourced report needs an attribution token like `source`, `via`,
-    a year citation `(2024)`, etc.
+    Claims include percentages, currency, comma-grouped counts, large
+    integers, and explicit magnitudes: unsourced, they FAIL. A bare
+    four-digit number shaped like a year (1000-2099) or a 24-hour time
+    (0000-2359) is context when it ends its field, allowing closing
+    punctuation and, for a time, "hours"/"hrs". Followed by anything else
+    it may be a count ("1500 test cases") or prose ("1944
+    field manual"); a regex cannot tell which, so those slides WARN for the
+    author to decide instead of failing. "1500+" is a claim. The visual is
+    art direction and can name a source alongside the text overlay. Labels
+    only make claims. A report needs an attribution cue such as `source`,
+    `via`, or `(2024)`.
     """
-    pct_re = re.compile(
+    claim_re = re.compile(
         r"""
         \d{1,3}\s*%                # percentage
         | \$\s*\d                  # currency
-        | \d{4,}\b                 # bare 4+ digit number
+        | \b\d{1,3}(?:,\d{3})+\b   # comma-grouped integer
+        | \b
+          (?!(?:(?:[01]\d|2[0-3])[0-5]\d|1\d{3}|20\d{2})\b)
+          \d{4,}\b                # large integer outside HHMM and year ranges
+        | \b\d{4,}\+               # 1500+
         | \b\d+(?:\.\d+)?\s*(?:k|m|b)\b   # 2.5K, 11M, 1.2B
         | \b\d+(?:\.\d+)?\s+(?:million|billion|thousand|trillion)\b
+        """,
+        re.IGNORECASE | re.VERBOSE,
+    )
+    # A four-digit number that does not end its field: maybe a count. Only
+    # closing punctuation may follow it ("(1944)", "MONDAY, 0900"), and a
+    # time may end with "hours"/"hrs" ("at 0900 hours").
+    maybe_count_re = re.compile(
+        r"""
+        (?<!\d)(?<!\d[.,])             # not inside 3.1415 or 12,3456
+        (?!(?:[01]\d|2[0-3])[0-5]\d\s+(?:hours|hrs)[),.;:!?\]'"\u2019\u201d\s]*$)
+        \d{4}(?!\d)
+        (?![),.;:!?\]'"\u2019\u201d\s]*$)
         """,
         re.IGNORECASE | re.VERBOSE,
     )
@@ -308,14 +335,25 @@ def check_data_attribution(outline: _os.Outline) -> tuple[str, str]:
         re.IGNORECASE,
     )
     missing: list[int] = []
+    unsure: list[int] = []
     for s in outline.slides:
-        blob = _slide_text_blob(s)
-        if pct_re.search(blob) and not source_re.search(blob):
+        fields = [s.title, s.text_overlay or "", *(label.text for label in s.labels)]
+        if source_re.search(_slide_text_blob(s)):
+            continue
+        # Each field on its own, so one field's number never runs into the next.
+        if any(claim_re.search(f) for f in fields):
             missing.append(s.n)
+        elif any(maybe_count_re.search(f) for f in fields):
+            unsure.append(s.n)
     if missing:
         return "FAIL", (
             f"{len(missing)} slide(s) with numeric claims and no source mention: "
             f"slides {missing}"
+        )
+    if unsure:
+        return "WARN", (
+            f"{len(unsure)} slide(s) with a year- or time-shaped number that may "
+            f"be an unsourced count: slides {unsure}"
         )
     return "PASS", "all numeric-claim slides reference a source"
 
@@ -333,7 +371,10 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     spoken_hits: list[str] = []
 
     for s in outline.slides:
-        blob = _slide_text_blob(s).lower()
+        # Declared labels are rendered on-slide text too.
+        blob = " | ".join(
+            [_slide_text_blob(s), *(label.text for label in s.labels)]
+        ).lower()
         for w in words:
             if re.search(rf"\b{re.escape(w)}\b", blob):
                 on_slide_hits.append(f'"{w}" on slide {s.n}')
@@ -364,26 +405,72 @@ def check_profanity(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     )
 
 
+# A hashtag, but not a CSS hex colour with a digit (#0f0, #1a2b, #1a2b3c,
+# #1a2b3c4d); all-letter tags such as #DDD or #ADD stay hashtags.
+_HASHTAG = re.compile(
+    r"(?<!\w)#(?!(?=[0-9a-f]*\d)(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b)\w+"
+)
+_FOOTER_DESCRIPTORS = {
+    "@handle": re.compile(r"(?<!\w)@\w+"),
+    "#conference": _HASHTAG,
+    "#topic": _HASHTAG,
+    "website": re.compile(r"[\w-]+(?:\.[\w-]+)+"),
+}
+
+
 def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
     """Footer must include every required element from the speaker profile.
 
-    Profile's `design_rules.footer.elements` is the speaker's footer
-    checklist (handle, conference hashtag, shownotes URL, etc.). Each
-    element token should appear in at least one slide's text overlay or
-    visual — usually the footer rendered into every slide's overlay.
+    Poster-theatrical decks use only the shared `embedded_footer`, whether
+    baked into the artwork or stamped via `footer_style`. Other decks search
+    slide text overlays, where their footer is rendered; the visual is art
+    direction (colours such as #DDD are not hashtags).
+    `@handle` and `website` require the profile's own `speaker.handle` and
+    `speaker.website` when set. Otherwise match descriptors by token kind,
+    one distinct token per descriptor, and other elements as
+    case-insensitive substrings after stripping `{placeholder}` text.
     """
+    anchor = outline.style_anchor
+    if anchor and anchor.composition == _os.Composition.poster_theatrical:
+        footer_text = anchor.embedded_footer or ""
+    else:
+        footer_text = " ".join(s.text_overlay or "" for s in outline.slides)
+    return check_footer_elements(footer_text, profile, "outline")
+
+
+def check_footer_elements(
+    footer_text: str, profile: dict, location: str
+) -> tuple[str, str]:
+    """Check the supplied text using the profile's footer convention."""
     footer = profile.get("design_rules", {}).get("footer") or {}
     elements = footer.get("elements") or []
     if not elements:
         return "WARN", "speaker profile has no design_rules.footer.elements — skipping"
 
-    # Build one big text-blob from all slide overlays/visuals and search
-    # for each footer element as a literal substring (case-insensitive).
-    blob = " ".join(
-        ((s.text_overlay or "") + " " + (s.visual or "")) for s in outline.slides
-    ).lower()
-
+    blob = footer_text.lower()
     missing: list[str] = []
+    # Descriptors of one kind (#conference, #topic) each need their own token.
+    used: dict[str, set[str]] = {}
+    speaker = profile.get("speaker") or {}
+    handle = (speaker.get("handle") or "").strip().lower().lstrip("@")
+    site = re.sub(
+        r"^(?:https?://)?(?:www\.)?|/+$",
+        "",
+        (speaker.get("website") or "").strip().lower(),
+    )
+    # Whole tokens only: @jbaruch2 is not @jbaruch, examplex.io is not x.io.
+    known_values = {
+        "@handle": re.compile(rf"(?<!\w)@{re.escape(handle)}(?!\w)")
+        if handle
+        else None,
+        "website": (
+            re.compile(
+                rf"(?<![\w.-])(?:https?://)?(?:www\.)?{re.escape(site)}(?![\w-]|\.\w)"
+            )
+            if site
+            else None
+        ),
+    }
     for elem in elements:
         elem_l = (elem or "").lower().strip()
         if not elem_l:
@@ -392,12 +479,23 @@ def check_branding(outline: _os.Outline, profile: dict) -> tuple[str, str]:
         elem_l = re.sub(r"\{[^}]+\}", "", elem_l).strip()
         if not elem_l:
             continue
-        if elem_l not in blob:
+        known = known_values.get(elem_l)
+        pattern = _FOOTER_DESCRIPTORS.get(elem_l)
+        if known:
+            # The profile names the speaker's own handle or site: require it.
+            found = known.search(blob) is not None
+        elif pattern:
+            taken = used.setdefault(pattern.pattern, set())
+            token = next((t for t in pattern.findall(blob) if t not in taken), None)
+            found = token is not None
+            if token is not None:
+                taken.add(token)
+        else:
+            found = elem_l in blob
+        if not found:
             missing.append(elem)
     if missing:
-        return "FAIL", (
-            f"required footer elements not detected in any slide overlay: {missing}"
-        )
+        return "FAIL", f"required footer elements not detected in {location}: {missing}"
     return "PASS", f"all required footer elements present ({len(elements)})"
 
 
@@ -496,21 +594,47 @@ def suppressed_pattern_history_fields(
 # ── Main ─────────────────────────────────────────────────────────────
 
 
+def footer_profile_error(profile: dict[str, object]) -> str | None:
+    """Distinguish absent requirements from invalid strategy inputs."""
+    rules = profile.get("design_rules", {})
+    if not isinstance(rules, dict):
+        return "design_rules must be an object"
+    footer = rules.get("footer", {})
+    if not isinstance(footer, dict):
+        return "design_rules.footer must be an object"
+    elements = footer.get("elements", [])
+    if not isinstance(elements, list) or any(
+        not isinstance(item, str) or not item.strip() for item in elements
+    ):
+        return "design_rules.footer.elements must be an array of nonblank strings"
+
+    speaker = profile.get("speaker", {})
+    if not isinstance(speaker, dict):
+        return "speaker must be an object"
+    for field in ("handle", "website"):
+        if not isinstance(speaker.get(field, ""), str):
+            return f"speaker.{field} must be a string"
+    return None
+
+
 def main(argv: list[str]) -> int:
     if len(argv) not in {3, 4}:
         print(
             f"Usage: {argv[0]} <outline.yaml> <speaker-profile.json|-> "
-            "[rhetoric-style-summary.md]",
+            "[rhetoric-style-summary.md]\n"
+            f"       {argv[0]} --embedded-footer <footer-text> <speaker-profile.json|->",
             file=sys.stderr,
         )
         return 2
 
-    outline_path, profile_path = argv[1], argv[2]
-    try:
-        outline = _os.load_outline(outline_path)
-    except (OSError, yaml.YAMLError, ValidationError) as exc:
-        print(f"failed to load {outline_path}: {exc}", file=sys.stderr)
-        return 1
+    footer_only = argv[1] == "--embedded-footer"
+    if footer_only and len(argv) != 4:
+        print(
+            "--embedded-footer requires footer text and a speaker profile",
+            file=sys.stderr,
+        )
+        return 2
+    profile_path = argv[3] if footer_only else argv[2]
 
     profile_load_error: str | None = None
     if profile_path == "-":
@@ -519,7 +643,7 @@ def main(argv: list[str]) -> int:
         try:
             with open(profile_path) as f:
                 raw_profile = json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raw_profile = {}
             profile_load_error = f"failed to load {profile_path}: {exc}"
         if isinstance(raw_profile, dict):
@@ -529,6 +653,37 @@ def main(argv: list[str]) -> int:
             profile_load_error = (
                 f"failed to load {profile_path}: profile must be an object"
             )
+
+    if footer_only:
+        if profile_load_error is not None:
+            print(
+                f"{profile_load_error}. Supply a readable JSON profile object "
+                "at the correct path and rerun the check.",
+                file=sys.stderr,
+            )
+            return 2
+        if error := footer_profile_error(profile):
+            print(
+                f"Invalid profile {profile_path}: {error}. Fix the field and rerun the check.",
+                file=sys.stderr,
+            )
+            return 2
+        status, detail = check_footer_elements(argv[2], profile, "embedded footer")
+        if status == "FAIL":
+            print(
+                f"{detail}. Add the missing elements and rerun the check.",
+                file=sys.stderr,
+            )
+            return 1
+        print(json.dumps({"status": status, "detail": detail}))
+        return 0
+
+    outline_path = argv[1]
+    try:
+        outline = _os.load_outline(outline_path)
+    except (OSError, yaml.YAMLError, ValidationError) as exc:
+        print(f"failed to load {outline_path}: {exc}", file=sys.stderr)
+        return 1
 
     profile_only_resolution = resolve_creator_pattern_history(profile)
     summary_path: Path | None = None

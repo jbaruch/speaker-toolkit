@@ -9,7 +9,9 @@ Read the template path from `speaker-profile.json → infrastructure.template_pp
 The deck is built by the real PowerPoint app from a flat op sequence: `BuildDeck`
 opens a uniquely-named COPY of the template (for its custom layouts + masters),
 deletes the template's demo slides, then creates every slide from the ops and
-saves the output. You emit the ops while walking the outline (Walk the Outline below), then
+saves the output. Each new slide has no transition (`ppEffectNone`, including
+the master the template faded through black) and does not show layout graphics
+(halftone texture, slide number, footer, date). You emit the ops while walking the outline (Walk the Outline below), then
 validate and build:
 
 ```bash
@@ -55,7 +57,10 @@ For FULL and IMG+TXT slides, emit only the slide structure (layout, `TITLE`,
 `FOOTER`) and **omit the `IMAGE` op** — the slide is left without a picture
 shape. The illustrations skill fills it in the post-build apply pass: FULL slides
 get a slide BACKGROUND FILL (set by the PowerPoint `apply-backgrounds.sh` pass,
-so the layout's halftone-dot overlay covers them); IMG+TXT slides get a
+which a python-pptx save would drop). Layout graphics stay hidden unless
+`apply-illustrations-to-deck.py` was run with `--layout-graphics show`, which
+writes `layout_graphics` on the backgrounds manifest. Poster-theatrical decks
+always hide those graphics. IMG+TXT slides get a
 left-column picture shape via `apply-illustrations-to-deck.py`.
 
 When `outline.yaml`'s `style_anchor.composition` is `poster-theatrical`, also
@@ -75,7 +80,8 @@ order:
 
 1. **Expand builds** — if any slide has progressive-reveal builds, expand them
    FIRST. Emit the manifest and the expanded notes map in one call, passing the
-   pre-expansion notes JSON (see Inject Speaker Notes below for its format):
+   pre-expansion `notes.json` that `notes-map.py` renders (see Inject Speaker
+   Notes below):
 
    ```bash
    "{python_path}" "{speaker_toolkit_root}/skills/illustrations/scripts/build-expansion-manifest.py" \
@@ -86,7 +92,7 @@ order:
    ```
 
    Expansion replaces each parent slide with its build frames as full-bleed
-   slides and renumbers every later slide, so notes, backgrounds, and QR key on
+   slides. Each frame has no transition and hidden layout graphics. It renumbers every later slide, so notes, backgrounds, and QR key on
    the POST-expansion deck. `notes-expanded.json` is already keyed that way:
    each parent's note is split at its `[BUILD NN]` cue lines, one segment per
    frame (per `skills/illustrations/references/builds.md`), and every other note
@@ -102,7 +108,7 @@ order:
    using the manifest from the apply pass. It must run LAST; any later
    python-pptx save would re-drop the per-slide background fills.
 
-See `rules/deck-editing-rules.md`.
+See [deck-editing-rules](deck-editing-rules.md).
 
 ---
 
@@ -212,13 +218,21 @@ Template placeholders have fixed sizes. To avoid overflow:
 **IMPORTANT:** Speaker notes MUST be injected as a separate batch pass AFTER all
 slides exist — never inline during slide creation.
 
-Save the notes map as JSON (`{"0": "", "1": "Brief intro.", ...}`, 0-based slide
-indices on the deck as built from the outline), one line per `script` item. A
-`cue: "BUILD NN"` item becomes its own line `[BUILD NN]`, exactly: the build
-expansion splits a build slide's note at those lines. Then inject via the real
-PowerPoint app — it writes valid notes OOXML,
+Render the notes map from the outline; never hand-write it:
+
+```bash
+"{python_path}" "{speaker_toolkit_root}/skills/presentation-creator/scripts/notes-map.py" \
+    outline.yaml > notes.json
+```
+
+It prints `{"0": "...", "1": "...", ...}`, keyed by 0-based slide position on
+the deck as built from the outline. Each note holds the lines and delivery
+directions the presenter uses, with `[BUILD NN]` markers where the build
+expansion splits a build slide's note. Slide-change and production-only cues
+are left out. It exits nonzero and names the problem when the outline cannot be
+read or is not the current schema. Then inject via the real PowerPoint app — it writes valid notes OOXML,
 so the `<p:notesMasterIdLst>` Keynote patch the old python-pptx pass needed is no
-longer required (see `rules/deck-editing-rules.md`):
+longer required (see [deck-editing-rules](deck-editing-rules.md)):
 
 ```bash
 bash "{speaker_toolkit_root}/skills/presentation-creator/scripts/inject-notes.sh" <uniquely-named deck copy> <out.pptx> notes.json
