@@ -38,7 +38,7 @@ dependencies = [
     # classmethod, and that uncontrolled API change is what put four Python
     # tracebacks into the vault's transcripts. Pin it and use weekly Renovate
     # updates to review future changes.
-    "youtube-transcript-api==1.2.5",
+    "youtube-transcript-api==1.2.6",
     "yt-dlp==2026.10.21",
 ]
 
