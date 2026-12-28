@@ -31,7 +31,7 @@ dependencies = [
     # 2.2.6 is the newest NumPy line compatible with requires-python >=3.10.
     "numpy==2.2.6",
     # Pin + weekly Renovate pep621 manager in renovate.json.
-    "filelock==4.1.0",
+    "filelock==4.7.0",
     "pydantic==2.14.4",
     "PyYAML==6.0.5",
     # Pinned deliberately, not by habit: 1.0 removed the `get_transcript`
