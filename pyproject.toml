@@ -60,7 +60,7 @@ test = [
 # `rules/code-formatting.md` Separation of Concerns.
 lint = [
     # Pin + weekly Renovate pep621 manager in renovate.json.
-    "ruff==0.17.5",
+    "ruff==0.17.8",
     # The pip distribution bundles its own Node runtime, so CI needs no
     # separate Node setup step.
     # Pin + weekly Renovate pep621 manager in renovate.json.
